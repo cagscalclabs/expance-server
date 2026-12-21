@@ -116,3 +116,28 @@ def test_views_carry_on_inline_when_a_worker_dies():
         finally:
             await server.stop()
     asyncio.run(main())
+
+
+def test_the_default_worker_count_fits_the_memory_limit():
+    from expance_server.render_pool import MiB, default_workers
+    assert default_workers(memory=256 * MiB, cores=4) == 0     # small container: inline
+    assert default_workers(memory=200 * MiB, cores=4) == 0     # never negative
+    assert default_workers(memory=512 * MiB, cores=4) == 2
+    assert default_workers(memory=768 * MiB, cores=4) == 3     # cores are the limit
+    assert default_workers(memory=64 << 30, cores=64) == 8     # MAX_WORKERS
+    assert default_workers(memory=1 << 30, cores=1) == 0
+
+
+def test_memory_limit_reads_the_cgroup(tmp_path, monkeypatch):
+    from expance_server import render_pool as RP
+    v2, v1 = tmp_path / "memory.max", tmp_path / "limit_in_bytes"
+    monkeypatch.setattr(RP, "_CGROUP_LIMITS", (str(v2), str(v1)))
+    v2.write_text("268435456\n")
+    assert RP.memory_limit() == 256 * RP.MiB
+    v2.write_text("max\n")                                     # no limit: the machine's RAM
+    assert RP.memory_limit() != 256 * RP.MiB
+    v2.unlink()
+    v1.write_text("9223372036854771712\n")                     # v1 "unlimited"
+    assert RP.memory_limit() != 9223372036854771712
+    v1.write_text("536870912\n")
+    assert RP.memory_limit() == 512 * RP.MiB

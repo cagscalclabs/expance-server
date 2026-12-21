@@ -79,9 +79,20 @@ tells players where to connect.
 Views are rendered by worker processes on the spare CPU cores, one per
 core beyond the first (at most 8). `--render-workers N`
 (`EXPANCE_RENDER_WORKERS`) sets the count; 0 renders in the main process.
-Each worker uses roughly 100 MB of memory. On a 4-core box (ZimaBoard 2)
-the default is 3; a container limited to fewer CPUs (for example with
-`docker run --cpuset-cpus`) gets fewer.
+On a 4-core box (ZimaBoard 2) the default is 3; a container limited to
+fewer CPUs (for example with `docker run --cpuset-cpus`) gets fewer.
+
+The default also fits the memory limit (the container's cgroup limit, else
+the machine's RAM): 256 MiB for the main process plus 128 MiB per worker.
+
+| memory limit | workers (default) |
+|---|---|
+| 256 MiB | 0 (renders in the main process; the minimum) |
+| 512 MiB | 2 |
+| 768 MiB+ | 3 on 4 cores (one per spare core) |
+
+Below 256 MiB the server is likely to be killed for running out of memory.
+Setting `--render-workers` by hand skips the memory check.
 
 New sprites are rasterised on the GPU when there is one, else by
 numba-compiled code on the CPU (`--raster auto|gpu|numba|numpy`,

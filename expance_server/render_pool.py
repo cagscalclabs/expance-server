@@ -45,13 +45,52 @@ MAX_PENDING = 2              # a player's views queued at a worker before the ne
 WORLD_FIELDS = ("ticks", "ships", "bolts", "rockets", "effects", "caches")
 
 
-def default_workers() -> int:
-    """One worker per spare core (the main process keeps one)."""
+MiB = 1 << 20
+# Memory budget for the automatic worker count. The main process (numpy,
+# numba, Mesa, the sim, the sessions, and the shared libraries' page cache,
+# which a container is charged for once) needs about 190 MiB; each worker
+# is its own interpreter with its own heap and JIT code, about 100 MiB more
+# once it has rendered for a while. The margins keep a busy server clear
+# of the OOM killer.
+MAIN_MEMORY = 256 * MiB
+WORKER_MEMORY = 128 * MiB
+# cgroup v2, then v1: the container's memory limit
+_CGROUP_LIMITS = ("/sys/fs/cgroup/memory.max",
+                  "/sys/fs/cgroup/memory/memory.limit_in_bytes")
+
+
+def memory_limit() -> int | None:
+    """Bytes this process may use: the container's cgroup limit, else the
+    machine's RAM; None if neither can be read."""
+    for path in _CGROUP_LIMITS:
+        try:
+            with open(path) as f:
+                text = f.read().strip()
+        except OSError:
+            continue
+        if text.isdigit() and int(text) < 1 << 60:   # v1 writes a huge number for "none"
+            return int(text)
+        break                                        # "max": no limit, use RAM
     try:
-        cores = len(os.sched_getaffinity(0))
-    except AttributeError:                       # macOS
-        cores = os.cpu_count() or 1
-    return max(0, min(MAX_WORKERS, cores - 1))
+        return os.sysconf("SC_PHYS_PAGES") * os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, ValueError, OSError):
+        return None
+
+
+def default_workers(memory: int | None = None, cores: int | None = None) -> int:
+    """One worker per spare core (the main process keeps one), as many as
+    the memory limit leaves room for."""
+    if cores is None:
+        try:
+            cores = len(os.sched_getaffinity(0))
+        except AttributeError:                   # macOS
+            cores = os.cpu_count() or 1
+    n = min(MAX_WORKERS, cores - 1)
+    if memory is None:
+        memory = memory_limit()
+    if memory is not None:
+        n = min(n, (memory - MAIN_MEMORY) // WORKER_MEMORY)
+    return max(0, n)
 
 
 @dataclass

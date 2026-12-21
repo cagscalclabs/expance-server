@@ -14,7 +14,7 @@ from .galaxy import WORLDS
 from .oidc import AUTH_METHODS, OidcClient
 from .protocol import DEFAULT_PORT, MAX_STR, is_valid_text
 from .raster import BACKENDS
-from .render_pool import MAX_WORKERS, default_workers
+from .render_pool import MAX_WORKERS, default_workers, memory_limit
 from .session import DEFAULT_MOTD, GameServer
 
 
@@ -53,7 +53,7 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
     p.add_argument("--render-workers", type=int, default=dflt("RENDER_WORKERS", -1),
                    help="processes that render views on the other CPU cores (0: render in "
                         "the main process; default -1: one per spare core, "
-                        f"at most {MAX_WORKERS})")
+                        f"at most {MAX_WORKERS}, fewer if the memory limit is low)")
     p.add_argument("--raster", choices=BACKENDS, default=dflt("RASTER", "auto"),
                    help="how sprites are rasterised: gpu (OpenGL), numba (compiled CPU "
                         "code), numpy; default auto: the first of those that works")
@@ -111,7 +111,8 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
                     + ", ".join(map(str, ok)))
     if not -1 <= args.render_workers <= MAX_WORKERS:
         p.error(f"--render-workers must be -1 (auto) or 0-{MAX_WORKERS}")
-    if args.render_workers < 0:
+    args.render_auto = args.render_workers < 0
+    if args.render_auto:
         args.render_workers = default_workers()
     if not 0 <= args.game_port <= 65535:
         p.error("--game-port must be 0-65535")
@@ -125,6 +126,11 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
 
 async def amain(args: argparse.Namespace) -> None:
     log = logging.getLogger("expance")
+    if getattr(args, "render_auto", False):
+        mem = memory_limit()
+        log.info("%d render workers for %s memory (set --render-workers to override)",
+                 args.render_workers,
+                 f"{mem // (1 << 20)} MiB of" if mem is not None else "unknown")
     server = GameServer(seed=args.seed, max_players=args.max_players, motd=args.motd,
                         training_drones=bool(args.training_drones), data_dir=args.data_dir,
                         world=args.world, fresh_pilots=bool(args.fresh_pilots),
