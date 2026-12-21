@@ -283,7 +283,7 @@ class Session:
         if not self.launched:
             return True                      # flight input while in the shipyard
         if isinstance(msg, P.Input):
-            sim.set_input(self.pid, msg.seq, msg.controls)
+            sim.set_input(self.pid, msg.seq, msg.controls, self.server.since_tick())
         elif isinstance(msg, P.ViewAck):
             self.ack_view(msg.tick)
         elif isinstance(msg, P.ActionMsg):
@@ -633,6 +633,7 @@ class GameServer:
         self.views_shed = False          # 1 VIEW per tick while the CPU is short
         self.busy_avg = 0.0              # share of each tick spent working (average)
         self.view_number = 0             # VIEW slots so far (the VIEW's number)
+        self.tick_due: float | None = None   # loop time the current tick interval began
         self.render_workers = render_workers
         self.world_cfg = WorldConfig(seed, world, training_drones, stock_only, self.sim.pvp,
                                      raster)
@@ -745,6 +746,13 @@ class GameServer:
                 log.exception("%s: tick output failed, dropping", s.peer)
                 s.close(abort=True)
 
+    def since_tick(self) -> float:
+        """Seconds since the current tick interval began (when the last
+        tick was due), for steering that takes effect between ticks."""
+        if self.tick_due is None:
+            return 0.0
+        return asyncio.get_running_loop().time() - self.tick_due
+
     def view_slot(self, ahead: float) -> None:
         """One VIEW for every player (VIEWS_PER_SEC of these a second),
         `ahead` seconds past the last tick."""
@@ -781,6 +789,7 @@ class GameServer:
         while True:
             next_t += self.tick_interval
             t0 = loop.time()
+            self.tick_due = next_t - self.tick_interval   # view slots count from here too
             try:
                 self.tick()
             except Exception:  # pragma: no cover - keep the world running

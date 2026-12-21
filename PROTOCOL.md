@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.5
+# ExpanCE wire protocol, version 1.6
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -19,6 +19,7 @@ here and lands in both repos together.
 | 1.3 | Continuous space (256 × 256 sectors of 65 536 light-seconds, no sector walls), real-scale bodies, variable speed and warp 2^N c (WARP message removed; ACTION speed/warp codes, COURSE autopilot), credits, generator/power management (POWER, POWER_SET), shields and sensors, client assets (ASSET in chunks, ASSET_MANIFEST, ASSET_RESULT; models, solid meshes and textures), server-rendered 4-bit sprites (SPRITE, VIEW op SPRITE), a server-set art palette (PALETTE), NOTICE, cargo and supplies (TRADE, MARKET), pilot-initiated docking and planetary orbit (ACTION 9, STATUS flag 0x40), refit while docked (DESIGN after launch), credit caches (CONTACTS kind 7, credits reason 4). New layouts for SECTOR, STATUS, CONTACTS, PARTS, FRAMES, DESIGN_RESULT |
 | 1.4 | Sign-in: on a server with accounts, HELLO is answered with LOGIN (a code to enter on another device) before WELCOME; REJECT reasons 5 (sign-in failed) and 6 (callsign bound to another account) |
 | 1.5 | Tactical sensors: TARGET (lock a contact, optionally intercept it); CONTACTS kinds are per viewer (ally / enemy / neutral) and list ships out to 20 sensor ranges; MESSAGE channel 3 (alert); EVENT 11 (your shot hit); station modules on MARKET (item ids 0x80 \| part, fitted on the spot); VIEW 16/s (numbered view slots, looking ahead between ticks), VIEW header `turn`, `own_at`, `own_n` for client turn prediction, VIEW_ACK window 3; MARKET 0xF0 practice drone; ALERT also for incoming rounds; red CROSS = firing solution |
+| 1.6 | Steering takes effect when an INPUT arrives, not at the next tick; VIEW header `in_seq`, `in_age` (the INPUT a view reflects), so turn prediction needs no round-trip estimate |
 
 ## Transport
 
@@ -89,8 +90,11 @@ Type 0x11 (WARP in 1.1–1.2) is retired; warp is now an ACTION.
 `controls` bits: `0x0001` pitch up (nose up), `0x0002` pitch down, `0x0004` yaw
 left, `0x0008` yaw right, `0x0010` roll left, `0x0020` roll right, `0x0100`
 fire selected weapon group. Other bits (including `0x0040`/`0x0080`, the old
-throttle bits) must be 0. The server applies the latest INPUT every tick until
-a new one arrives (held-key semantics). The client sends INPUT when `controls`
+throttle bits) must be 0. The latest INPUT holds until a new one arrives
+(held-key semantics). Steering (pitch, yaw, roll) takes effect the moment an
+INPUT arrives: the ship turns with the old controls up to then and with the
+new ones after, not in whole ticks. Everything else (firing included) takes
+effect at the next tick. The client sends INPUT when `controls`
 changes and at least every 2 s as a keepalive. The server drops a client that
 is silent for 10 s.
 
@@ -383,6 +387,8 @@ u8  turn            // deg/s the pilot's own steering turns the ship at now;
                     // 0 = not steering (docked, orbit, autopilot, destroyed)
 u8  own_at          // primitives own_at .. own_at + own_n - 1 are the pilot's
 u8  own_n           // own ship (third person; own_n = 0 otherwise)
+u8  in_seq          // seq of the newest INPUT the server had when it drew this
+u16 in_age          // ms that INPUT had been in effect at this view's time
 u8  count           // at most 120; the frame stays within 1024 bytes
 count × { u8 op, fields }
 ```
@@ -397,11 +403,15 @@ falls back to one VIEW per tick (10 per second).
 
 **Turn prediction** (client, optional): between VIEWs the client may pan
 the last VIEW by how far its own steering has turned the ship since the
-inputs that VIEW reflects (about one round trip before it arrived): a
-point at infinity moves 277 px per radian of yaw (right: the world slides
-left) or pitch (up: the world slides down), at `turn` deg/s. CROSS and
-ARROW primitives and the `own_n` own-ship primitives stay where they are.
-A new VIEW replaces the panned one.
+moment that VIEW shows. That moment, on the client's clock, is when it sent
+INPUT `in_seq` plus `in_age` ms: the view shows the ship turned by every
+earlier INPUT, and by `in_seq`'s controls for `in_age` ms. (The client's
+steering switches when it sends an INPUT, the server's when the INPUT
+arrives; both clocks run at the same rate, so no round-trip estimate is
+needed.) A point at infinity moves 277 px per radian of yaw (right: the
+world slides left) or pitch (up: the world slides down), at `turn` deg/s.
+CROSS and ARROW primitives and the `own_n` own-ship primitives stay where
+they are. A new VIEW replaces the panned one.
 
 | op | name    | fields |
 |----|---------|--------|

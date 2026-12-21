@@ -14,7 +14,7 @@ from typing import ClassVar
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 5
+PROTO_MINOR = 6
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = 10
@@ -1008,6 +1008,8 @@ class View(Message):
     turn: int = 0           # deg/s the ship turns at now; 0 = do not predict turns
     own_at: int = 0         # prims own_at .. own_at+own_n-1: the own ship (third person)
     own_n: int = 0
+    in_seq: int = 0         # the newest INPUT seq the server had applied
+    in_age: int = 0         # ms that INPUT had been in effect at this view's time
 
     def write(self, w):
         if len(self.prims) > MAX_PRIMS:
@@ -1015,6 +1017,7 @@ class View(Message):
         if self.own_n and self.own_at + self.own_n > len(self.prims):
             raise ValueError("VIEW: own-ship range past the primitives")
         w.u16(self.tick).u8(self.flags).u8(self.turn).u8(self.own_at).u8(self.own_n)
+        w.u8(self.in_seq & 0xFF).u16(max(0, min(0xFFFF, self.in_age)))
         w.u8(len(self.prims))
         for p in self.prims:
             w.u8(int(p.op))
@@ -1022,7 +1025,8 @@ class View(Message):
 
     @classmethod
     def read(cls, r):
-        tick, flags, turn, own_at, own_n, n = r.u16(), r.u8(), r.u8(), r.u8(), r.u8(), r.u8()
+        tick, flags, turn, own_at, own_n = r.u16(), r.u8(), r.u8(), r.u8(), r.u8()
+        in_seq, in_age, n = r.u8(), r.u16(), r.u8()
         if n > MAX_PRIMS:
             raise ProtocolError("VIEW: too many primitives")
         if own_n and own_at + own_n > n:
@@ -1040,7 +1044,7 @@ class View(Message):
             elif args[0] >= NUM_COLORS:
                 raise ProtocolError("VIEW: bad colour")
             prims.append(Prim(op, tuple(args)))
-        return cls(tick, flags, prims, turn, own_at, own_n)
+        return cls(tick, flags, prims, turn, own_at, own_n, in_seq, in_age)
 
 
 @dataclass(frozen=True)

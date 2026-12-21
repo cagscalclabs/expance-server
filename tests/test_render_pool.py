@@ -45,8 +45,10 @@ def test_a_worker_renders_the_same_views_as_the_main_process():
                 if k % 3 == 0:
                     sim.step()
                     pool.publish(sim)
-                s.controls = Controls.YAW_RIGHT if k % 2 else Controls.FIRE
-                ahead = 0.0625 * (k % 2)
+                # steering between ticks: the worker gets the turned frame too
+                sim.set_input(pid, k, Controls.YAW_RIGHT if k % 2 else Controls.FIRE,
+                              0.03 * (k % 3))
+                ahead = 0.03 * (k % 3) + 0.01
                 assert pool.request(sim, pid, 100 + k, ahead)
                 expected.append(b"".join(P.encode(m)
                                          for m in sim.view_msgs(pid, ahead, 100 + k)))

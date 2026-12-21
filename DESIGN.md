@@ -350,10 +350,14 @@ wireframes.)
 flow-controlled by VIEW_ACK (at most 3 in flight), so the calculator gets
 as many frames as it can draw and the picture is never stale. A view
 between ticks is the world moved on along its velocities, with the pilot's
-ship turned by the controls held then (fresher than the tick). The VIEW
-carries the turn rate and which primitives are the own ship, so the client
-can pan the last view while the pilot steers until the next one arrives
-(turn prediction). If ticks average over 40 % busy (the tick plus any views rendered in
+ship turned by the controls held then (fresher than the tick). Steering
+is exact to the moment: an INPUT turns the ship with the old controls up
+to its arrival and with the new ones after (Sim.set_input, `Ship.turned`),
+so a view between ticks never shows more turn than the ship ends up with.
+The VIEW carries the turn rate, which primitives are the own ship, and the
+INPUT it reflects with how long that INPUT had been held (`in_seq`,
+`in_age`), so the client pans the last view by exactly what it has turned
+since that moment until the next one arrives (turn prediction). If ticks average over 40 % busy (the tick plus any views rendered in
 the main process), the server sends one VIEW per tick until the load falls
 (logged).
 

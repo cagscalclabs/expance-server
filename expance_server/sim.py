@@ -331,6 +331,8 @@ class Ship:
     #                        the PlayerState's dict, so it persists)
     controls: int = 0
     seq: int = 0
+    seq_t: float = 0.0     # sim time (s) the current INPUT took effect
+    turned: float = 0.0    # s of this tick interval already turned (INPUTs between ticks)
     weapons: list[Weapon] = field(default_factory=list)
     weapon_sel: int = 0
     target: int = 0
@@ -900,10 +902,18 @@ class Sim:
                              else Channel.SYSTEM, text))
 
     # ------------------------------------------------------------- inputs
-    def set_input(self, pid: int, seq: int, controls: int) -> None:
+    def set_input(self, pid: int, seq: int, controls: int, at: float = 0.0) -> None:
+        """A pilot's INPUT, `at` seconds after the last tick. Steering is
+        exact to the moment: the ship turns with the old controls up to
+        `at`, then with these (the next tick turns the rest of the interval)."""
         s = self.ships.get(pid)
         if s is not None:
+            at = max(0.0, min(TICK, at))
+            if at > s.turned:
+                self._turn_manual(s, at - s.turned)
+                s.turned = at
             s.seq = seq
+            s.seq_t = self.ticks * TICK + at
             s.controls = controls & Controls.ALL
             if s.controls & 0x3F and s.course is not None:
                 self._cancel_course(s, "Autopilot off: manual control.")
@@ -1469,9 +1479,9 @@ class Sim:
         server counts its view slots); by default the tick."""
         number = self.ticks if number is None else number
         if ahead <= 0.0:
-            return self._view_msg(pid, number)
+            return self._view_msg(pid, number, 0.0)
         with self._looking_ahead(pid, ahead):
-            return self._view_msg(pid, number)
+            return self._view_msg(pid, number, ahead)
 
     @contextlib.contextmanager
     def _looking_ahead(self, pid: int, dt: float):
@@ -1499,21 +1509,9 @@ class Sim:
             b.travelled += b.spec.speed * dt
         s = self.ships[pid]
         frame = s.frame
-        rate = math.radians(self.manual_turn(s)) * dt
-        c = s.controls
-        if rate > 0.0 and c & (Controls.PITCH_UP | Controls.PITCH_DOWN | Controls.YAW_LEFT
-                               | Controls.YAW_RIGHT | Controls.ROLL_LEFT | Controls.ROLL_RIGHT):
-            f = frame.copy()
-            pitch = (1 if c & Controls.PITCH_UP else 0) - (1 if c & Controls.PITCH_DOWN else 0)
-            yaw = (1 if c & Controls.YAW_RIGHT else 0) - (1 if c & Controls.YAW_LEFT else 0)
-            roll = (1 if c & Controls.ROLL_RIGHT else 0) - (1 if c & Controls.ROLL_LEFT else 0)
-            if pitch:
-                f.pitch(pitch * rate)
-            if yaw:
-                f.yaw(yaw * rate)
-            if roll:
-                f.roll(roll * rate * ROLL_FACTOR)
-            s.frame = f
+        if dt > s.turned:                    # INPUTs already turned it up to s.turned
+            s.frame = frame.copy()
+            self._turn_manual(s, dt - s.turned)
         try:
             yield
         finally:
@@ -1523,7 +1521,7 @@ class Sim:
             for b, t in bolts:
                 b.travelled = t
 
-    def _view_msg(self, pid: int, number: int) -> P.View:
+    def _view_msg(self, pid: int, number: int, ahead: float = 0.0) -> P.View:
         s = self.ships[pid]
         viewer = self.players.get(pid)
         if viewer is not None:
@@ -1635,8 +1633,12 @@ class Sim:
         turn = min(255, int(round(self.manual_turn(s))))
         if not own_n or own_at + own_n > len(dl.prims):
             own_at = own_n = 0
+        # the INPUT this view reflects, and for how long it had been held at
+        # the view's time: the client pans by what it turned since then
+        age = int(round((self.ticks * TICK + ahead - s.seq_t) * 1000.0))
         return P.View(number & 0xFFFF, flags, dl.prims, turn,
-                      min(255, own_at), min(255, own_n))
+                      min(255, own_at), min(255, own_n), s.seq & 0xFF,
+                      max(0, min(0xFFFF, age)))
 
     def _draw_body(self, dl: VW.DrawList, cam: VW.Camera, s: Ship, viewer: PlayerState | None,
                    info: SectorInfo, i: int, b: SBody, r: V.Vec) -> None:
@@ -1786,9 +1788,29 @@ class Sim:
                 * s.eff(System.RCS)
         return rate * TRAINING_TURN if s.training else rate
 
-    def _fly(self, s: Ship, pitch: float, yaw: float, roll: float) -> None:
-        """pitch/yaw/roll in -1..1 of the ship's current turn rate."""
-        rate = math.radians(self._turn_rate(s)) * TICK
+    def _turn_manual(self, s: Ship, dt: float) -> None:
+        """Turn by the pilot's held controls for dt seconds (only while the
+        steering is theirs: see manual_turn)."""
+        rate = math.radians(self.manual_turn(s)) * dt
+        c = s.controls
+        if rate <= 0.0 or not c & (Controls.PITCH_UP | Controls.PITCH_DOWN | Controls.YAW_LEFT
+                                   | Controls.YAW_RIGHT | Controls.ROLL_LEFT
+                                   | Controls.ROLL_RIGHT):
+            return
+        pitch = (1 if c & Controls.PITCH_UP else 0) - (1 if c & Controls.PITCH_DOWN else 0)
+        yaw = (1 if c & Controls.YAW_RIGHT else 0) - (1 if c & Controls.YAW_LEFT else 0)
+        roll = (1 if c & Controls.ROLL_RIGHT else 0) - (1 if c & Controls.ROLL_LEFT else 0)
+        if pitch:
+            s.frame.pitch(pitch * rate)
+        if yaw:
+            s.frame.yaw(yaw * rate)
+        if roll:
+            s.frame.roll(roll * rate * ROLL_FACTOR)
+
+    def _fly(self, s: Ship, pitch: float, yaw: float, roll: float, dt: float = TICK) -> None:
+        """pitch/yaw/roll in -1..1 of the ship's current turn rate, for dt
+        seconds of turning (thrust is always a whole tick)."""
+        rate = math.radians(self._turn_rate(s)) * dt
         if pitch:
             s.frame.pitch(pitch * rate)
         if yaw:
@@ -1895,6 +1917,8 @@ class Sim:
         return bodies[c.body].kind if c.body < len(bodies) else None
 
     def _step_player(self, s: Ship) -> None:
+        rest = TICK - s.turned              # INPUTs since the last tick turned the rest
+        s.turned = 0.0
         if s.scan_cd > 0:
             s.scan_cd -= 1
         if s.destroyed_ticks > 0:
@@ -1912,7 +1936,7 @@ class Sim:
         elif s.docked is None:
             if s.course is not None:
                 self._step_autopilot(s)
-            self._fly(s, pitch, yaw, roll)
+            self._fly(s, pitch, yaw, roll, rest)
             if s.dock_req is not None:
                 self._step_dock_request(s)
         self._reload(s)

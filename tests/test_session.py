@@ -71,9 +71,10 @@ class Client:
         try:
             while True:
                 await self.recv(timeout)
-        except (EOFError, ConnectionResetError):
+        except (EOFError, ConnectionResetError, BrokenPipeError):
             # a reset is a close too: acks still in flight when the server
-            # hangs up make its kernel answer with RST instead of FIN
+            # hangs up make its kernel answer with RST instead of FIN (and
+            # an auto-ack written after that surfaces as a broken pipe)
             return True
         except (ConnectionError, asyncio.TimeoutError):
             return False
@@ -294,8 +295,8 @@ def test_ping_pong_before_and_after_welcome():
 
 @pytest.mark.parametrize("hello,reason", [
     (P.Hello(2, 0, "Kai"), P.RejectReason.BAD_VERSION),
-    (P.Hello(1, 4, "Kai"), P.RejectReason.BAD_VERSION),        # old revision
-    (P.Hello(1, 6, "Kai"), P.RejectReason.BAD_VERSION),        # newer revision
+    (P.Hello(1, 5, "Kai"), P.RejectReason.BAD_VERSION),        # old revision
+    (P.Hello(1, 7, "Kai"), P.RejectReason.BAD_VERSION),        # newer revision
     (P.Hello(name=""), P.RejectReason.BAD_NAME),
     (P.Hello(name="x" * 17), P.RejectReason.BAD_NAME),
     (P.Hello(name=" Kai"), P.RejectReason.BAD_NAME),

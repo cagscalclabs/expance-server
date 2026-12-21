@@ -73,8 +73,8 @@ VECTORS = [
                            P.Prim(P.Op.DOT, (1, 160, 96, 2)),
                            P.Prim(P.Op.DISC, (7, -5, 10, 600)),
                            P.Prim(P.Op.ARROW, (2, 64)),
-                           P.Prim(P.Op.SPRITE, (5, 100, -20))], 90, 4, 1),
-     bytes([0x2A, 0x00, 0x96, 0x02, 0x01, 0x07, 90, 4, 1, 0x05,
+                           P.Prim(P.Op.SPRITE, (5, 100, -20))], 90, 4, 1, 0xC3, 0x0123),
+     bytes([0x2D, 0x00, 0x96, 0x02, 0x01, 0x07, 90, 4, 1, 0xC3, 0x23, 0x01, 0x05,
             P.Op.LINE, 4, 0xFF, 0xFF, 2, 0, 0x2C, 0x01, 0xBF, 0x00,
             P.Op.DOT, 1, 0xA0, 0x00, 0x60, 0x00, 2,
             P.Op.DISC, 7, 0xFB, 0xFF, 0x0A, 0x00, 0x58, 0x02,
@@ -203,7 +203,7 @@ def test_decoder_waits_for_partial():
     (0x81, b"\x01\x01\x00"), (0x90, b"\x00\x00\x00\x00\x01\x01" + b"\x00" * 15),
     (0x92, b"\x00" * 40), (0x93, b"\x01\x00\x00\x00"),
     (0x94, b"\x00\x03ab"), (0x95, b"\x01\x00\x00"),
-    (0x96, b"\x00\x00\x00\x01\x01\x00"), (0x97, b"\x01" + b"\x00" * 11),
+    (0x96, b"\x00\x00\x00\x01\x01\x00\x00\x00\x00"), (0x97, b"\x01" + b"\x00" * 11),
     (0x98, b"\x00" * 10 + b"\x01\x00"),
     (0xA0, b"\x01\x01"), (0xA1, b"\x00" * 20), (0xA2, b"\x78\x00\x00\x00\x01\x01\x00"),
     (0xA3, b"\x01\x00"), (0xA4, b"\x01\x01\x05ab"),
@@ -219,9 +219,9 @@ def test_count_limits_on_decode():
     with pytest.raises(P.ProtocolError):
         P.decode(0x97, bytes([P.MAX_CONTACTS + 1]) + b"\x00" * 17 * 12)
     with pytest.raises(P.ProtocolError):
-        P.decode(0x96, b"\x00" * 6 + bytes([P.MAX_PRIMS + 1]) + bytes([2, 0, 0, 0, 0, 0, 1]) * 121)
+        P.decode(0x96, b"\x00" * 9 + bytes([P.MAX_PRIMS + 1]) + bytes([2, 0, 0, 0, 0, 0, 1]) * 121)
     with pytest.raises(P.ProtocolError):            # own-ship range past the prims
-        P.decode(0x96, b"\x00" * 4 + bytes([1, 2, 2]) + bytes([2, 0, 0, 0, 0, 0, 1]) * 2)
+        P.decode(0x96, b"\x00" * 4 + bytes([1, 2]) + b"\x00" * 3 + bytes([2]) + bytes([2, 0, 0, 0, 0, 0, 1]) * 2)
     with pytest.raises(P.ProtocolError):
         P.decode(0x90, b"\x00\x00\x00\x00" + bytes([33]) + b"\x00" * 33 * 17)
     with pytest.raises(P.ProtocolError):
@@ -272,16 +272,16 @@ def test_frame_too_long():
 # ---- 1.1+ specifics ---------------------------------------------------------
 
 def test_version_constants():
-    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 5)
+    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 6)
     assert (P.Hello(name="x").major, P.Hello(name="x").minor) == P.PROTO_VERSION
 
 
 @pytest.mark.parametrize("payload", [
     b"\x00\x00\x00\x01\x63",                       # unknown op
-    b"\x00" * 6 + b"\x01" + bytes([2, 20, 0, 0, 0, 0, 1]),  # colour out of range
-    b"\x00" * 6 + b"\x01" + bytes([1, 0, 0, 0]),       # truncated LINE
-    b"\x00" * 6 + b"\x01" + bytes([8, 64, 0, 0, 0, 0]),  # sprite slot out of range
-    b"\x00" * 6 + b"\x01" + bytes([8, 1, 0, 0, 0]),     # truncated SPRITE
+    b"\x00" * 9 + b"\x01" + bytes([2, 20, 0, 0, 0, 0, 1]),  # colour out of range
+    b"\x00" * 9 + b"\x01" + bytes([1, 0, 0, 0]),       # truncated LINE
+    b"\x00" * 9 + b"\x01" + bytes([8, 64, 0, 0, 0, 0]),  # sprite slot out of range
+    b"\x00" * 9 + b"\x01" + bytes([8, 1, 0, 0, 0]),     # truncated SPRITE
 ])
 def test_view_rejects_bad_prims(payload):
     with pytest.raises(P.ProtocolError):
@@ -302,10 +302,10 @@ def test_design_slot_limit():
 
 
 def test_sprite_slot_63_is_fine_and_colour_check_does_not_apply():
-    v = P.decode(0x96, b"\x00" * 6 + b"\x01" + bytes([8, 63, 0, 0, 0, 0]))
+    v = P.decode(0x96, b"\x00" * 9 + b"\x01" + bytes([8, 63, 0, 0, 0, 0]))
     assert v.prims == [P.Prim(P.Op.SPRITE, (63, 0, 0))]
     with pytest.raises(P.ProtocolError, match="slot"):
-        P.decode(0x96, b"\x00" * 6 + b"\x01" + bytes([8, 64, 0, 0, 0, 0]))
+        P.decode(0x96, b"\x00" * 9 + b"\x01" + bytes([8, 64, 0, 0, 0, 0]))
 
 
 @pytest.mark.parametrize("hdr", [

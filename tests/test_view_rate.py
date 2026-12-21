@@ -3,6 +3,7 @@ looking ahead; the VIEW header's turn rate and own-ship range (client turn
 prediction)."""
 
 import asyncio
+import math
 
 from expance_server import protocol as P
 from expance_server import ships as SH
@@ -136,3 +137,64 @@ def test_the_server_sends_16_views_per_second():
         finally:
             await server.stop()
     asyncio.run(main())
+
+
+def yaw_deg(a, b):
+    return math.degrees(V.angle_between(a, b))
+
+
+def test_steering_takes_effect_when_the_input_arrives():
+    """Held from 0.03 s into one tick interval to 0.07 s into the third:
+    the ship turns for exactly 0.24 s, not a whole number of ticks."""
+    sim, pid, s = flying()
+    rate = sim.manual_turn(s)
+    fwd0 = s.frame.fwd
+    sim.set_input(pid, 1, Controls.YAW_RIGHT, 0.03)
+    sim.step()
+    sim.step()
+    sim.set_input(pid, 2, 0, 0.07)
+    sim.step()
+    sim.step()
+    assert abs(yaw_deg(fwd0, s.frame.fwd) - rate * 0.24) < 0.05
+
+
+def test_a_tap_between_ticks_turns_for_its_length():
+    sim, pid, s = flying()
+    fwd0 = s.frame.fwd
+    sim.set_input(pid, 1, Controls.YAW_LEFT, 0.02)
+    sim.set_input(pid, 2, 0, 0.08)              # released before the tick
+    sim.step()
+    assert abs(yaw_deg(fwd0, s.frame.fwd) - sim.manual_turn(s) * 0.06) < 0.05
+
+
+def test_look_ahead_views_never_turn_past_the_ship():
+    """A view between ticks shows the turn up to its own time; letting go
+    later still leaves the ship turned at least that far, so the next view
+    does not jump back."""
+    sim, pid, s = flying()
+    fwd0 = s.frame.fwd
+    sim.set_input(pid, 1, Controls.YAW_RIGHT, 0.0)
+    with sim._looking_ahead(pid, 0.0625):
+        shown = yaw_deg(fwd0, s.frame.fwd)
+    sim.set_input(pid, 2, 0, 0.08)              # let go after that view
+    with sim._looking_ahead(pid, 0.09):
+        later = yaw_deg(fwd0, s.frame.fwd)
+    sim.step()
+    after = yaw_deg(fwd0, s.frame.fwd)
+    rate = sim.manual_turn(s)
+    assert abs(shown - rate * 0.0625) < 0.05
+    assert abs(later - rate * 0.08) < 0.05      # stopped when the release arrived
+    assert abs(after - rate * 0.08) < 0.05
+    assert shown <= later <= after + 1e-9
+
+
+def test_views_say_which_input_they_reflect():
+    sim, pid, s = flying()
+    sim.set_input(pid, 9, Controls.PITCH_UP, 0.0225)
+    v = sim.view_msg(pid, 0.0625)
+    assert v.in_seq == 9 and abs(v.in_age - 40) <= 1
+    sim.step()
+    v = sim.view_msg(pid)
+    assert v.in_seq == 9 and abs(v.in_age - 78) <= 1
+    sim.set_input(pid, 0x10A, 0, 0.0)           # seq is a u8 on the wire
+    assert sim.view_msg(pid).in_seq == 0x0A
