@@ -18,6 +18,11 @@ latency. If a worker dies, the server renders inline again.
 
 The two sides talk pickle over a private pipe between this process and
 the workers it spawned; nothing from the network is ever unpickled.
+(SAST "avoid-pickle" is suppressed below for that reason: the pipe is an
+anonymous socketpair only these processes hold, and multiprocessing itself
+pickles over it. Anything able to write to it already runs as this user.
+Client data (names, models, textures) is only ever *pickled* as plain
+values, which cannot make the receiving side run code.)
 """
 from __future__ import annotations
 
@@ -121,7 +126,7 @@ class RenderPool:
             w.players.discard(pid)
             w.pending.pop(pid, None)
         world = {k: getattr(sim, k) for k in WORLD_FIELDS}
-        blob = pickle.dumps(("world", world, players), pickle.HIGHEST_PROTOCOL)
+        blob = pickle.dumps(("world", world, players), pickle.HIGHEST_PROTOCOL)  # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle
         for w in self.workers:
             w.outq.put(blob)
 
@@ -141,14 +146,14 @@ class RenderPool:
         s = sim.ships[pid]
         own = (s.controls, s.third_person, s.target, s.weapon_sel)
         w.pending[pid] = w.pending.get(pid, 0) + 1
-        w.outq.put(pickle.dumps(("view", pid, sim.players[pid].serial, number, ahead, own),
+        w.outq.put(pickle.dumps(("view", pid, sim.players[pid].serial, number, ahead, own),  # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle
                                 pickle.HIGHEST_PROTOCOL))
         return True
 
     def close(self) -> None:
         self.closing = True
         for w in self.workers:
-            w.outq.put(pickle.dumps(("stop",)))
+            w.outq.put(pickle.dumps(("stop",)))  # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle
             w.outq.put(None)
         for w in self.workers:
             w.proc.join(timeout=2.0)
@@ -169,7 +174,7 @@ class RenderPool:
     def _reader(self, w: _Worker) -> None:
         while True:
             try:
-                msg = pickle.loads(w.conn.recv_bytes())
+                msg = pickle.loads(w.conn.recv_bytes())  # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle
             except (OSError, EOFError):
                 if w.alive:
                     w.alive = False
@@ -224,7 +229,7 @@ def worker_main(conn, cfg: WorldConfig) -> None:
     gpu = R._gpu_ctx()
     backend = f"the GPU ({gpu.renderer})" if gpu is not None else R.active()
     try:
-        conn.send_bytes(pickle.dumps(("ready", backend)))
+        conn.send_bytes(pickle.dumps(("ready", backend)))  # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle
     except (OSError, EOFError):
         return
     shares = _Shares()
@@ -234,7 +239,7 @@ def worker_main(conn, cfg: WorldConfig) -> None:
     epochs: dict[int, tuple[int, int]] = {}      # pid -> (serial, sprites_epoch)
     while True:
         try:
-            msg = pickle.loads(conn.recv_bytes())
+            msg = pickle.loads(conn.recv_bytes())  # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle
         except (OSError, EOFError):
             return
         kind = msg[0]
@@ -278,7 +283,7 @@ def worker_main(conn, cfg: WorldConfig) -> None:
                 except Exception:            # a rendering bug costs one frame
                     logging.getLogger("expance.render").exception("view for %d failed", pid)
             try:
-                conn.send_bytes(pickle.dumps(("done", pid, serial, number, frames),
+                conn.send_bytes(pickle.dumps(("done", pid, serial, number, frames),  # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle
                                              pickle.HIGHEST_PROTOCOL))
             except (OSError, EOFError):
                 return

@@ -61,6 +61,23 @@ class Identity:
     username: str                # preferred_username, for logs only
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect: urllib would carry the Authorization header
+    (the client secret) to wherever the provider points, even plain http.
+    The 3xx surfaces as an HTTPError and the sign-in fails."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+# Only http(s): no file://, ftp:// or data: handlers, and no redirects.
+_OPENER = urllib.request.OpenerDirector()
+for _h in (urllib.request.ProxyHandler(), urllib.request.HTTPHandler(),
+           urllib.request.HTTPSHandler(), urllib.request.HTTPDefaultErrorHandler(),
+           urllib.request.HTTPErrorProcessor(), _NoRedirect()):
+    _OPENER.add_handler(_h)
+
+
 def _local(url: str) -> bool:
     return urllib.parse.urlsplit(url).hostname in ("127.0.0.1", "localhost", "::1")
 
@@ -108,9 +125,12 @@ class OidcClient:
                     form["client_secret"] = self.client_secret
             data = urllib.parse.urlencode(form).encode()
             headers["Content-Type"] = "application/x-www-form-urlencoded"
+        # url is the configured issuer or an endpoint from its discovery
+        # document, both passed through _check_url (https only); _OPENER
+        # has no non-http handlers and follows no redirects.
         req = urllib.request.Request(url, data=data, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+            with _OPENER.open(req, timeout=HTTP_TIMEOUT) as resp:  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
                 status, body = resp.status, resp.read(MAX_RESPONSE + 1)
         except urllib.error.HTTPError as e:
             status, body = e.code, e.read(MAX_RESPONSE + 1)
@@ -153,7 +173,8 @@ class OidcClient:
         self.discover()
         status, doc = self._request(self.device_endpoint, {"scope": self.scope})
         if status != 200:
-            log.warning("device authorization refused: HTTP %d %s", status, doc.get("error"))
+            log.warning("device authorization refused: HTTP %d %r", status,
+                        _code(doc.get("error")))
             raise LoginError("The login service refused to start sign-in.")
         try:
             dc = DeviceCode(str(doc["device_code"]), str(doc["user_code"]),
@@ -180,7 +201,9 @@ class OidcClient:
             raise LoginError("Sign-in was denied.")
         if err == "expired_token":
             raise LoginError("The sign-in code expired.")
-        log.warning("token endpoint: HTTP %d %s", status, err)
+        # err is the provider's OAuth error code (e.g. "invalid_grant"), not a
+        # credential; repr + length cap keep provider text from forging log lines.
+        log.warning("token endpoint: HTTP %d %r", status, _code(err))  # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure
         raise LoginError("Sign-in failed at the login service.")
 
     def identity(self, id_token: object, now: float | None = None) -> Identity:
@@ -200,6 +223,11 @@ class OidcClient:
             raise LoginError("The sign-in token has no account id.")
         name = claims.get("preferred_username")
         return Identity(sub, name if isinstance(name, str) else "")
+
+
+def _code(value: object) -> str:
+    """A provider error code, bounded for logging."""
+    return str(value)[:64]
 
 
 def _jwt_claims(token: object) -> dict:
