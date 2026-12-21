@@ -82,6 +82,11 @@ class PilotStore:
         self.data[name.lower()] = rec
         self._save()
 
+    def forget(self, name: str) -> None:
+        """Drop a pilot's record (design, credits, cargo)."""
+        if self.data.pop(name.lower(), None) is not None:
+            self._save()
+
     def _save(self) -> None:
         if not self.path:
             return

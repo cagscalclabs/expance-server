@@ -260,6 +260,8 @@ class Session:
             return self.reject(RejectReason.SERVER_FULL, "Server full.")
         self.name = name
         self.state = self.PLAYING
+        if self.server.fresh_pilots:
+            self.server.store.forget(name)
         self.pid = self.server.join(self)
         saved = self.server.store.get(name)
         credits = self.server.sim.players[self.pid].credits
@@ -440,7 +442,8 @@ class GameServer:
                  handshake_timeout: float = HANDSHAKE_TIMEOUT,
                  max_pending: int = MAX_PENDING, training_drones: bool = False,
                  data_dir: str | None = None, stock_only: bool = False,
-                 site_url: str = "", world: str = "galaxy") -> None:
+                 site_url: str = "", world: str = "galaxy",
+                 fresh_pilots: bool = False) -> None:
         # MOTD goes into every WELCOME; an invalid one would make every join
         # fail at encode time, so refuse it up front.
         if not P.is_valid_text(motd) or len(motd) > P.MAX_STR:
@@ -451,6 +454,7 @@ class GameServer:
                        policy=self.policy, stock_only=stock_only)
         self.site_url = site_url
         self.store = PilotStore(f"{data_dir}/designs.json" if data_dir else None)
+        self.fresh_pilots = fresh_pilots       # dev/test: every join is a new pilot
         self.max_players = max_players
         self.tick_interval = tick_interval if tick_interval is not None else 1.0 / P.TICK_RATE
         self.idle_timeout = idle_timeout

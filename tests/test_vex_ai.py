@@ -1,5 +1,5 @@
-"""The Vex dogfight AI: attack runs, circling, evading, breaking off, and a
-full duel against the tools/dogfight.py bot pilot."""
+"""The Vex dogfight AI: attack runs, circling, evading, breaking off, and (when
+the local dev bot tools/dogfight.py is present) a full duel against it."""
 import math
 import sys
 from pathlib import Path
@@ -13,7 +13,10 @@ from expance_server.galaxy import Galaxy
 from tests.test_sim import ahead, clear_vex, pilot, run
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
-import dogfight  # noqa: E402
+try:
+    import dogfight  # noqa: E402  (local dev tool, not in the repo)
+except ImportError:
+    dogfight = None
 
 
 @pytest.fixture
@@ -111,6 +114,7 @@ def test_training_drone_fights_but_fires_slower(arena):
     assert d.ai != S.AI_PATROL
 
 
+@pytest.mark.skipif(dogfight is None, reason="local bot tools/dogfight.py not present")
 @pytest.mark.parametrize("seed", [1, 4])
 def test_duel_against_the_bot_pilot(seed):
     r = dogfight.duel(seed, 90, human=True)

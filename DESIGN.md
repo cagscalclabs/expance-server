@@ -158,8 +158,7 @@ SHIPS.md.
   It never closes inside 150 m. A ship whose engines are shot out coasts on
   at the speed it had: no drive, no change of velocity.
 - Each player's combat (shots, shots with a target in reach, hits each way,
-  kills, deaths) is logged when they leave. `tools/dogfight.py` runs headless
-  duels against a bot pilot and can plot the tracks.
+  kills, deaths) is logged when they leave.
 - Destroyed Vex respawn one at a time every 90 s back to garrison size, only
   while no player is near the sector (alpha world: near the garrison post).
 - Player destroyed: STATUS flag `0x80` for 3 s, then respawn at the nearest

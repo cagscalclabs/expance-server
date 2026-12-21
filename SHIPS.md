@@ -289,9 +289,9 @@ Reading it:
   frame capacitors, and `HEAT_BASE_DISSIPATION`.
 - Training drones (`--training-drones`) are Vex raiders that fire lasers at
   half rate, fly at 75 % speed, evade half as often and never fire rockets.
-- `tools/dogfight.py --human` (a bot pilot with a laggy screen and a coarse
-  deadband, flying a Skiff Patrol at 150 m/s) against one full Vex: pilot 4,
-  Vex 2, time 2 over 8 seeds. Fights last 80–115 s, with the Vex circling the
+- Headless duels with a bot pilot (a laggy screen and a coarse deadband,
+  flying a Skiff Patrol at 150 m/s) against one full Vex: pilot 4, Vex 2,
+  time 2 over 8 seeds. Fights last 80–115 s, with the Vex circling the
   pilot 1000–3000°. Against a training drone the bot wins in 30–42 s.
 
 Tuning knobs, all in one place each: part table (`ships.py PARTS`), engines

@@ -223,6 +223,21 @@ def test_saved_design_offered_on_rejoin(tmp_path):
         r, _ = await b.until(lambda m: isinstance(m, P.DesignResult))
         assert r.ok and r.charge == 0 and r.credits == left
     run(t, data_dir=str(tmp_path))
+
+
+def test_fresh_pilots_start_over_on_rejoin(tmp_path):
+    async def t(server, port):
+        a = await Client.connect(port)
+        await a.play("Kai", WARDEN)
+        a.send(P.Bye())
+        assert await a.closed()
+        while server.player_count():
+            await asyncio.sleep(0.01)
+        b = await Client.connect(port)
+        w, _, frames, _ = await b.join("KAI")
+        assert not w.flags & P.WelcomeFlags.HAS_DESIGN
+        assert frames.credits == SH.START_CREDITS
+    run(t, data_dir=str(tmp_path), fresh_pilots=True)
     assert (tmp_path / "designs.json").is_file()
 
 

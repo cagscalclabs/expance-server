@@ -1,10 +1,9 @@
-"""PROTOCOL.md must be byte-identical in the server and client repos."""
+"""PROTOCOL.md is the source of truth: it must name the protocol version and
+the limits in protocol.py. (The client keeps a byte-identical copy; it checks
+that on its side.)"""
 from pathlib import Path
 
-import pytest
-
 SERVER_COPY = Path(__file__).resolve().parent.parent / "PROTOCOL.md"
-CLIENT_COPY = Path("/Users/acagliano/CEdev/source/expance-client/PROTOCOL.md")
 
 
 def test_server_protocol_present():
@@ -12,13 +11,6 @@ def test_server_protocol_present():
     from expance_server import protocol as P
     head = f"ExpanCE wire protocol, version {P.PROTO_MAJOR}.{P.PROTO_MINOR}\n"
     assert head.encode() in SERVER_COPY.read_bytes()
-
-
-def test_client_protocol_identical():
-    if not CLIENT_COPY.is_file():
-        pytest.skip(f"client repo copy not found at {CLIENT_COPY}")
-    assert CLIENT_COPY.read_bytes() == SERVER_COPY.read_bytes(), \
-        "PROTOCOL.md differs between expance-server and expance-client"
 
 
 def test_constants_match_spec_text():

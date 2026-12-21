@@ -1,12 +1,12 @@
 # expance-server
 
 Authoritative game server for **ExpanCE**, a multiplayer space combat /
-exploration game for the TI-84 Plus CE. The calculator client lives in
-`~/CEdev/source/expance-client`.
+exploration game for the TI-84 Plus CE. The calculator client is a separate
+project, [expance-client](https://github.com/cagscalclabs/expance-client).
 
 - `PROTOCOL.md` — wire protocol 1.3 (X.Y: X = release, Y = private revision;
-  TCP 7470, little-endian framing). Source of truth; the client repo carries a
-  byte-identical copy (checked by tests).
+  TCP 7470, little-endian framing). Source of truth; the client carries a
+  byte-identical copy.
 - `DESIGN.md` — game design: continuous space, flight and warp, power,
   sensors, combat, credits, client assets, roadmap.
 - `SHIPS.md` — ship design system (templates + slot refit, prices), power,
@@ -37,7 +37,6 @@ expance_server/
   __main__.py   CLI
 tools/fakeclient.py   debugging client (protocol 1.3)
 tools/balance.py      headless duels for combat balance
-tools/dogfight.py     headless dogfight vs one Vex: AI modes, hits, track plot
 tools/viewpreview.py  render VIEW lists to PNG (dev only)
 tests/                pytest suite
 ```
@@ -56,8 +55,11 @@ world: Earth and the Waypoint station at the centre, Vex out at the Moon and
 the L4/L5 points, PvP on (no PvP within 20 km of the station); `--world
 galaxy` is the full generated galaxy. `--training-drones 1` gives each newly
 launched ship a weak Vex drone to practise on (dev only; compose reads
-`EXPANCE_TRAINING_DRONES`, default 0, and `EXPANCE_WORLD`, default alpha;
-the client's `tools/emu.sh` turns drones on for its captures).
+`EXPANCE_TRAINING_DRONES`, default 0, and `EXPANCE_WORLD`, default alpha).
+`--fresh-pilots 1` starts every join as a new pilot (no saved design, starting
+credits), so scripted test clients that reuse a callsign start clean (dev
+only; compose `EXPANCE_FRESH_PILOTS`). A test server for the client's emulator
+harness: `EXPANCE_TRAINING_DRONES=1 EXPANCE_FRESH_PILOTS=1 docker compose up -d`.
 
 Docker:
 

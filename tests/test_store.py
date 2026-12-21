@@ -66,3 +66,12 @@ def test_cargo_persists_and_bad_entries_are_dropped(tmp_path):
     assert PilotStore(path).cargo("a") == {SH.ItemId.ROCKET: 5}
     s.put("a", cargo={})
     assert PilotStore(path).cargo("a") == {}
+
+
+def test_forget_drops_the_record(tmp_path):
+    path = tmp_path / "p.json"
+    s = PilotStore(path)
+    s.put("Kai", credits=5)
+    s.forget("KAI")
+    assert s.credits("Kai") == SH.START_CREDITS and PilotStore(path).credits("kai") == SH.START_CREDITS
+    s.forget("nobody")                                        # no record: no error

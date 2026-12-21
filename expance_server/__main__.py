@@ -27,6 +27,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--training-drones", type=int, nargs="?", const=1, default=0, choices=(0, 1),
                    help="1 (or bare flag): spawn a hostile Vex training drone near every "
                         "newly launched ship (dev/harness only)")
+    p.add_argument("--fresh-pilots", type=int, nargs="?", const=1, default=0, choices=(0, 1),
+                   help="1 (or bare flag): every join starts a new pilot (saved design, "
+                        "credits and cargo dropped; dev/test only)")
     p.add_argument("--data-dir", default=None,
                    help="directory for persistent data (ship designs); default: memory only")
     p.add_argument("--stock-only", action="store_true",
@@ -57,7 +60,7 @@ async def amain(args: argparse.Namespace) -> None:
     log = logging.getLogger("expance")
     server = GameServer(seed=args.seed, max_players=args.max_players, motd=args.motd,
                         training_drones=bool(args.training_drones), data_dir=args.data_dir,
-                        world=args.world,
+                        world=args.world, fresh_pilots=bool(args.fresh_pilots),
                         stock_only=args.stock_only, site_url=args.site_url)
     port = await server.start(args.host, args.port)
     log.info("ExpanCE server %s listening on %s:%d (%s world, seed %d, max %d players%s)",
