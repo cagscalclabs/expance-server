@@ -185,8 +185,12 @@ VEX_WARY_TICKS = 900              # after withdrawing it leaves that ship alone 
 VEX_CALL_R = 15_000.0             # m: a Vex under fire brings its mates within this
 ALERT_GAP = 30                    # ticks between hostile alerts to one pilot
 TRAINING_FIRE_SLOWDOWN = 2      # training drones: half laser rate, no rockets,
-TRAINING_SPEED = 0.75           # slower in a dogfight,
-TRAINING_EVADE = 0.5            # and half as quick to jink
+TRAINING_SPEED = 0.5            # half speed in a dogfight,
+TRAINING_TURN = 0.5             # half turn rate (any stock ship out-turns it),
+TRAINING_RANGE = 1.6            # fights from further out (less sweep across the view),
+TRAINING_EVADE = 0.5            # and half as quick to jink;
+TRAINING_JINK_TICKS = 15        # each jink leg and
+TRAINING_EVADE_COOLDOWN = 60    # the gap between evasions leave a human time to react
 VEX_ROCKET_MIN, VEX_ROCKET_MAX = 1000.0, 4000.0
 VEX_RESPAWN_TICKS = 900           # 90 s, only while no player is near the sector
 TRAINING_RESPAWN_TICKS = 200      # 20 s
@@ -1776,9 +1780,11 @@ class Sim:
         rcs_total = s.design.count(PartId.RCS)
         k = self._mass_factor(s)
         if rcs_total == 0:
-            return 25.0 + (st.turn - 25.0) * k
-        return 25.0 + (st.turn - 25.0) * k * h.capability(PartId.RCS) / rcs_total \
-            * s.eff(System.RCS)
+            rate = 25.0 + (st.turn - 25.0) * k
+        else:
+            rate = 25.0 + (st.turn - 25.0) * k * h.capability(PartId.RCS) / rcs_total \
+                * s.eff(System.RCS)
+        return rate * TRAINING_TURN if s.training else rate
 
     def _fly(self, s: Ship, pitch: float, yaw: float, roll: float) -> None:
         """pitch/yaw/roll in -1..1 of the ship's current turn rate."""
@@ -2103,6 +2109,8 @@ class Sim:
         los = V.norm(tr, v.frame.fwd)
         v.ai_t -= 1
         v.ai_cd = max(0, v.ai_cd - 1)
+        rs = TRAINING_RANGE if v.training else 1.0         # ranges scale for drones
+        jink = TRAINING_JINK_TICKS if v.training else VEX_JINK_TICKS
         if v.ai not in AI_COMBAT:
             self._vex_mode(v, AI_ATTACK, 80 + rng.randint(0, 40))
         # in the target's sights? (a player looking at it within laser range)
@@ -2124,13 +2132,13 @@ class Sim:
                                         rng.uniform(-1, 1))), v.frame.right)
             v.ai_dir = side
             self._vex_mode(v, AI_EVADE, 18 + rng.randint(0, 10))
-        if dist < VEX_MIN_SEP and v.ai != AI_EXTEND:
+        if dist < VEX_MIN_SEP * rs and v.ai != AI_EXTEND:
             self._vex_extend(v, los)
         if v.ai == AI_ATTACK:
             closing = V.dot(V.sub(v.vel, t.vel), los)
-            if dist < max(VEX_BREAK_R, closing * VEX_BREAK_S):
+            if dist < max(VEX_BREAK_R * rs, closing * VEX_BREAK_S):
                 self._vex_extend(v, los)
-            elif v.ai_t <= 0 and dist < VEX_EXTEND_R:
+            elif v.ai_t <= 0 and dist < VEX_EXTEND_R * rs:
                 self._vex_circle(v, los)
         elif v.ai == AI_CIRCLE:
             # turn in when the time is up, or cut inside when the circle
@@ -2138,29 +2146,29 @@ class Sim:
             if v.ai_t <= 0 or (off <= VEX_COMMIT_DEG and v.ai_t < 30):
                 self._vex_mode(v, AI_ATTACK, 60 + rng.randint(0, 40))
         elif v.ai == AI_EVADE:
-            if v.ai_t % VEX_JINK_TICKS == 0:
+            if v.ai_t % jink == 0:
                 v.ai_dir = V.mul(v.ai_dir, -1.0)          # reverse the jink
             if v.ai_t <= 0:
-                v.ai_cd = VEX_EVADE_COOLDOWN
-                if dist < VEX_BREAK_R * 2:
+                v.ai_cd = TRAINING_EVADE_COOLDOWN if v.training else VEX_EVADE_COOLDOWN
+                if dist < VEX_BREAK_R * rs * 2:
                     self._vex_circle(v, los)
                 else:                                     # out of the sights: turn back in
                     self._vex_mode(v, AI_ATTACK, 70 + rng.randint(0, 30))
         elif v.ai == AI_EXTEND:
-            if v.ai_t <= 0 or dist > VEX_EXTEND_R:
+            if v.ai_t <= 0 or dist > VEX_EXTEND_R * rs:
                 self._vex_mode(v, AI_ATTACK, 70 + rng.randint(0, 40))
 
         if v.ai == AI_ATTACK:
             # nose on the point its bolts would meet the target; once on the
             # target's tail (it faces away), match its speed and stay there
             want = (self._lead_dir(tr, t.vel, _PULSE.speed) if dist <= LASER_RANGE else tr)
-            on_six = dist < VEX_EXTEND_R and V.dot(t.frame.fwd, los) > 0.5
+            on_six = dist < VEX_EXTEND_R * rs and V.dot(t.frame.fwd, los) > 0.5
             speed = (max(VEX_SLOW_SPEED, min(VEX_ATTACK_SPEED, t.speed + 25.0)) if on_six
-                     else VEX_ATTACK_SPEED if dist > 600 else VEX_CIRCLE_SPEED)
+                     else VEX_ATTACK_SPEED if dist > 600 * rs else VEX_CIRCLE_SPEED)
         elif v.ai == AI_CIRCLE:
             out = V.mul(los, -1.0)                       # target -> vex
             tangent = V.norm(V.cross(v.ai_axis, out), v.frame.fwd)
-            err = (dist - VEX_ORBIT_R) / VEX_ORBIT_R     # > 0: too far, pull in
+            err = (dist - VEX_ORBIT_R * rs) / (VEX_ORBIT_R * rs)    # > 0: too far, pull in
             want = V.add(tangent, V.mul(los, max(-0.8, min(0.8, err * 1.5))))
             speed = VEX_CIRCLE_SPEED
         elif v.ai == AI_EVADE:

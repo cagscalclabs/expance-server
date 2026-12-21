@@ -92,6 +92,10 @@ the machine's RAM): 256 MiB for the main process plus 128 MiB per worker.
 | 512 MiB | 2 |
 | 768 MiB+ | 3 on 4 cores (one per spare core) |
 
+The count is the lower of the CPU and memory figures. With a 1-CPU limit
+it is always 0: a worker on the same core as the main process adds no
+parallelism, only the cost of copying the world to it every tick.
+
 Below 256 MiB the server is likely to be killed for running out of memory.
 Setting `--render-workers` by hand skips the memory check.
 

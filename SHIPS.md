@@ -295,8 +295,18 @@ Reading it:
   and a turning target spreads heat over several sections, so the
   laser-only Lancer and Courier win slowly. The knobs are `LASER_ENERGY`,
   frame capacitors, and `HEAT_BASE_DISSIPATION`.
-- Training drones (`--training-drones`) are Vex raiders that fire lasers at
-  half rate, fly at 75 % speed, evade half as often and never fire rockets.
+- Training and practice drones are Vex raiders made easy to follow by eye:
+  - They fire lasers at half rate and never fire rockets.
+  - They fly at 50 % speed and turn at 50 % rate, slower than any stock ship.
+  - They fight 1.6× further out: orbit, break-off, extend and minimum
+    separation are all scaled.
+  - They evade half as often, and leave time for human reaction: each jink
+    leg lasts 1.5 s instead of 0.7 s, and 6 s pass between evasions instead
+    of 3 s.
+  - A pilot turning at full rate toward where a drone was 0.3 s earlier (a
+    human reaction delay) keeps it on screen 99.7 % of the time. It sweeps
+    across the view at 12°/s at the 90th percentile (a full Vex: 30°/s, even
+    with no delay). Its closest pass per fight averages 170 m (full Vex: 50 m).
 - Headless duels with a bot pilot (a laggy screen and a coarse deadband,
   flying a Skiff Patrol at 150 m/s) against one full Vex: pilot 4, Vex 2,
   time 2 over 8 seeds. Fights last 80–115 s, with the Vex circling the

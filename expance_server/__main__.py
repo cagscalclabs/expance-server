@@ -14,7 +14,7 @@ from .galaxy import WORLDS
 from .oidc import AUTH_METHODS, OidcClient
 from .protocol import DEFAULT_PORT, MAX_STR, is_valid_text
 from .raster import BACKENDS
-from .render_pool import MAX_WORKERS, default_workers, memory_limit
+from .render_pool import MAX_WORKERS, cpu_limit, default_workers, memory_limit
 from .session import DEFAULT_MOTD, GameServer
 
 
@@ -127,9 +127,9 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
 async def amain(args: argparse.Namespace) -> None:
     log = logging.getLogger("expance")
     if getattr(args, "render_auto", False):
-        mem = memory_limit()
-        log.info("%d render workers for %s memory (set --render-workers to override)",
-                 args.render_workers,
+        mem, cpus = memory_limit(), cpu_limit()
+        log.info("%d render workers for %d CPU%s and %s memory (set --render-workers "
+                 "to override)", args.render_workers, cpus, "" if cpus == 1 else "s",
                  f"{mem // (1 << 20)} MiB of" if mem is not None else "unknown")
     server = GameServer(seed=args.seed, max_players=args.max_players, motd=args.motd,
                         training_drones=bool(args.training_drones), data_dir=args.data_dir,
