@@ -1,10 +1,12 @@
 """Persistent per-pilot records: saved ship design and credits (JSON file,
 stdlib only).
 
-Keyed by lower-cased callsign for now. Once players log in through the
-cagscalclabs.net OIDC provider, the key becomes the OIDC subject.
+Keys: with sign-in (OIDC), ACCOUNT_PREFIX + the provider's subject (exact
+case), and the record also holds the account's callsign, which binds it to
+that account; without sign-in, the lower-cased callsign.
 
-Record: {"design": {"frame": .., "slots": [..]} | null, "credits": int}.
+Record: {"design": {"frame": .., "slots": [..]} | null, "credits": int,
+"cargo": {item: count}, "callsign": str (account records)}.
 Pre-1.3 files stored the design itself as the record; those still load
 (with the starting credits).
 """
@@ -20,6 +22,16 @@ from .ships import ITEMS, START_CREDITS, Design, DesignError, validate
 
 log = logging.getLogger("expance.store")
 
+ACCOUNT_PREFIX = "acct:"
+
+
+def account_key(subject: str) -> str:
+    return ACCOUNT_PREFIX + subject
+
+
+def _key(name: str) -> str:
+    return name if name.startswith(ACCOUNT_PREFIX) else name.lower()
+
 
 class PilotStore:
     def __init__(self, path: str | os.PathLike | None = None) -> None:
@@ -32,7 +44,7 @@ class PilotStore:
                 log.warning("could not read %s: %s (starting empty)", self.path, e)
 
     def _record(self, name: str) -> dict:
-        raw = self.data.get(name.lower())
+        raw = self.data.get(_key(name))
         if not isinstance(raw, dict):
             return {"design": None, "credits": START_CREDITS}
         if "design" not in raw and "frame" in raw:          # pre-1.3 record
@@ -79,13 +91,41 @@ class PilotStore:
             rec["credits"] = int(credits)
         if cargo is not None:
             rec["cargo"] = {str(k): int(v) for k, v in cargo.items() if v > 0}
-        self.data[name.lower()] = rec
+        self.data[_key(name)] = rec
         self._save()
 
     def forget(self, name: str) -> None:
-        """Drop a pilot's record (design, credits, cargo)."""
-        if self.data.pop(name.lower(), None) is not None:
+        """Drop a pilot's record (design, credits, cargo). An account keeps
+        its callsign."""
+        key = _key(name)
+        rec = self.data.pop(key, None)
+        if isinstance(rec, dict) and rec.get("callsign"):
+            self.data[key] = {"callsign": rec["callsign"]}
+        if rec is not None:
             self._save()
+
+    # ---- callsigns bound to accounts
+    def callsign(self, key: str) -> str | None:
+        """The callsign an account plays as, if it has claimed one."""
+        raw = self.data.get(_key(key))
+        cs = raw.get("callsign") if isinstance(raw, dict) else None
+        return cs if isinstance(cs, str) and cs else None
+
+    def callsign_owner(self, name: str) -> str | None:
+        """The account key that owns this callsign, if any."""
+        low = name.lower()
+        for key, raw in self.data.items():
+            if (key.startswith(ACCOUNT_PREFIX) and isinstance(raw, dict)
+                    and str(raw.get("callsign", "")).lower() == low):
+                return key
+        return None
+
+    def claim(self, key: str, name: str) -> None:
+        """Bind a callsign to an account (first come, first served)."""
+        rec = dict(self._record(key))
+        rec["callsign"] = name
+        self.data[_key(key)] = rec
+        self._save()
 
     def _save(self) -> None:
         if not self.path:

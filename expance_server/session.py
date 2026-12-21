@@ -11,14 +11,17 @@ from . import ships as SH
 from .galaxy import Galaxy
 from .protocol import RejectReason
 from .sim import CONTACTS_EVERY, POWER_EVERY, Sim
+from .oidc import LoginError, LoginPending, OidcClient
 from .policy import AssetPolicy
-from .store import PilotStore
+from .store import PilotStore, account_key
 
 log = logging.getLogger("expance.session")
 
 IDLE_TIMEOUT = 10.0          # seconds without a complete frame before drop
 HANDSHAKE_TIMEOUT = 10.0     # seconds from connect to a successful HELLO
 MAX_PENDING = 32             # connections allowed to sit in the handshake
+MAX_LOGINS = 16              # sign-ins waiting for the player's approval ...
+MAX_LOGINS_PER_IP = 2        # ... and from one address
 CLOSE_TIMEOUT = 2.0          # seconds to wait for a socket to finish closing
 RATE_BURST = 48              # frames (room for an asset upload after HELLO)
 RATE_PER_SEC = 30.0          # sustained frames/s (INPUT + VIEW_ACK at 10/s + PING)
@@ -66,7 +69,9 @@ class TokenBucket:
 
 
 class Session:
-    HANDSHAKE, PLAYING, CLOSED = "handshake", "playing", "closed"
+    # HANDSHAKE until HELLO; LOGIN while the player signs in (servers with
+    # OIDC); PLAYING after WELCOME.
+    HANDSHAKE, LOGIN, PLAYING, CLOSED = "handshake", "login", "playing", "closed"
 
     def __init__(self, server: "GameServer", reader: asyncio.StreamReader,
                  writer: asyncio.StreamWriter) -> None:
@@ -78,6 +83,9 @@ class Session:
         self.bucket = TokenBucket(RATE_BURST, RATE_PER_SEC)
         self.pid: int | None = None
         self.name = ""
+        self.key = ""                    # pilot record: account key, or the callsign
+        self.login_task: asyncio.Task | None = None
+        self.login_deadline = 0.0
         self.last_status: bytes | None = None
         self.last_status_tick = -10_000
         self.launched = False
@@ -106,6 +114,8 @@ class Session:
         if self.state == self.CLOSED:
             return
         self.state = self.CLOSED
+        if self.login_task is not None and not self.login_task.done():
+            self.login_task.cancel()
         if self.pid is not None:
             self.server.leave(self)
         try:
@@ -127,6 +137,8 @@ class Session:
         deadline = last_frame + self.server.idle_timeout
         if self.state == self.HANDSHAKE:
             deadline = min(deadline, self.connected_at + self.server.handshake_timeout)
+        elif self.state == self.LOGIN:
+            deadline = min(deadline, self.login_deadline)
         return deadline
 
     # -------------------------------------------------------------- input
@@ -138,7 +150,8 @@ class Session:
                 remaining = self._deadline(last_frame) - time.monotonic()
                 if remaining <= 0:
                     log.info("%s: %s timeout", self.peer,
-                             "handshake" if self.state == self.HANDSHAKE else "idle")
+                             {self.HANDSHAKE: "handshake", self.LOGIN: "sign-in"}
+                             .get(self.state, "idle"))
                     break
                 try:
                     data = await asyncio.wait_for(self.reader.read(4096), remaining)
@@ -181,14 +194,14 @@ class Session:
         """Process one frame. Returns False if the connection must close."""
         if msg_type >= 0x80:
             # server->client types are "unknown" when received by the server
-            if self.state == self.HANDSHAKE:
+            if self.state in (self.HANDSHAKE, self.LOGIN):
                 log.warning("%s: type 0x%02x before WELCOME", self.peer, msg_type)
                 return False
             return True
         try:
             msg = P.decode(msg_type, payload)
         except P.UnknownMessage:
-            if self.state == self.HANDSHAKE:
+            if self.state in (self.HANDSHAKE, self.LOGIN):
                 log.warning("%s: unknown type 0x%02x before WELCOME", self.peer, msg_type)
                 return False
             return True                     # forward compatibility: skip
@@ -205,6 +218,8 @@ class Session:
             if isinstance(msg, P.Hello):
                 return self.handle_hello(msg)
             return True                      # gameplay before HELLO: ignored
+        if self.state == self.LOGIN:
+            return True                      # waiting for sign-in: only PING/BYE count
         sim = self.server.sim
         if isinstance(msg, P.DesignMsg):
             self.handle_design(msg)
@@ -259,11 +274,97 @@ class Session:
         if self.server.player_count() >= self.server.max_players:
             return self.reject(RejectReason.SERVER_FULL, "Server full.")
         self.name = name
+        if self.server.oidc is not None:
+            return self.begin_login()
+        return self.welcome(name)
+
+    # ---- sign-in (servers with OIDC)
+    def begin_login(self) -> bool:
+        srv = self.server
+        ip = self.peer.rsplit(":", 1)[0]
+        if (srv.login_count() >= srv.max_logins
+                or srv.login_count(ip) >= MAX_LOGINS_PER_IP):
+            return self.reject(RejectReason.LOGIN_FAILED,
+                               "Too many sign-ins in progress. Try again shortly.")
+        self.state = self.LOGIN
+        # until the provider answers; then until the code expires
+        self.login_deadline = time.monotonic() + srv.handshake_timeout + 20.0
+        self.login_task = asyncio.create_task(self.run_login())
+        return True
+
+    async def run_login(self) -> None:
+        oidc = self.server.oidc
+        try:
+            dc = await asyncio.to_thread(oidc.start)
+            url = dc.verification_uri.split("://", 1)[-1]      # shorter on the calculator
+            if (len(url) > P.MAX_LOGIN_URL or len(dc.user_code) > P.MAX_LOGIN_CODE
+                    or not P.is_valid_text(url) or not P.is_valid_text(dc.user_code)):
+                raise LoginError("The login service sent a code the calculator can't show.")
+            if self.state != self.LOGIN:
+                return
+            self.login_deadline = time.monotonic() + dc.expires_in
+            self.send(P.Login(dc.expires_in, url, dc.user_code))
+            log.info("%s: %r signing in (code expires in %d s)", self.peer, self.name,
+                     dc.expires_in)
+            interval = dc.interval
+            while self.state == self.LOGIN:
+                await asyncio.sleep(interval)
+                if self.state != self.LOGIN:
+                    return
+                try:
+                    ident = await asyncio.to_thread(oidc.poll, dc.device_code)
+                except LoginPending as p:
+                    if p.slow_down:
+                        interval += 5
+                    continue
+                if self.state == self.LOGIN:
+                    self.finish_login(ident.subject, ident.username)
+                return
+        except LoginError as e:
+            if self.state == self.LOGIN:
+                self.reject(RejectReason.LOGIN_FAILED, str(e))
+                self.close()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            log.exception("%s: sign-in failed", self.peer)
+            if self.state == self.LOGIN:
+                self.reject(RejectReason.LOGIN_FAILED, "Sign-in failed. Try again later.")
+                self.close()
+
+    def finish_login(self, subject: str, username: str) -> None:
+        srv, name = self.server, self.name
+        key = account_key(subject)
+        bound = srv.store.callsign(key)
+        owner = srv.store.callsign_owner(name)
+        refusal = None
+        if bound is not None and bound.lower() != name.lower():
+            refusal = (RejectReason.NAME_OWNED,
+                       f"Your account plays as {bound}. Connect with that callsign.")
+        elif owner is not None and owner != key:
+            refusal = (RejectReason.NAME_OWNED, f"The callsign {name} belongs to another account.")
+        elif srv.name_in_use(name) or srv.account_in_use(key):
+            refusal = (RejectReason.NAME_IN_USE, "Already signed in elsewhere.")
+        elif srv.player_count() >= srv.max_players:
+            refusal = (RejectReason.SERVER_FULL, "Server full.")
+        if refusal is not None:
+            self.reject(*refusal)
+            self.close()
+            return
+        if bound is None:
+            srv.store.claim(key, name)
+            log.info("%s: account %r claimed callsign %r", self.peer, username or "?", name)
+        self.welcome(name, key)
+
+    def welcome(self, name: str, key: str | None = None) -> bool:
+        """Join the game as `name`, the pilot record under `key` (the account,
+        or the callsign on a server without sign-in)."""
+        self.key = key or name
         self.state = self.PLAYING
         if self.server.fresh_pilots:
-            self.server.store.forget(name)
+            self.server.store.forget(self.key)
         self.pid = self.server.join(self)
-        saved = self.server.store.get(name)
+        saved = self.server.store.get(self.key)
         credits = self.server.sim.players[self.pid].credits
         log.info("%s: joined as %r id=%d (%s, %d cr)", self.peer, name, self.pid,
                  "saved design" if saved else "new pilot", credits)
@@ -285,7 +386,7 @@ class Session:
                                      text="Dock at a station to refit."))
             return
         d = SH.Design(msg.design.frame, msg.design.slots)
-        saved = self.server.store.get(self.name)
+        saved = self.server.store.get(self.key)
         try:
             stats = SH.validate(d)
         except SH.DesignError as e:
@@ -307,7 +408,7 @@ class Session:
             return
         st.credits -= charge
         st.credits_dirty = True
-        self.server.store.put(self.name, d, st.credits)
+        self.server.store.put(self.key, d, st.credits)
         verb = "Refunded" if charge < 0 else "Paid"
         done = "Refitted." if refit else "Launching..."
         self.send(design_result(1, True, stats, charge, st.credits,
@@ -392,7 +493,7 @@ class Session:
         st = sim.players.get(self.pid)
         if st is not None and (st.credits_dirty or st.cargo_dirty):
             st.credits_dirty = st.cargo_dirty = False
-            self.server.store.put(self.name, credits=st.credits, cargo=st.cargo)
+            self.server.store.put(self.key, credits=st.credits, cargo=st.cargo)
 
 
 def _shape_ok(d: SH.Design) -> bool:
@@ -443,7 +544,8 @@ class GameServer:
                  max_pending: int = MAX_PENDING, training_drones: bool = False,
                  data_dir: str | None = None, stock_only: bool = False,
                  site_url: str = "", world: str = "galaxy",
-                 fresh_pilots: bool = False) -> None:
+                 fresh_pilots: bool = False, oidc: OidcClient | None = None,
+                 max_logins: int = MAX_LOGINS) -> None:
         # MOTD goes into every WELCOME; an invalid one would make every join
         # fail at encode time, so refuse it up front.
         if not P.is_valid_text(motd) or len(motd) > P.MAX_STR:
@@ -455,6 +557,8 @@ class GameServer:
         self.site_url = site_url
         self.store = PilotStore(f"{data_dir}/designs.json" if data_dir else None)
         self.fresh_pilots = fresh_pilots       # dev/test: every join is a new pilot
+        self.oidc = oidc                       # None: callsigns are not authenticated
+        self.max_logins = max_logins
         self.max_players = max_players
         self.tick_interval = tick_interval if tick_interval is not None else 1.0 / P.TICK_RATE
         self.idle_timeout = idle_timeout
@@ -489,9 +593,16 @@ class GameServer:
         return any(s.state == Session.PLAYING and s.name.lower() == low
                    for s in self.sessions)
 
+    def account_in_use(self, key: str) -> bool:
+        return any(s.state == Session.PLAYING and s.key == key for s in self.sessions)
+
+    def login_count(self, ip: str | None = None) -> int:
+        return sum(1 for s in self.sessions if s.state == Session.LOGIN
+                   and (ip is None or s.peer.rsplit(":", 1)[0] == ip))
+
     def join(self, session: Session) -> int:
-        return self.sim.add_player(session.name, self.store.credits(session.name),
-                                   self.store.cargo(session.name))
+        return self.sim.add_player(session.name, self.store.credits(session.key),
+                                   self.store.cargo(session.key))
 
     def leave(self, session: Session) -> None:
         if session.pid is not None:

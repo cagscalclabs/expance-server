@@ -14,7 +14,7 @@ from typing import ClassVar
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 3
+PROTO_MINOR = 4
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = 10
@@ -87,6 +87,7 @@ class MsgType(IntEnum):
     WELCOME = 0x81
     REJECT = 0x82
     PONG = 0x83
+    LOGIN = 0x84
     SECTOR = 0x90
     STATUS = 0x92
     EVENT = 0x93
@@ -111,6 +112,8 @@ class RejectReason(IntEnum):
     BAD_NAME = 2
     SERVER_FULL = 3
     NAME_IN_USE = 4
+    LOGIN_FAILED = 5         # sign-in denied, expired, or the login service failed
+    NAME_OWNED = 6           # the callsign is another account's (or the account has another)
 
 
 class Controls(IntFlag):
@@ -745,6 +748,27 @@ class Reject(Message):
     @classmethod
     def read(cls, r):
         return cls(r.u8(), r.str())
+
+
+MAX_LOGIN_URL = 96       # LOGIN url (the client keeps 96 chars of text)
+MAX_LOGIN_CODE = 16      # LOGIN code
+
+
+@dataclass
+class Login(Message):
+    """Sign in before WELCOME: visit `url` on another device and enter `code`
+    within `expires` seconds."""
+    TYPE: ClassVar[int] = MsgType.LOGIN
+    expires: int = 0
+    url: str = ""
+    code: str = ""
+
+    def write(self, w):
+        w.u16(self.expires).str(self.url).str(self.code)
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.u16(), r.str(), r.str())
 
 
 @dataclass

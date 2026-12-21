@@ -43,3 +43,22 @@ def test_bad_environment_values_are_rejected():
                  ("EXPANCE_WORLD", "mars")):
         with pytest.raises(SystemExit):
             parse_args([], {k: v})
+
+
+def test_oidc_settings():
+    env = {"EXPANCE_OIDC_ISSUER": "https://auth.example/realms/ccl",
+           "EXPANCE_OIDC_CLIENT_ID": "app-expance", "EXPANCE_OIDC_CLIENT_SECRET": "s3cret"}
+    a = parse_args([], env)
+    assert a.oidc.issuer == "https://auth.example/realms/ccl"
+    assert a.oidc.client_secret == "s3cret" and a.oidc.auth_method == "client_secret_basic"
+    assert parse_args([], {}).oidc is None
+
+
+def test_bad_oidc_settings_are_rejected():
+    import pytest
+    for env in ({"EXPANCE_OIDC_ISSUER": "https://auth.example/realms/ccl"},      # no client id
+                {"EXPANCE_OIDC_ISSUER": "http://auth.example", "EXPANCE_OIDC_CLIENT_ID": "x"},
+                {"EXPANCE_OIDC_ISSUER": "https://a.example", "EXPANCE_OIDC_CLIENT_ID": "x",
+                 "EXPANCE_OIDC_TOKEN_AUTH_METHOD": "private_key_jwt"}):
+        with pytest.raises(SystemExit):
+            parse_args([], env)

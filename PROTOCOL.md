@@ -1,7 +1,7 @@
-# ExpanCE wire protocol, version 1.3
+# ExpanCE wire protocol, version 1.4
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
-byte-identical copy (both repos have a check for this).
+byte-identical copy (the client repo has a check for this).
 
 ## Versioning
 
@@ -17,6 +17,7 @@ here and lands in both repos together.
 | 1.1 | 3-D flight and server-side rendering (VIEW, CONTACTS), shipyard (PARTS, FRAMES, TEMPLATES, DESIGN, DESIGN_RESULT), section damage in STATUS, ACTION, 16-bit INPUT. SNAPSHOT removed |
 | 1.2 | VIEW_ACK: VIEW flow control, so a slow client gets fewer frames instead of a growing delay |
 | 1.3 | Continuous space (256 × 256 sectors of 65 536 light-seconds, no sector walls), real-scale bodies, variable speed and warp 2^N c (WARP message removed; ACTION speed/warp codes, COURSE autopilot), credits, generator/power management (POWER, POWER_SET), shields and sensors, client assets (ASSET in chunks, ASSET_MANIFEST, ASSET_RESULT; models, solid meshes and textures), server-rendered 4-bit sprites (SPRITE, VIEW op SPRITE), a server-set art palette (PALETTE), NOTICE, cargo and supplies (TRADE, MARKET), pilot-initiated docking and planetary orbit (ACTION 9, STATUS flag 0x40), refit while docked (DESIGN after launch), credit caches (CONTACTS kind 7, credits reason 4). New layouts for SECTOR, STATUS, CONTACTS, PARTS, FRAMES, DESIGN_RESULT |
+| 1.4 | Sign-in: on a server with accounts, HELLO is answered with LOGIN (a code to enter on another device) before WELCOME; REJECT reasons 5 (sign-in failed) and 6 (callsign bound to another account) |
 
 ## Transport
 
@@ -67,7 +68,7 @@ Trailing bytes after a known message's fields are ignored.
 
 | type | name   | payload |
 |------|--------|---------|
-| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=3), `str name` (1–16 chars) |
+| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=4), `str name` (1–16 chars) |
 | 0x02 | PING   | `u16 token` |
 | 0x03 | BYE    | — |
 | 0x10 | INPUT  | `u8 seq`, `u16 controls` (bitfield below) |
@@ -244,6 +245,7 @@ ASSET_MANIFEST replaces the earlier one; an asset is kept until replaced.
 | 0x81 | WELCOME       | `u8 major`, `u8 minor`, `u16 player_id`, `u8 tick_rate` (=10), `u8 flags`, `str motd` |
 | 0x82 | REJECT        | `u8 reason`, `str text`, then the server closes |
 | 0x83 | PONG          | `u16 token` |
+| 0x84 | LOGIN         | `u16 expires` (seconds), `str url` (≤ 96 chars), `str code` (≤ 16 chars): sign in before WELCOME (below) |
 | 0x90 | SECTOR        | sector chart, on launch and whenever the ship enters another sector (below) |
 | 0x92 | STATUS        | own ship (below), on change (≤ 5/s) and at least 1/s |
 | 0x93 | EVENT         | `u8 kind`, `u16 a`, `u16 b` (below) |
@@ -264,7 +266,26 @@ ASSET_MANIFEST replaces the earlier one; an asset is kept until replaced.
 
 WELCOME flags: `0x01` the player has a saved design (TEMPLATES carries it).
 The server sends PALETTE right after WELCOME, before any sprite.
-REJECT reasons: 1 bad version, 2 bad name, 3 server full, 4 name in use.
+REJECT reasons: 1 bad version, 2 bad name, 3 server full, 4 name in use,
+5 sign-in failed (denied, expired, too many in progress, or the login service
+failed), 6 the callsign belongs to another account, or this account plays as
+another callsign (the text names it).
+
+### LOGIN
+
+A server with player accounts answers HELLO with LOGIN instead of WELCOME.
+The player opens `url` (no scheme; https) on a phone or computer, signs in,
+and enters `code`. Meanwhile the client shows both, keeps sending PING (the
+10 s idle timeout still applies), and may cancel with BYE. Everything else it
+sends is ignored. When the player approves, the server sends WELCOME as
+usual; if they deny it, the code expires after `expires` seconds, or the
+callsign is bound to another account, it sends REJECT (5 or 6) and closes.
+
+The first account to sign in with a callsign owns it: later sign-ins with
+that callsign from other accounts, or with another callsign from that
+account, are refused (REJECT 6). Pilot records (design, credits, cargo)
+belong to the account. A server without accounts (development) sends
+WELCOME straight away and callsigns are not authenticated.
 
 ### SECTOR
 
@@ -559,7 +580,9 @@ credits) changes nothing and says why in `text`.
 ## Session flow
 
 ```
-C: HELLO        S: WELCOME, PALETTE, PARTS, FRAMES, TEMPLATES   (or REJECT + close)
+C: HELLO        S: [LOGIN ... player signs in elsewhere ...]   (servers with accounts;
+                   meanwhile C: PING / BYE only)
+                S: WELCOME, PALETTE, PARTS, FRAMES, TEMPLATES   (or REJECT + close)
 C: ASSET_MANIFEST, ASSET...  S: NOTICE, [PALETTE], ASSET_RESULT...   (optional, any time)
 C: DESIGN(0)... S: DESIGN_RESULT                          (shipyard, any number)
 C: DESIGN(1)    S: DESIGN_RESULT(ok), EVENT(launched), SECTOR, MESSAGE..., STATUS

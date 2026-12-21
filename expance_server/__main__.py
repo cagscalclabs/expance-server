@@ -11,6 +11,7 @@ import urllib.parse
 from . import __version__
 from . import web as W
 from .galaxy import WORLDS
+from .oidc import AUTH_METHODS, OidcClient
 from .protocol import DEFAULT_PORT, MAX_STR, is_valid_text
 from .session import DEFAULT_MOTD, GameServer
 
@@ -68,12 +69,32 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
                    help="general contact address shown on the site")
     w.add_argument("--dmca-agent", default=dflt("DMCA_AGENT", ""),
                    help="designated DMCA agent; '|' separates lines (name|address|phone|email)")
+    o = p.add_argument_group(
+        "sign-in (OpenID Connect device flow; required for every player when an issuer is "
+        "set). The client secret is read only from EXPANCE_OIDC_CLIENT_SECRET")
+    o.add_argument("--oidc-issuer", default=dflt("OIDC_ISSUER", ""),
+                   help="issuer URL, e.g. https://auth.example/realms/name (empty: no sign-in)")
+    o.add_argument("--oidc-client-id", default=dflt("OIDC_CLIENT_ID", ""))
+    o.add_argument("--oidc-token-auth-method",
+                   default=dflt("OIDC_TOKEN_AUTH_METHOD", "client_secret_basic"),
+                   choices=AUTH_METHODS)
     p.add_argument("--log-level", default=dflt("LOG_LEVEL", "INFO"),
                    choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     args = p.parse_args(argv)
     # argparse checks choices only on the command line, not on defaults (env)
-    for flag, ok in (("world", WORLDS), ("log_level", ("DEBUG", "INFO", "WARNING", "ERROR")),
+    args.oidc_client_secret = env.get("EXPANCE_OIDC_CLIENT_SECRET", "")
+    if args.oidc_issuer and not args.oidc_client_id:
+        p.error("--oidc-issuer needs --oidc-client-id (or EXPANCE_OIDC_CLIENT_ID)")
+    if args.oidc_issuer:
+        try:
+            args.oidc = OidcClient(args.oidc_issuer, args.oidc_client_id,
+                                   args.oidc_client_secret, args.oidc_token_auth_method)
+        except ValueError as e:
+            p.error(str(e))
+    else:
+        args.oidc = None
+    for flag, ok in (("world", WORLDS), ("oidc_token_auth_method", AUTH_METHODS), ("log_level", ("DEBUG", "INFO", "WARNING", "ERROR")),
                      ("training_drones", (0, 1)), ("fresh_pilots", (0, 1))):
         if getattr(args, flag) not in ok:
             p.error(f"--{flag.replace('_', '-')} (or EXPANCE_{flag.upper()}) must be one of "
@@ -93,11 +114,17 @@ async def amain(args: argparse.Namespace) -> None:
     server = GameServer(seed=args.seed, max_players=args.max_players, motd=args.motd,
                         training_drones=bool(args.training_drones), data_dir=args.data_dir,
                         world=args.world, fresh_pilots=bool(args.fresh_pilots),
-                        stock_only=args.stock_only, site_url=args.site_url)
+                        stock_only=args.stock_only, site_url=args.site_url,
+                        oidc=args.oidc)
     port = await server.start(args.host, args.port)
     log.info("ExpanCE server %s listening on %s:%d (%s world, seed %d, max %d players%s)",
              __version__, args.host, port, args.world, args.seed, args.max_players,
              ", stock art only" if args.stock_only else "")
+    if args.oidc is not None:
+        log.info("sign-in required: %s (client %s)", args.oidc.issuer, args.oidc.client_id)
+    else:
+        log.warning("sign-in is OFF (no EXPANCE_OIDC_ISSUER): anyone can play as any "
+                    "callsign. Use this only for local development.")
     web = None
     if not args.no_http:
         info = W.SiteInfo(operator=args.site_operator, contact_email=args.contact_email,

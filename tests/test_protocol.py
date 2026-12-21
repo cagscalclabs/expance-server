@@ -40,8 +40,11 @@ VECTORS = [
     (P.AssetManifest([(0, 1), (1, 2), (6, 2)]),
      bytes([0x08, 0x00, 0x22, 0x03, 0, 1, 1, 2, 6, 2])),
     # server -> client
-    (P.Welcome(1, 3, 0x0102, 10, 0x01, "Hi"),
-     bytes([0x0A, 0x00, 0x81, 0x01, 0x03, 0x02, 0x01, 0x0A, 0x01, 0x02]) + b"Hi"),
+    (P.Welcome(1, 4, 0x0102, 10, 0x01, "Hi"),
+     bytes([0x0A, 0x00, 0x81, 0x01, 0x04, 0x02, 0x01, 0x0A, 0x01, 0x02]) + b"Hi"),
+    (P.Login(600, "auth.example/device", "ABCD-EFGH"),
+     bytes([0x21, 0x00, 0x84]) + struct.pack("<H", 600) + bytes([19]) + b"auth.example/device"
+     + bytes([9]) + b"ABCD-EFGH"),
     (P.Reject(4, "Name in use."),
      bytes([0x0F, 0x00, 0x82, 0x04, 0x0C]) + b"Name in use."),
     (P.Pong(0x0001), bytes([0x03, 0x00, 0x83, 0x01, 0x00])),
@@ -266,7 +269,7 @@ def test_frame_too_long():
 # ---- 1.1+ specifics ---------------------------------------------------------
 
 def test_version_constants():
-    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 3)
+    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 4)
     assert (P.Hello(name="x").major, P.Hello(name="x").minor) == P.PROTO_VERSION
 
 
