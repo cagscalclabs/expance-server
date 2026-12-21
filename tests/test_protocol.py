@@ -129,7 +129,7 @@ def test_type_codes_match_spec():
               "ACTION": 0x13, "VIEW_ACK": 0x14, "POWER_SET": 0x15, "COURSE": 0x16,
               "TRADE": 0x17,
               "DESIGN": 0x20, "ASSET": 0x21, "ASSET_MANIFEST": 0x22,
-              "WELCOME": 0x81, "REJECT": 0x82, "PONG": 0x83, "SECTOR": 0x90,
+              "WELCOME": 0x81, "REJECT": 0x82, "PONG": 0x83, "LOGIN": 0x84, "SECTOR": 0x90,
               "STATUS": 0x92, "EVENT": 0x93, "MESSAGE": 0x94, "LONGSCAN": 0x95,
               "VIEW": 0x96, "CONTACTS": 0x97, "POWER": 0x98, "SPRITE": 0x99, "PALETTE": 0x9A,
               "NOTICE": 0x9B, "PARTS": 0xA0,
