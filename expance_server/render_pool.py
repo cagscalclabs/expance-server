@@ -203,7 +203,7 @@ class RenderPool:
         # what changed since the tick was published: INPUTs between ticks
         # turn the ship and set its steering
         own = (s.controls, s.third_person, s.target, s.weapon_sel, s.frame.copy(), s.turned,
-               s.seq, s.seq_t)
+               s.seq, s.held)
         w.pending[pid] = w.pending.get(pid, 0) + 1
         w.outq.put(pickle.dumps(("view", pid, sim.players[pid].serial, number, ahead, own),  # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle
                                 pickle.HIGHEST_PROTOCOL))
@@ -337,7 +337,7 @@ def worker_main(conn, cfg: WorldConfig) -> None:
             s = sim.ships.get(pid)
             if st is not None and st.serial == serial and s is not None:
                 (s.controls, s.third_person, s.target, s.weapon_sel, s.frame, s.turned,
-                 s.seq, s.seq_t) = own
+                 s.seq, s.held) = own
                 try:
                     frames = b"".join(P.encode(m) for m in sim.view_msgs(pid, ahead, number))
                 except Exception:            # a rendering bug costs one frame

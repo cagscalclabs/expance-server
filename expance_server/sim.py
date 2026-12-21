@@ -57,6 +57,13 @@ SEC_DORSAL, SEC_VENTRAL = Section.DORSAL, Section.VENTRAL
 log = logging.getLogger("expance.sim")
 
 TICK = 0.1
+# steering replays the pilot's timeline (set_input): bounds on how far the
+# client's clock may run ahead of / behind what the server applied, and how
+# fast an offset is forgiven (clock drift; 1 ms/s is 1000 ppm)
+LEAD_AHEAD = 0.25
+LEAD_BEHIND = 0.5
+LEAD_FORGIVE = 0.001
+INPUT_GAP_MAX = 30.0                # s: a longer gap starts the timeline afresh
 NSYS = 7
 LEVEL_MAX = 10
 
@@ -331,8 +338,11 @@ class Ship:
     #                        the PlayerState's dict, so it persists)
     controls: int = 0
     seq: int = 0
-    seq_t: float = 0.0     # sim time (s) the current INPUT took effect
     turned: float = 0.0    # s of this tick interval already turned (INPUTs between ticks)
+    # steering replays the pilot's own timeline (INPUT `t`, the client's ms):
+    held: float = 0.0      # s the current INPUT's controls have been applied
+    sent_ms: int | None = None   # client clock when it sent the current INPUT
+    lead: float = 0.0      # s the client's timeline is ahead of what was applied
     weapons: list[Weapon] = field(default_factory=list)
     weapon_sel: int = 0
     target: int = 0
@@ -902,21 +912,42 @@ class Sim:
                              else Channel.SYSTEM, text))
 
     # ------------------------------------------------------------- inputs
-    def set_input(self, pid: int, seq: int, controls: int, at: float = 0.0) -> None:
-        """A pilot's INPUT, `at` seconds after the last tick. Steering is
-        exact to the moment: the ship turns with the old controls up to
-        `at`, then with these (the next tick turns the rest of the interval)."""
+    def set_input(self, pid: int, seq: int, controls: int, sent_ms: int | None = None,
+                  at: float = 0.0) -> None:
+        """A pilot's INPUT, arriving `at` seconds after the last tick, sent
+        at `sent_ms` on the client's clock (u16 ms).
+
+        Steering replays the pilot's own timeline: the old controls turned
+        the ship from their INPUT's arrival until now, and this INPUT says
+        how long the pilot actually held them (sent_ms minus the last
+        INPUT's). The difference, which is network jitter, is turned now
+        (backwards if the server ran them longer), so the ship ends up
+        exactly where the pilot's keys put it, only later by the latency.
+        `lead` bounds how far the client's clock may run ahead of the
+        server's, so a client cannot claim extra turning."""
         s = self.ships.get(pid)
-        if s is not None:
-            at = max(0.0, min(TICK, at))
-            if at > s.turned:
-                self._turn_manual(s, at - s.turned)
-                s.turned = at
-            s.seq = seq
-            s.seq_t = self.ticks * TICK + at
-            s.controls = controls & Controls.ALL
-            if s.controls & 0x3F and s.course is not None:
-                self._cancel_course(s, "Autopilot off: manual control.")
+        if s is None:
+            return
+        at = max(0.0, min(TICK, at))
+        if at > s.turned:
+            self._turn_manual(s, at - s.turned)
+            s.held += at - s.turned
+            s.turned = at
+        if sent_ms is not None and s.sent_ms is not None and s.held < INPUT_GAP_MAX:
+            need = ((sent_ms - s.sent_ms) & 0xFFFF) / 1000.0
+            # forgive a little lead with time: clock drift, never a cheat
+            lead = s.lead - math.copysign(min(abs(s.lead), LEAD_FORGIVE * s.held), s.lead)
+            new = max(-LEAD_BEHIND, min(LEAD_AHEAD, lead + need - s.held))
+            self._turn_manual(s, new - lead)
+            s.lead = new
+        elif sent_ms is not None:
+            s.lead = 0.0                     # first INPUT, or after a long silence
+        s.sent_ms = sent_ms
+        s.held = 0.0
+        s.seq = seq
+        s.controls = controls & Controls.ALL
+        if s.controls & 0x3F and s.course is not None:
+            self._cancel_course(s, "Autopilot off: manual control.")
 
     def _cancel_course(self, s: Ship, text: str | None = None) -> None:
         if s.course is None:
@@ -1633,9 +1664,10 @@ class Sim:
         turn = min(255, int(round(self.manual_turn(s))))
         if not own_n or own_at + own_n > len(dl.prims):
             own_at = own_n = 0
-        # the INPUT this view reflects, and for how long it had been held at
-        # the view's time: the client pans by what it turned since then
-        age = int(round((self.ticks * TICK + ahead - s.seq_t) * 1000.0))
+        # the INPUT this view reflects, and how long its controls had turned
+        # the ship by the view's time: the client pans by what it turned
+        # beyond that
+        age = int(round((s.held + max(0.0, ahead - s.turned)) * 1000.0))
         return P.View(number & 0xFFFF, flags, dl.prims, turn,
                       min(255, own_at), min(255, own_n), s.seq & 0xFF,
                       max(0, min(0xFFFF, age)))
@@ -1791,9 +1823,9 @@ class Sim:
     def _turn_manual(self, s: Ship, dt: float) -> None:
         """Turn by the pilot's held controls for dt seconds (only while the
         steering is theirs: see manual_turn)."""
-        rate = math.radians(self.manual_turn(s)) * dt
+        rate = math.radians(self.manual_turn(s)) * dt     # dt < 0: turn back
         c = s.controls
-        if rate <= 0.0 or not c & (Controls.PITCH_UP | Controls.PITCH_DOWN | Controls.YAW_LEFT
+        if rate == 0.0 or not c & (Controls.PITCH_UP | Controls.PITCH_DOWN | Controls.YAW_LEFT
                                    | Controls.YAW_RIGHT | Controls.ROLL_LEFT
                                    | Controls.ROLL_RIGHT):
             return
@@ -1919,6 +1951,7 @@ class Sim:
     def _step_player(self, s: Ship) -> None:
         rest = TICK - s.turned              # INPUTs since the last tick turned the rest
         s.turned = 0.0
+        s.held += rest
         if s.scan_cd > 0:
             s.scan_cd -= 1
         if s.destroyed_ticks > 0:

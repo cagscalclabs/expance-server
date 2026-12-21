@@ -14,7 +14,7 @@ from typing import ClassVar
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 6
+PROTO_MINOR = 7
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = 10
@@ -494,13 +494,14 @@ class Input(Message):
     TYPE: ClassVar[int] = MsgType.INPUT
     seq: int = 0
     controls: int = 0
+    t: int = 0              # client clock (ms, wrapping) when it sent this
 
     def write(self, w):
-        w.u8(self.seq).u16(int(self.controls))
+        w.u8(self.seq).u16(int(self.controls)).u16(self.t & 0xFFFF)
 
     @classmethod
     def read(cls, r):
-        return cls(r.u8(), r.u16())
+        return cls(r.u8(), r.u16(), r.u16())
 
 
 @dataclass

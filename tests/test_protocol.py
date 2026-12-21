@@ -25,7 +25,7 @@ VECTORS = [
     (P.Hello(1, 3, "Kai"), bytes([0x07, 0x00, 0x01, 0x01, 0x03, 0x03]) + b"Kai"),
     (P.Ping(0xBEEF), bytes([0x03, 0x00, 0x02, 0xEF, 0xBE])),
     (P.Bye(), bytes([0x01, 0x00, 0x03])),
-    (P.Input(7, 0x0121), bytes([0x04, 0x00, 0x10, 0x07, 0x21, 0x01])),
+    (P.Input(7, 0x0121, 0xBEEF), bytes([0x06, 0x00, 0x10, 0x07, 0x21, 0x01, 0xEF, 0xBE])),
     (P.Scan(), bytes([0x01, 0x00, 0x12])),
     (P.ActionMsg(7), bytes([0x02, 0x00, 0x13, 0x07])),
     (P.ViewAck(0x1234), bytes([0x03, 0x00, 0x14, 0x34, 0x12])),
@@ -272,7 +272,7 @@ def test_frame_too_long():
 # ---- 1.1+ specifics ---------------------------------------------------------
 
 def test_version_constants():
-    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 6)
+    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 7)
     assert (P.Hello(name="x").major, P.Hello(name="x").minor) == P.PROTO_VERSION
 
 

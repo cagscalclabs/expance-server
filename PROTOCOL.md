@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.6
+# ExpanCE wire protocol, version 1.7
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -20,6 +20,7 @@ here and lands in both repos together.
 | 1.4 | Sign-in: on a server with accounts, HELLO is answered with LOGIN (a code to enter on another device) before WELCOME; REJECT reasons 5 (sign-in failed) and 6 (callsign bound to another account) |
 | 1.5 | Tactical sensors: TARGET (lock a contact, optionally intercept it); CONTACTS kinds are per viewer (ally / enemy / neutral) and list ships out to 20 sensor ranges; MESSAGE channel 3 (alert); EVENT 11 (your shot hit); station modules on MARKET (item ids 0x80 \| part, fitted on the spot); VIEW 16/s (numbered view slots, looking ahead between ticks), VIEW header `turn`, `own_at`, `own_n` for client turn prediction, VIEW_ACK window 3; MARKET 0xF0 practice drone; ALERT also for incoming rounds; red CROSS = firing solution |
 | 1.6 | Steering takes effect when an INPUT arrives, not at the next tick; VIEW header `in_seq`, `in_age` (the INPUT a view reflects), so turn prediction needs no round-trip estimate |
+| 1.7 | INPUT `u16 t` (the client's clock): steering replays the pilot's own key timeline, so network jitter no longer changes how far the ship turns; VIEW `in_age` counts how long `in_seq`'s controls had been applied |
 
 ## Transport
 
@@ -70,10 +71,10 @@ Trailing bytes after a known message's fields are ignored.
 
 | type | name   | payload |
 |------|--------|---------|
-| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=5), `str name` (1–16 chars) |
+| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=7), `str name` (1–16 chars) |
 | 0x02 | PING   | `u16 token` |
 | 0x03 | BYE    | — |
-| 0x10 | INPUT  | `u8 seq`, `u16 controls` (bitfield below) |
+| 0x10 | INPUT  | `u8 seq`, `u16 controls` (bitfield below), `u16 t`: the client's clock when it sent this (ms, wrapping) |
 | 0x12 | SCAN   | — (request LONGSCAN of the surrounding sectors) |
 | 0x13 | ACTION | `u8 action` (below), one-shot |
 | 0x14 | VIEW_ACK | `u16 tick`: the number of the newest VIEW the client has consumed |
@@ -91,10 +92,15 @@ Type 0x11 (WARP in 1.1–1.2) is retired; warp is now an ACTION.
 left, `0x0008` yaw right, `0x0010` roll left, `0x0020` roll right, `0x0100`
 fire selected weapon group. Other bits (including `0x0040`/`0x0080`, the old
 throttle bits) must be 0. The latest INPUT holds until a new one arrives
-(held-key semantics). Steering (pitch, yaw, roll) takes effect the moment an
-INPUT arrives: the ship turns with the old controls up to then and with the
-new ones after, not in whole ticks. Everything else (firing included) takes
-effect at the next tick. The client sends INPUT when `controls`
+(held-key semantics). Steering (pitch, yaw, roll) replays the pilot's own
+timeline: an INPUT's controls start turning the ship the moment it
+arrives, not at the next tick, and when the next INPUT arrives the server
+makes the old controls' turn last exactly as long as the client held them
+(the difference of the two `t`), turning on or back by the difference.
+Network jitter thus changes when the ship turns, never how far. The
+server bounds how far the client's clock may run ahead of its own (250 ms,
+forgiven at 1 ms/s), so `t` cannot buy extra turning. Everything else
+(firing included) takes effect at the next tick. The client sends INPUT when `controls`
 changes and at least every 2 s as a keepalive. The server drops a client that
 is silent for 10 s.
 
@@ -388,7 +394,7 @@ u8  turn            // deg/s the pilot's own steering turns the ship at now;
 u8  own_at          // primitives own_at .. own_at + own_n - 1 are the pilot's
 u8  own_n           // own ship (third person; own_n = 0 otherwise)
 u8  in_seq          // seq of the newest INPUT the server had when it drew this
-u16 in_age          // ms that INPUT had been in effect at this view's time
+u16 in_age          // ms that INPUT's controls had turned the ship by this view
 u8  count           // at most 120; the frame stays within 1024 bytes
 count × { u8 op, fields }
 ```
@@ -403,12 +409,11 @@ falls back to one VIEW per tick (10 per second).
 
 **Turn prediction** (client, optional): between VIEWs the client may pan
 the last VIEW by how far its own steering has turned the ship since the
-moment that VIEW shows. That moment, on the client's clock, is when it sent
-INPUT `in_seq` plus `in_age` ms: the view shows the ship turned by every
-earlier INPUT, and by `in_seq`'s controls for `in_age` ms. (The client's
-steering switches when it sends an INPUT, the server's when the INPUT
-arrives; both clocks run at the same rate, so no round-trip estimate is
-needed.) A point at infinity moves 277 px per radian of yaw (right: the
+orientation that VIEW shows: the client's own orientation when it sent
+INPUT `in_seq`, turned on by `in_seq`'s controls for `in_age` ms (every
+earlier INPUT is in the view with exactly the client's timing; see INPUT).
+The pan is the difference between that and where its steering has the
+ship now, so it needs no estimate of the network delay. A point at infinity moves 277 px per radian of yaw (right: the
 world slides left) or pitch (up: the world slides down), at `turn` deg/s.
 CROSS and ARROW primitives and the `own_n` own-ship primitives stay where
 they are. A new VIEW replaces the panned one.

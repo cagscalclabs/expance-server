@@ -149,10 +149,10 @@ def test_steering_takes_effect_when_the_input_arrives():
     sim, pid, s = flying()
     rate = sim.manual_turn(s)
     fwd0 = s.frame.fwd
-    sim.set_input(pid, 1, Controls.YAW_RIGHT, 0.03)
+    sim.set_input(pid, 1, Controls.YAW_RIGHT, at=0.03)
     sim.step()
     sim.step()
-    sim.set_input(pid, 2, 0, 0.07)
+    sim.set_input(pid, 2, 0, at=0.07)
     sim.step()
     sim.step()
     assert abs(yaw_deg(fwd0, s.frame.fwd) - rate * 0.24) < 0.05
@@ -161,8 +161,8 @@ def test_steering_takes_effect_when_the_input_arrives():
 def test_a_tap_between_ticks_turns_for_its_length():
     sim, pid, s = flying()
     fwd0 = s.frame.fwd
-    sim.set_input(pid, 1, Controls.YAW_LEFT, 0.02)
-    sim.set_input(pid, 2, 0, 0.08)              # released before the tick
+    sim.set_input(pid, 1, Controls.YAW_LEFT, at=0.02)
+    sim.set_input(pid, 2, 0, at=0.08)              # released before the tick
     sim.step()
     assert abs(yaw_deg(fwd0, s.frame.fwd) - sim.manual_turn(s) * 0.06) < 0.05
 
@@ -173,10 +173,10 @@ def test_look_ahead_views_never_turn_past_the_ship():
     does not jump back."""
     sim, pid, s = flying()
     fwd0 = s.frame.fwd
-    sim.set_input(pid, 1, Controls.YAW_RIGHT, 0.0)
+    sim.set_input(pid, 1, Controls.YAW_RIGHT, at=0.0)
     with sim._looking_ahead(pid, 0.0625):
         shown = yaw_deg(fwd0, s.frame.fwd)
-    sim.set_input(pid, 2, 0, 0.08)              # let go after that view
+    sim.set_input(pid, 2, 0, at=0.08)              # let go after that view
     with sim._looking_ahead(pid, 0.09):
         later = yaw_deg(fwd0, s.frame.fwd)
     sim.step()
@@ -190,11 +190,49 @@ def test_look_ahead_views_never_turn_past_the_ship():
 
 def test_views_say_which_input_they_reflect():
     sim, pid, s = flying()
-    sim.set_input(pid, 9, Controls.PITCH_UP, 0.0225)
+    sim.set_input(pid, 9, Controls.PITCH_UP, at=0.0225)
     v = sim.view_msg(pid, 0.0625)
     assert v.in_seq == 9 and abs(v.in_age - 40) <= 1
     sim.step()
     v = sim.view_msg(pid)
     assert v.in_seq == 9 and abs(v.in_age - 78) <= 1
-    sim.set_input(pid, 0x10A, 0, 0.0)           # seq is a u8 on the wire
+    sim.set_input(pid, 0x10A, 0, at=0.0)           # seq is a u8 on the wire
     assert sim.view_msg(pid).in_seq == 0x0A
+
+
+def hold(sim, pid, s, press_ms, release_ms, press_at, server_ticks, release_at,
+         keys=Controls.YAW_RIGHT):
+    """Press at client time press_ms (arrives press_at into a tick
+    interval), release at release_ms (arrives release_at into the interval
+    server_ticks later)."""
+    sim.set_input(pid, 2, keys, press_ms, at=press_at)   # the timeline starts
+    for _ in range(server_ticks):
+        sim.step()
+    sim.set_input(pid, 3, 0, release_ms, at=release_at)
+    sim.step()
+
+
+def test_jitter_does_not_change_how_far_the_ship_turns():
+    """Held 300 ms on the calculator: the server turns 300 ms worth whether
+    the release reached it 50 ms late or 50 ms early."""
+    for release_at in (0.0, 0.05, 0.08):                # server held 250, 300, 330 ms
+        sim, pid, s = flying()
+        fwd0, rate = s.frame.fwd, sim.manual_turn(s)
+        hold(sim, pid, s, 1000, 1300, 0.05, 3, release_at)
+        assert abs(yaw_deg(fwd0, s.frame.fwd) - rate * 0.3) < 0.05, release_at
+
+
+def test_a_client_cannot_claim_extra_turning():
+    sim, pid, s = flying()
+    fwd0, rate = s.frame.fwd, sim.manual_turn(s)
+    hold(sim, pid, s, 1000, 3000, 0.0, 1, 0.0)          # "held 2 s", really 0.1 s
+    assert yaw_deg(fwd0, s.frame.fwd) <= rate * (0.1 + S.LEAD_AHEAD) + 0.05
+
+
+def test_views_count_the_time_the_controls_were_applied():
+    sim, pid, s = flying()
+    sim.set_input(pid, 1, 0, 0, at=0.0)
+    sim.set_input(pid, 2, Controls.YAW_RIGHT, 40, at=0.09)   # arrived late in the interval
+    assert sim.view_msg(pid, 0.0).in_age == 0           # (a view due earlier, drawn late)
+    sim.step()
+    assert abs(sim.view_msg(pid, 0.0625).in_age - 72) <= 1   # 10 ms + 62.5 ms

@@ -283,7 +283,7 @@ class Session:
         if not self.launched:
             return True                      # flight input while in the shipyard
         if isinstance(msg, P.Input):
-            sim.set_input(self.pid, msg.seq, msg.controls, self.server.since_tick())
+            sim.set_input(self.pid, msg.seq, msg.controls, msg.t, self.server.since_tick())
         elif isinstance(msg, P.ViewAck):
             self.ack_view(msg.tick)
         elif isinstance(msg, P.ActionMsg):
