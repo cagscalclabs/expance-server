@@ -61,6 +61,14 @@ credits), so scripted test clients that reuse a callsign start clean (dev
 only; compose `EXPANCE_FRESH_PILOTS`). A test server for the client's emulator
 harness: `EXPANCE_TRAINING_DRONES=1 EXPANCE_FRESH_PILOTS=1 docker compose up -d`.
 
+Every flag except `--host`, `--port` and `--http-port` can also come from an
+`EXPANCE_<FLAG>` environment variable (`EXPANCE_DATA_DIR`, `EXPANCE_SITE_URL`,
+`EXPANCE_MAX_PLAYERS`, ...); a flag on the command line wins. The image
+listens on 7470 (game) and 8080 (website) and keeps data in
+`EXPANCE_DATA_DIR` (default `/data`). Behind a port mapping or proxy, set
+`EXPANCE_GAME_HOST` and `EXPANCE_GAME_PORT` to the public address so the site
+tells players where to connect.
+
 Docker:
 
 ```sh

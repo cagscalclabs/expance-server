@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import os
 import signal
 import urllib.parse
 
@@ -14,23 +15,37 @@ from .protocol import DEFAULT_PORT, MAX_STR, is_valid_text
 from .session import DEFAULT_MOTD, GameServer
 
 
-def parse_args(argv=None) -> argparse.Namespace:
-    p = argparse.ArgumentParser(prog="expance-server", description="ExpanCE game server")
+# Every flag but --host/--port/--http-port can also come from the environment
+# (EXPANCE_<FLAG>, e.g. EXPANCE_DATA_DIR); a flag on the command line wins.
+def parse_args(argv=None, environ=None) -> argparse.Namespace:
+    env = os.environ if environ is None else environ
+
+    def dflt(name: str, default):
+        v = env.get("EXPANCE_" + name)
+        return default if v is None or v == "" else v
+
+    p = argparse.ArgumentParser(prog="expance-server", description="ExpanCE game server",
+                                epilog="Flags may also be set as EXPANCE_<FLAG> environment "
+                                       "variables (e.g. EXPANCE_DATA_DIR); flags win.")
     p.add_argument("--host", default="0.0.0.0", help="bind address (default 0.0.0.0)")
     p.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"TCP port (default {DEFAULT_PORT})")
-    p.add_argument("--seed", type=int, default=7470, help="galaxy seed (default 7470)")
-    p.add_argument("--max-players", type=int, default=16, help="player cap (default 16)")
-    p.add_argument("--motd", default=DEFAULT_MOTD, help="message of the day (printable ASCII, <=255)")
-    p.add_argument("--world", choices=WORLDS, default="alpha",
+    p.add_argument("--seed", type=int, default=dflt("SEED", 7470), help="galaxy seed (default 7470)")
+    p.add_argument("--max-players", type=int, default=dflt("MAX_PLAYERS", 16),
+                   help="player cap (default 16)")
+    p.add_argument("--motd", default=dflt("MOTD", DEFAULT_MOTD),
+                   help="message of the day (printable ASCII, <=255)")
+    p.add_argument("--world", choices=WORLDS, default=dflt("WORLD", "alpha"),
                    help="alpha: one sector, Earth + Waypoint station at the centre, PvP on "
                         "(default); galaxy: the full generated galaxy, PvE")
-    p.add_argument("--training-drones", type=int, nargs="?", const=1, default=0, choices=(0, 1),
+    p.add_argument("--training-drones", type=int, nargs="?", const=1,
+                   default=dflt("TRAINING_DRONES", 0), choices=(0, 1),
                    help="1 (or bare flag): spawn a hostile Vex training drone near every "
                         "newly launched ship (dev/harness only)")
-    p.add_argument("--fresh-pilots", type=int, nargs="?", const=1, default=0, choices=(0, 1),
+    p.add_argument("--fresh-pilots", type=int, nargs="?", const=1,
+                   default=dflt("FRESH_PILOTS", 0), choices=(0, 1),
                    help="1 (or bare flag): every join starts a new pilot (saved design, "
                         "credits and cargo dropped; dev/test only)")
-    p.add_argument("--data-dir", default=None,
+    p.add_argument("--data-dir", default=dflt("DATA_DIR", None),
                    help="directory for persistent data (ship designs); default: memory only")
     p.add_argument("--stock-only", action="store_true",
                    help="never show one player's custom assets to another (use while "
@@ -39,16 +54,33 @@ def parse_args(argv=None) -> argparse.Namespace:
     w.add_argument("--http-port", type=int, default=8080,
                    help="HTTP port for the website (default 8080; compose maps 80 to it)")
     w.add_argument("--no-http", action="store_true", help="do not serve the website")
-    w.add_argument("--site-url", default="",
+    w.add_argument("--site-url", default=dflt("SITE_URL", ""),
                    help="public URL of the website, quoted in the in-game asset notice")
-    w.add_argument("--site-operator", default="", help="who runs this server (shown on the site)")
-    w.add_argument("--contact-email", default="", help="general contact address shown on the site")
-    w.add_argument("--dmca-agent", default="",
+    w.add_argument("--game-host", default=dflt("GAME_HOST", ""),
+                   help="public host name players connect to, shown on the site "
+                        "(default: the --site-url host)")
+    w.add_argument("--game-port", type=int, default=dflt("GAME_PORT", 0),
+                   help="public game port shown on the site, when a proxy or port mapping "
+                        "differs from --port (default: --port)")
+    w.add_argument("--site-operator", default=dflt("SITE_OPERATOR", ""),
+                   help="who runs this server (shown on the site)")
+    w.add_argument("--contact-email", default=dflt("CONTACT_EMAIL", ""),
+                   help="general contact address shown on the site")
+    w.add_argument("--dmca-agent", default=dflt("DMCA_AGENT", ""),
                    help="designated DMCA agent; '|' separates lines (name|address|phone|email)")
-    p.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
+    p.add_argument("--log-level", default=dflt("LOG_LEVEL", "INFO"),
+                   choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     args = p.parse_args(argv)
-    for flag in ("site_url", "site_operator", "contact_email", "dmca_agent"):
+    # argparse checks choices only on the command line, not on defaults (env)
+    for flag, ok in (("world", WORLDS), ("log_level", ("DEBUG", "INFO", "WARNING", "ERROR")),
+                     ("training_drones", (0, 1)), ("fresh_pilots", (0, 1))):
+        if getattr(args, flag) not in ok:
+            p.error(f"--{flag.replace('_', '-')} (or EXPANCE_{flag.upper()}) must be one of "
+                    + ", ".join(map(str, ok)))
+    if not 0 <= args.game_port <= 65535:
+        p.error("--game-port must be 0-65535")
+    for flag in ("site_url", "game_host", "site_operator", "contact_email", "dmca_agent"):
         if len(getattr(args, flag)) > 400:
             p.error(f"--{flag.replace('_', '-')} is too long")
     if not is_valid_text(args.motd) or len(args.motd) > MAX_STR:
@@ -69,8 +101,9 @@ async def amain(args: argparse.Namespace) -> None:
     web = None
     if not args.no_http:
         info = W.SiteInfo(operator=args.site_operator, contact_email=args.contact_email,
-                          dmca_agent=args.dmca_agent, game_port=port,
-                          game_host=urllib.parse.urlsplit(args.site_url).hostname or "")
+                          dmca_agent=args.dmca_agent, game_port=args.game_port or port,
+                          game_host=(args.game_host
+                                     or urllib.parse.urlsplit(args.site_url).hostname or ""))
         web = W.WebServer(W.Site(info, args.data_dir, server.web_status))
         hport = await web.start(args.host, args.http_port)
         log.info("website on %s:%d", args.host, hport)
