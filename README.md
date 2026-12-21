@@ -80,7 +80,8 @@ Views are rendered by worker processes on the spare CPU cores, one per
 core beyond the first (at most 8). `--render-workers N`
 (`EXPANCE_RENDER_WORKERS`) sets the count; 0 renders in the main process.
 On a 4-core box (ZimaBoard 2) the default is 3; a container limited to
-fewer CPUs (for example with `docker run --cpuset-cpus`) gets fewer.
+fewer CPUs (`docker run --cpus` or `--cpuset-cpus`) gets fewer, and one
+limited to a single CPU renders in the main process.
 
 The default also fits the memory limit (the container's cgroup limit, else
 the machine's RAM): 256 MiB for the main process plus 128 MiB per worker.

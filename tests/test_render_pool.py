@@ -141,3 +141,18 @@ def test_memory_limit_reads_the_cgroup(tmp_path, monkeypatch):
     assert RP.memory_limit() != 9223372036854771712
     v1.write_text("536870912\n")
     assert RP.memory_limit() == 512 * RP.MiB
+
+
+def test_cpu_limit_reads_the_container_quota(tmp_path, monkeypatch):
+    from expance_server import render_pool as RP
+    f = tmp_path / "cpu.max"
+    monkeypatch.setattr(RP, "_CGROUP_CPU", str(f))
+    monkeypatch.setattr(RP.os, "sched_getaffinity", lambda _: set(range(4)), raising=False)
+    f.write_text("100000 100000\n")                    # --cpus 1
+    assert RP.cpu_limit() == 1 and RP.default_workers(memory=512 * RP.MiB) == 0
+    f.write_text("200000 100000\n")                    # --cpus 2
+    assert RP.cpu_limit() == 2 and RP.default_workers(memory=2 << 30) == 1
+    f.write_text("25000 100000\n")                     # --cpus 0.25: still one
+    assert RP.cpu_limit() == 1
+    f.write_text("max 100000\n")
+    assert RP.cpu_limit() == 4

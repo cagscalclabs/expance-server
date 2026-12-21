@@ -77,14 +77,31 @@ def memory_limit() -> int | None:
         return None
 
 
+_CGROUP_CPU = "/sys/fs/cgroup/cpu.max"           # cgroup v2: "<quota> <period>" or "max <period>"
+
+
+def cpu_limit() -> int:
+    """Whole CPUs this process may use: the cores it may run on, capped by
+    the container's CPU quota (docker --cpus), rounded down, at least 1."""
+    try:
+        cores = len(os.sched_getaffinity(0))
+    except AttributeError:                       # macOS
+        cores = os.cpu_count() or 1
+    try:
+        with open(_CGROUP_CPU) as f:
+            quota, period = f.read().split()[:2]
+        if quota != "max" and int(period) > 0:
+            cores = min(cores, int(quota) // int(period))
+    except (OSError, ValueError):
+        pass
+    return max(1, cores)
+
+
 def default_workers(memory: int | None = None, cores: int | None = None) -> int:
     """One worker per spare core (the main process keeps one), as many as
     the memory limit leaves room for."""
     if cores is None:
-        try:
-            cores = len(os.sched_getaffinity(0))
-        except AttributeError:                   # macOS
-            cores = os.cpu_count() or 1
+        cores = cpu_limit()
     n = min(MAX_WORKERS, cores - 1)
     if memory is None:
         memory = memory_limit()
