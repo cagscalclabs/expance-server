@@ -1,0 +1,504 @@
+"""Ship design system: hull frames, parts catalog, templates, validation.
+
+A *design* is a hull frame plus the part installed in every slot of each of
+the six sections (fore, aft, port, starboard, dorsal, ventral). Where a part
+sits matters: a hit on a section damages the modules mounted in it, and
+weapons fire along the nose whatever section they are mounted in.
+
+Every part has a price in credits. A design needs a bridge, a generator and
+an engine. Generators produce power (PU/s); systems draw it (see the power
+model in sim.py and SHIPS.md). Engines have a sublight rating (a fraction of
+c) and optionally a warp rating (max factor N, speed 2^N c).
+
+The server validates and derives all stats, so the formulas live only here;
+the calculator just shows the results. See SHIPS.md for the numbers.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from enum import IntEnum
+
+C = 299_792_458.0             # m/s
+
+# ---- sections ---------------------------------------------------------------
+
+
+class Section(IntEnum):
+    FORE = 0
+    AFT = 1
+    PORT = 2
+    STARBOARD = 3
+    DORSAL = 4
+    VENTRAL = 5
+
+
+SECTIONS = tuple(Section)
+NSECT = 6
+SECTION_NAMES = ("fore", "aft", "port", "starboard", "dorsal", "ventral")
+OPPOSITE = {Section.FORE: Section.AFT, Section.AFT: Section.FORE,
+            Section.PORT: Section.STARBOARD, Section.STARBOARD: Section.PORT,
+            Section.DORSAL: Section.VENTRAL, Section.VENTRAL: Section.DORSAL}
+
+
+def adjacent(s: Section) -> tuple[Section, ...]:
+    """The four sections that share an edge with s (all but itself and its opposite)."""
+    return tuple(x for x in SECTIONS if x != s and x != OPPOSITE[s])
+
+
+ALL = 0x3F
+
+
+def mask(*secs: Section) -> int:
+    m = 0
+    for s in secs:
+        m |= 1 << int(s)
+    return m
+
+
+NOT_AFT = ALL & ~mask(Section.AFT)
+
+# ---- parts ------------------------------------------------------------------
+
+
+class Cat(IntEnum):
+    COMMAND = 1
+    POWER = 2
+    ENGINE = 3
+    MANEUVER = 4
+    WEAPON = 5
+    ARMOR = 6
+    THERMAL = 7
+    UTILITY = 8
+    SHIELD = 9
+    SENSOR = 10
+
+
+class PartId(IntEnum):
+    BRIDGE = 1
+    FISSION = 2          # generator
+    FUSION_DRIVE = 3
+    RCS = 4
+    LASER = 5
+    ROCKET_POD = 6
+    ARMOR = 7
+    RADIATOR = 8
+    CARGO_HOLD = 9       # was MAGAZINE (pre-1.3 designs keep the id)
+    FUSION_REACTOR = 10  # generator
+    ION_DRIVE = 11
+    WARP_DRIVE = 12
+    SHIELD = 13
+    SENSOR = 14
+    CAPACITOR = 15
+    BURST_LASER = 16
+    BEAM_LASER = 17
+    TORPEDO_TUBE = 18
+    DART_RACK = 19
+    HEAVY_SHIELD = 20
+
+
+@dataclass(frozen=True)
+class Part:
+    id: int
+    name: str           # <= 16 chars (wire)
+    abbr: str           # <= 4 chars, HUD
+    cat: int
+    cost: int           # credits
+    mass: int           # tonnes
+    power: float        # PU/s: + generator output, - draw at full level
+    sections: int       # allowed section bitmask
+    hp: int             # module hit points (0 = not a module, e.g. armor)
+    blurb: str          # <= 30 chars (wire)
+
+
+@dataclass(frozen=True)
+class Engine:
+    thrust: float       # N (combat acceleration)
+    sublight: float     # max sublight speed, fraction of c
+    warp: float         # max warp factor, 0 = none
+
+
+PARTS: dict[int, Part] = {p.id: p for p in (
+    Part(PartId.BRIDGE, "Bridge", "BRDG", Cat.COMMAND, 0, 10, -1.0, ALL, 30,
+         "Command. Lose it, lose ship."),
+    Part(PartId.FISSION, "Fission reactor", "FISN", Cat.POWER, 900, 20, 12.0, ALL, 30,
+         "Generator: 12 PU/s."),
+    Part(PartId.FUSION_REACTOR, "Fusion reactor", "FUSN", Cat.POWER, 1500, 25, 20.0, ALL, 30,
+         "Generator: 20 PU/s."),
+    Part(PartId.ION_DRIVE, "Ion drive", "ION", Cat.ENGINE, 600, 14, -4.0, mask(Section.AFT),
+         25, "0.1c sublight, no warp."),
+    Part(PartId.FUSION_DRIVE, "Fusion drive", "FDRV", Cat.ENGINE, 1200, 18, -8.0,
+         mask(Section.AFT), 25, "0.3c sublight, warp 2."),
+    Part(PartId.WARP_DRIVE, "Warp drive", "WARP", Cat.ENGINE, 2600, 22, -12.0,
+         mask(Section.AFT), 25, "0.2c sublight, warp 6."),
+    Part(PartId.RCS, "RCS cluster", "RCS", Cat.MANEUVER, 400, 4, -1.0, ALL, 15,
+         "Thrusters: faster turning."),
+    Part(PartId.LASER, "Pulse laser", "LASR", Cat.WEAPON, 1400, 6, -0.5, NOT_AFT, 20,
+         "20 dmg, 3 km. 4 PU a shot."),
+    Part(PartId.BURST_LASER, "Burst laser", "BRST", Cat.WEAPON, 1100, 5, -0.4, NOT_AFT, 18,
+         "Rapid 8 dmg, 2 km. 1.5 PU."),
+    Part(PartId.BEAM_LASER, "Beam laser", "BEAM", Cat.WEAPON, 2600, 11, -1.0, NOT_AFT, 24,
+         "60 dmg, 4.5 km. 12 PU a shot."),
+    Part(PartId.ROCKET_POD, "Rocket pod", "RCKT", Cat.WEAPON, 1000, 8, -0.5, NOT_AFT, 20,
+         "4-round mag, reloads 1 per 3s."),
+    Part(PartId.TORPEDO_TUBE, "Torpedo tube", "TORP", Cat.WEAPON, 2400, 14, -0.5, NOT_AFT, 24,
+         "Slow heavy hitter, 1 per 10s."),
+    Part(PartId.DART_RACK, "Dart rack", "DART", Cat.WEAPON, 1200, 6, -0.5, NOT_AFT, 18,
+         "8 fast darts, 1 per second."),
+    Part(PartId.ARMOR, "Armor plate", "ARMR", Cat.ARMOR, 300, 15, 0.0, ALL, 0,
+         "+20 armor on its section."),
+    Part(PartId.RADIATOR, "Radiator", "COOL", Cat.THERMAL, 400, 4, -0.5, ALL, 12,
+         "Dumps 8 heat/s from hotspots."),
+    Part(PartId.CARGO_HOLD, "Cargo hold", "HOLD", Cat.UTILITY, 400, 6, 0.0, ALL, 15,
+         "Holds 10 t. Ammo is volatile."),
+    Part(PartId.SHIELD, "Shield emitter", "SHLD", Cat.SHIELD, 1800, 8, -3.0, ALL, 15,
+         "40 pt shield, absorbs first."),
+    Part(PartId.HEAVY_SHIELD, "Heavy shield", "HSLD", Cat.SHIELD, 4200, 16, -7.0, ALL, 20,
+         "100 pt shield, 7 PU/s."),
+    Part(PartId.SENSOR, "Sensor array", "SENS", Cat.SENSOR, 700, 5, -2.0, ALL, 12,
+         "+1 ls sensor range."),
+    Part(PartId.CAPACITOR, "Capacitor bank", "BATT", Cat.UTILITY, 600, 8, 0.0, ALL, 15,
+         "+60 PU stored power."),
+)}
+
+ENGINES: dict[int, Engine] = {
+    PartId.ION_DRIVE: Engine(3.0e6, 0.1, 0.0),
+    PartId.FUSION_DRIVE: Engine(4.5e6, 0.3, 2.0),
+    PartId.WARP_DRIVE: Engine(3.5e6, 0.2, 6.0),
+}
+GENERATORS = (PartId.FISSION, PartId.FUSION_REACTOR)
+
+# ---- weapons and shields ------------------------------------------------------
+# Eight types: three lasers, three launchers, two shields. Lasers draw a shot's
+# energy from the capacitor; launchers fire from a magazine that refills from
+# the cargo hold; shields draw power while they recharge.
+
+
+@dataclass(frozen=True)
+class LaserSpec:
+    cooldown: int          # ticks between shots
+    energy: float          # PU per shot (from the capacitor)
+    thermal: float         # damage inside `full`
+    thermal_far: float     # damage at `range` (linear in between)
+    full: float            # m
+    range: float           # m
+    heat: float            # heat put into its own section per shot
+    speed: float           # bolt speed, m/s
+    streak: float          # m: the bolt's drawn length (motion blur)
+    style: int             # look: 0 pulse, 1 burst, 2 beam
+
+
+@dataclass(frozen=True)
+class LauncherSpec:
+    item: int              # the round it fires (an ItemId)
+    mag: int               # rounds ready in the magazine
+    reload: int            # ticks per round brought up from the hold
+    cooldown: int          # ticks between launches
+    kinetic: float
+    explosive: float
+    launch_speed: float    # m/s added along the nose
+    accel: float           # m/s^2
+    max_speed: float       # m/s relative to the launch velocity
+    turn: float            # deg/s homing
+    burn: int              # ticks of motor
+    ttl: int               # ticks before it self-destructs
+    fuse: float            # m proximity fuse (+ the target's radius)
+    lock_range: float      # m
+    lock_cone: float       # deg off the nose
+    blast: float           # m: the explosion's size
+    style: int             # look: 0 rocket, 1 torpedo, 2 dart
+
+
+@dataclass(frozen=True)
+class ShieldSpec:
+    pool: float            # points
+    recharge: float        # points/s at full shield power
+    draw: float            # PU/s while recharging
+
+
+class ItemId(IntEnum):
+    ROCKET = 1
+    TORPEDO = 2
+    DART = 3
+
+
+LASERS: dict[int, LaserSpec] = {
+    PartId.LASER: LaserSpec(5, 4.0, 20.0, 8.0, 1000.0, 3000.0, 3.0, 1500.0, 300.0, 0),
+    PartId.BURST_LASER: LaserSpec(2, 1.5, 8.0, 3.0, 700.0, 2000.0, 1.5, 1800.0, 220.0, 1),
+    PartId.BEAM_LASER: LaserSpec(12, 12.0, 60.0, 30.0, 2000.0, 4500.0, 8.0, 2500.0, 600.0, 2),
+}
+LAUNCHERS: dict[int, LauncherSpec] = {
+    PartId.ROCKET_POD: LauncherSpec(ItemId.ROCKET, 4, 30, 15, 8.0, 32.0, 80.0, 150.0, 600.0,
+                                    90.0, 120, 160, 25.0, 8000.0, 30.0, 30.0, 0),
+    PartId.TORPEDO_TUBE: LauncherSpec(ItemId.TORPEDO, 1, 100, 30, 30.0, 140.0, 40.0, 60.0,
+                                      350.0, 25.0, 300, 350, 40.0, 12000.0, 20.0, 70.0, 1),
+    PartId.DART_RACK: LauncherSpec(ItemId.DART, 8, 10, 3, 3.0, 9.0, 120.0, 300.0, 900.0,
+                                   180.0, 50, 70, 15.0, 5000.0, 40.0, 14.0, 2),
+}
+SHIELDS: dict[int, ShieldSpec] = {
+    PartId.SHIELD: ShieldSpec(40.0, 4.0, 3.0),
+    PartId.HEAVY_SHIELD: ShieldSpec(100.0, 6.0, 7.0),
+}
+WEAPON_PARTS = tuple(LASERS) + tuple(LAUNCHERS)
+
+# ---- items (cargo) ------------------------------------------------------------
+# RULE: everything with mass gets a realistic mass when it is added (parts
+# in tonnes above, items in kg here). Cargo counts toward the ship's mass and
+# the Cargo holds' capacity. SHIPS.md lists the references.
+
+
+@dataclass(frozen=True)
+class Item:
+    id: int
+    name: str           # <= 16 chars (wire)
+    mass_kg: int        # per unit; > 0
+    price: int          # credits per unit at a station
+    explosive: bool = False
+
+
+ITEMS: dict[int, Item] = {i.id: i for i in (
+    # a guided rocket: more than a 15 kg unguided 70 mm rocket, less than an
+    # 85 kg short-range air-to-air missile
+    Item(ItemId.ROCKET, "Homing rocket", 60, 50, explosive=True),
+    # a heavy ship-killer: motor, guidance and a big warhead; between a
+    # 150 kg medium-range air-to-air missile and a 690 kg anti-ship missile
+    Item(ItemId.TORPEDO, "Torpedo", 500, 400, explosive=True),
+    # a small guided rocket, like a laser-guided 70 mm rocket (about 15 kg)
+    Item(ItemId.DART, "Dart", 15, 15, explosive=True),
+)}
+SELL_RATE = 0.5               # stations buy items back at half price
+
+# what each launcher fires (and reloads from the hold)
+AMMO: dict[int, int] = {p: spec.item for p, spec in LAUNCHERS.items()}
+
+
+def cargo_kg(cargo: dict[int, int]) -> int:
+    return sum(ITEMS[i].mass_kg * n for i, n in cargo.items() if i in ITEMS)
+
+# ---- frames -----------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class HullFrame:
+    id: int
+    name: str           # <= 16 chars
+    slots: tuple[int, int, int, int, int, int]   # per section, <= MAX_SLOTS
+    structure: int      # structure points per section
+    keel: int           # core integrity; 0 = ship destroyed
+    mass: int           # tonnes, empty frame
+    cost: int           # credits
+    base_armor: int     # armor on every section before plates
+    model: int          # wireframe id for rendering
+    capacitor: float    # built-in capacitor, PU
+    player: bool = True
+
+
+class FrameId(IntEnum):
+    SKIFF = 1
+    CORVETTE = 2
+    VEX_RAIDER = 100
+
+
+FRAMES: dict[int, HullFrame] = {f.id: f for f in (
+    HullFrame(FrameId.SKIFF, "Skiff", (2, 2, 2, 2, 1, 1), 40, 70, 60, 1000, 8, 1, 40.0),
+    HullFrame(FrameId.CORVETTE, "Corvette", (3, 3, 2, 2, 2, 2), 60, 110, 140, 2500, 8, 2,
+              60.0),
+    HullFrame(FrameId.VEX_RAIDER, "Vex raider", (2, 2, 1, 1, 1, 1), 45, 60, 70, 0, 5, 3,
+              40.0, player=False),
+)}
+
+MAX_SLOTS = 4                 # per section, wire limit
+START_CREDITS = 15_000
+REFUND_RATE = 0.5             # removed parts / old frame are bought back at half price
+BASE_TURN = 25.0              # deg/s with no RCS
+RCS_TURN_K = 6000.0           # deg/s * t per RCS cluster
+MAX_TURN = 120.0
+POD_ROCKETS = LAUNCHERS[PartId.ROCKET_POD].mag          # ready rounds in a pod's magazine
+POD_RELOAD_TICKS = LAUNCHERS[PartId.ROCKET_POD].reload  # one round from the hold every 3 s
+HOLD_KG = 10_000              # cargo capacity per Cargo hold, kg
+ARMOR_PER_PLATE = 20
+RADIATOR_COOLING = 8.0        # heat/s at full cooling level
+SHIELD_POOL = SHIELDS[PartId.SHIELD].pool               # per (standard) emitter
+CAPACITOR_BANK = 60.0         # PU per bank
+SENSOR_BASE = 50_000.0        # m, bridge sensors at full level
+SENSOR_PER_ARRAY = C          # +1 light-second per array
+WARP_DRAW_FACTOR = 1.5        # engine draw at max warp, relative to full sublight
+
+
+@dataclass(frozen=True)
+class Design:
+    frame: int
+    slots: tuple[tuple[int, ...], ...]   # 6 tuples, part id or 0 per slot
+
+    def parts(self):
+        """Yield (section, slot index, Part) for every filled slot."""
+        for s, row in enumerate(self.slots):
+            for i, pid in enumerate(row):
+                if pid:
+                    yield Section(s), i, PARTS[pid]
+
+    def count(self, pid: int) -> int:
+        return sum(1 for row in self.slots for p in row if p == pid)
+
+    def part_ids(self) -> list[int]:
+        return [p for row in self.slots for p in row if p]
+
+    def to_json(self) -> dict:
+        return {"frame": int(self.frame), "slots": [list(r) for r in self.slots]}
+
+    @classmethod
+    def from_json(cls, d: dict) -> "Design":
+        return cls(int(d["frame"]), tuple(tuple(int(p) for p in r) for r in d["slots"]))
+
+
+@dataclass(frozen=True)
+class Template:
+    name: str            # <= 16 chars
+    blurb: str           # <= 30 chars
+    design: Design
+
+
+def _d(frame: int, *rows: tuple[int, ...]) -> Design:
+    return Design(frame, tuple(tuple(r) for r in rows))
+
+
+P = PartId
+TEMPLATES: tuple[Template, ...] = (
+    Template("Skiff Patrol", "Balanced starter: laser+rockets",
+             _d(FrameId.SKIFF, (P.LASER, P.ARMOR), (P.FUSION_DRIVE, P.RADIATOR),
+                (P.ROCKET_POD, P.RCS), (P.CARGO_HOLD, P.ARMOR), (P.BRIDGE,), (P.FISSION,))),
+    Template("Skiff Lancer", "Twin lasers, big reactor",
+             _d(FrameId.SKIFF, (P.LASER, P.ARMOR), (P.FUSION_DRIVE, P.RADIATOR),
+                (P.LASER, P.RCS), (P.RADIATOR, P.ARMOR), (P.BRIDGE,), (P.FUSION_REACTOR,))),
+    Template("Skiff Courier", "Warp 6 explorer, long sensors",
+             _d(FrameId.SKIFF, (P.SENSOR, P.ARMOR), (P.WARP_DRIVE, P.RADIATOR),
+                (P.LASER, P.RCS), (P.CAPACITOR, P.ARMOR), (P.BRIDGE,), (P.FUSION_REACTOR,))),
+    Template("Corvette Warden", "Shielded, rocket barrage",
+             _d(FrameId.CORVETTE, (P.LASER, P.ARMOR, P.SHIELD),
+                (P.FUSION_DRIVE, P.FUSION_DRIVE, P.RADIATOR),
+                (P.ROCKET_POD, P.ARMOR), (P.ROCKET_POD, P.ARMOR), (P.BRIDGE, P.RCS),
+                (P.FUSION_REACTOR, P.CARGO_HOLD))),
+)
+DEFAULT_TEMPLATE = 0
+
+VEX_DESIGN = _d(FrameId.VEX_RAIDER, (P.LASER, P.ARMOR), (P.FUSION_DRIVE, P.RADIATOR),
+                (P.ROCKET_POD,), (P.RCS,), (P.BRIDGE,), (P.FISSION,))
+del P
+
+
+def empty_design(frame: int) -> Design:
+    f = FRAMES[frame]
+    return Design(frame, tuple((0,) * n for n in f.slots))
+
+# ---- derived stats ----------------------------------------------------------
+
+
+@dataclass
+class Stats:
+    price: int = 0             # credits, whole design
+    mass: int = 0              # t
+    gen: float = 0.0           # PU/s generator output
+    draw: float = 0.0          # PU/s full-load continuous draw
+    accel: float = 0.0         # m/s^2 combat acceleration
+    sublight: float = 0.0      # m/s max sublight speed
+    warp: float = 0.0          # max warp factor
+    turn: float = BASE_TURN    # deg/s
+    cooling: float = 0.0       # heat/s from radiators at full level
+    rockets: int = 0           # ready rounds in all launchers' magazines
+    hold_kg: int = 0           # cargo capacity, kg
+    shields: float = 0.0       # shield pool
+    capacitor: float = 0.0     # PU
+    sensor_range: float = SENSOR_BASE   # m at full level
+    armor: list[int] = field(default_factory=lambda: [0] * NSECT)
+    weapons: int = 0
+
+
+def derive(d: Design) -> Stats:
+    f = FRAMES[d.frame]
+    st = Stats(price=f.cost, mass=f.mass, armor=[f.base_armor] * NSECT,
+               capacitor=f.capacitor)
+    thrust = 0.0
+    for sec, _, p in d.parts():
+        st.price += p.cost
+        st.mass += p.mass
+        if p.power > 0:
+            st.gen += p.power
+        else:
+            st.draw -= p.power
+        if p.id == PartId.ARMOR:
+            st.armor[sec] += ARMOR_PER_PLATE
+        elif p.id == PartId.RADIATOR:
+            st.cooling += RADIATOR_COOLING
+        elif p.id in LAUNCHERS:
+            st.rockets += LAUNCHERS[p.id].mag
+            st.weapons += 1
+        elif p.id in LASERS:
+            st.weapons += 1
+        elif p.id in SHIELDS:
+            st.shields += SHIELDS[p.id].pool
+        elif p.id == PartId.SENSOR:
+            st.sensor_range += SENSOR_PER_ARRAY
+        elif p.id == PartId.CAPACITOR:
+            st.capacitor += CAPACITOR_BANK
+        eng = ENGINES.get(p.id)
+        if eng is not None:
+            thrust += eng.thrust
+            st.sublight = max(st.sublight, eng.sublight * C)
+            st.warp = max(st.warp, eng.warp)
+    st.hold_kg = HOLD_KG * d.count(PartId.CARGO_HOLD)
+    m = max(1, st.mass)
+    st.accel = thrust / (m * 1000.0)
+    st.turn = min(MAX_TURN, BASE_TURN + RCS_TURN_K * d.count(PartId.RCS) / m)
+    return st
+
+
+def refit_charge(old: Design | None, new: Design) -> int:
+    """Credits to pay for turning `old` into `new` (negative = refund).
+    A new pilot (no old design) pays the full price."""
+    if old is None:
+        return derive(new).price
+    charge = 0.0
+    if old.frame != new.frame:
+        charge += FRAMES[new.frame].cost - FRAMES[old.frame].cost * REFUND_RATE
+    have: dict[int, int] = {}
+    for pid in old.part_ids():
+        have[pid] = have.get(pid, 0) + 1
+    want: dict[int, int] = {}
+    for pid in new.part_ids():
+        want[pid] = want.get(pid, 0) + 1
+    for pid in set(have) | set(want):
+        diff = want.get(pid, 0) - have.get(pid, 0)
+        cost = PARTS[pid].cost
+        charge += diff * cost if diff > 0 else diff * cost * REFUND_RATE
+    return int(round(charge))
+
+
+class DesignError(ValueError):
+    pass
+
+
+def validate(d: Design, allow_ai: bool = False) -> Stats:
+    """Raise DesignError (player-readable, <= 40 chars) or return Stats.
+    Affordability is checked by the caller (it needs the wallet)."""
+    f = FRAMES.get(d.frame)
+    if f is None or (not f.player and not allow_ai):
+        raise DesignError("Unknown hull frame.")
+    if len(d.slots) != NSECT:
+        raise DesignError("Design needs all 6 sections.")
+    for s, row in enumerate(d.slots):
+        if len(row) != f.slots[s]:
+            raise DesignError(f"Wrong slot count: {SECTION_NAMES[s]}.")
+        for pid in row:
+            if pid == 0:
+                continue
+            p = PARTS.get(pid)
+            if p is None:
+                raise DesignError("Unknown part.")
+            if not (p.sections >> s) & 1:
+                raise DesignError(f"{p.name} can't go {SECTION_NAMES[s]}.")
+    if d.count(PartId.BRIDGE) != 1:
+        raise DesignError("Needs exactly one bridge.")
+    if not any(d.count(g) for g in GENERATORS):
+        raise DesignError("Needs a generator.")
+    if not any(d.count(e) for e in ENGINES):
+        raise DesignError("Needs an engine (aft).")
+    return derive(d)

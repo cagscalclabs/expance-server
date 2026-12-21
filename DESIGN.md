@@ -1,0 +1,337 @@
+# ExpanCE — game design
+
+ExpanCE is a multiplayer space game for the TI-84 Plus CE. You fly a ship of
+your own design on the edge of charted space. You run patrols against **Vex**
+raiders, cross sectors at sublight or warp, and dock at **Waypoint stations**
+to repair and rearm. The server is authoritative and does the heavy lifting,
+including 3-D projection. The calculator draws what it is sent and sends
+inputs.
+
+All names, factions and terms here are original to ExpanCE.
+
+Ship design, power, damage and balance: see **SHIPS.md**. Wire format:
+**PROTOCOL.md** (1.3).
+
+## Factions
+
+| Faction | Role | Notes |
+|---|---|---|
+| Players | pilots | each flies a ship built in the shipyard |
+| Vex | hostile | raiders; garrison planets and asteroid fields, respawn slowly |
+| Free traders | neutral (contact kind 3) | reserved, not spawned yet |
+
+## The galaxy
+
+- **256 × 256 sectors**, generated lazily and deterministically from a 32-bit
+  seed (`--seed`), so a seed is a shareable map.
+- **Space is continuous.** A sector is a chart tile of **65,536 light-seconds**
+  on each side: ±32,768 ls from its centre, the full `int16_t` range at
+  1 unit = 1 light-second. Flying past an edge moves you into the
+  neighbouring sector (EVENT 4 + a fresh SECTOR). Only the galactic rim
+  stops you. The z extent is ±32,768 ls as well.
+- The server simulates in metres relative to each entity's sector centre and
+  computes every relative vector with the sector offset. No galaxy-wide float
+  coordinate exists, so precision does not degrade far from home.
+- Bodies per sector (≤ 32): a star at the centre (60 % of sectors), 0–4
+  planets on 60–4000 ls orbits, a Waypoint station in high orbit (3 planet
+  radii) around a planet, 0–2 asteroid fields, and sometimes a nebula. Every
+  4 × 4 block of sectors has at least one station.
+- Sector (128,128) is **Home**: a station on Planet 1 (200 ls out), a Vex
+  garrison of two at Planet 2 (~190 ls from the station), a gas giant at
+  900 ls, and a small asteroid field 0.45 ls from the station.
+
+### The alpha world (`--world alpha`, the default)
+
+A small world for testing combat with other people: **one sector** (Home,
+128,128; the rim stops you at its edges), PvP on.
+
+- **Earth** (6,371 km) at the sector centre, the **Waypoint** station in
+  high orbit over it (3 Earth radii), the **Moon** (1,737 km) at its real
+  384,400 km, the Sun at 1 AU.
+- **Vex** hold the Moon (3) and dust clouds at the Earth–Moon L4 and L5
+  points (2 each): all more than 300,000 km from the station. A destroyed
+  Vex respawns at its post 90 s later, once no player is within 100 km of
+  it.
+- **PvP**: players are hostile to each other (lasers gimbal on, rockets lock
+  on). There is no player-vs-player damage within 20 km of the station or on
+  docked ships; Waypoint control says so to the shooter.
+- `--world galaxy` is the full generated galaxy (PvE only).
+
+Scale constants are deliberately in one place each, so they are easy to
+change: `galaxy.LS` / `galaxy.SECTOR_HALF_LS` (unit and sector size) and
+`protocol.GALAXY_SIZE` (grid).
+
+## Flight
+
+- Orientation is a full 3-D frame. Arrows pitch (up = nose up) and yaw;
+  [4]/[6] roll.
+- **Engines have ratings.** For example, a fusion drive does **0.3c
+  sublight, warp 2**. An ion drive does 0.1c and has no warp; a warp drive
+  does 0.2c and warp 6.
+- **Sublight**: [+]/[−] step the set speed up a ladder: 10, 25, 50, 100 m/s …
+  1, 10, 100, 1000 km/s … up to the engine rating × engine power level.
+  Flight assist pushes the velocity toward set speed × nose. The approach is
+  the drives' acceleration plus an exponential term, so dogfight speeds feel
+  like thrust and 0.3c is reached in about ten seconds. [del] is all stop.
+- **Warp**: [window] engages or drops warp. While in warp, [+]/[−] change the
+  factor N in 0.1 steps (1.0 to the engine's rating). Speed is **2^N c**.
+  That is all warp is: faster travel through the same continuous space, not a
+  jump. You can cruise for days at sublight, or warp and get there sooner.
+  Warp is refused while docked, without a warp-capable engine, or within 1 s
+  of firing. Weapons are locked while in warp, and Vex ignore ships in warp.
+- **Autopilot**: pick a body (or a sector centre) on the map and press
+  [enter]. The ship turns, accelerates, engages warp on long legs (if fitted),
+  and brakes on a stopping-distance profile. It parks 5 km short of a planet's
+  arrival point, inside docking range of a station, or 3 radii from a star.
+  Manual steering, [+]/[−] or "cancel course" hands control back.
+- Camera: third person by default (75 m behind, 20 m up); [zoom] toggles the
+  first-person cockpit.
+
+## Power
+
+Every ship needs a **generator**. Generators make PU/s. Systems draw PU/s
+continuously (engines in proportion to speed, plus shields, sensors, weapons
+standby, radiators, RCS and life support), and lasers take a lump from the
+capacitor per shot. A capacitor buffers the difference.
+
+- [trace] opens the **power screen**: one row per system with its level
+  (0–10), draw and supply. Lowering a level sheds load (and capability).
+- When demand exceeds generator output and the capacitor is empty, the ship
+  is in **brownout**: every system gets the same fraction (supply / demand).
+  Sublight speed, warp factor, turn rate, cooling, shield recharge and weapon
+  rate all drop. If the effective warp factor falls below 1, the ship drops
+  out of warp.
+- A damaged generator produces less (25 % at 0 HP while still online, 100 %
+  at full). An overheated generator section (≥ 150 heat) scrams to 0. So
+  battle damage forces the pilot to pull power back from systems.
+- Some designs are meant to run short. A Skiff Patrol at warp 2 browns out to
+  about warp 1.5 unless you turn other systems down.
+
+## Sensors and the map
+
+[graph] opens the **sector map and sensor control**:
+
+- the galaxy grid around you (from LONGSCAN) with a cursor; [enter] sets a
+  course to a sector centre;
+- the current sector chart (SECTOR bodies, your position and heading, contacts
+  by range and bearing) with a body list; [enter] sets a course to a body;
+- the sensor power level, and [2nd] for a LONGSCAN. Its radius is 1 sector,
+  2 with sensors at ≥ 50 % power, and 3 with a sensor array fitted.
+
+Contact range is 50 km (bridge sensors) plus 1 ls per sensor array, scaled by
+the sensor power level. Stations in your sector are always listed.
+
+Pressing [graph] or [trace] again goes back to the space view.
+
+## Combat
+
+[2nd] fires the selected weapon **group** (every weapon of that type; rocket
+pods alternate), [mode] cycles groups, and [alpha] cycles targets (nearest
+first). Laser mounts swivel up to 12° onto the selected target (other ships
+get a 2.5° aim assist). Lasers fire a bolt from the mount (the nose for fore lasers, the
+hull side for the others) with a small aim assist; it flies at 1.5 km/s,
+aimed where the target will be (lead), and bends only 1°/s after launch. It
+hits if its path passes within the target's radius + 4 m, so a target that
+jinks hard enough while the bolt is in flight makes it miss. Each shot needs 4 PU of capacitor.
+Rockets are slower (up to about 600 m/s). A pod fires from its 4-round
+magazine and reloads one round every 3 s from the cargo hold, until the hold
+runs out. Rockets home on the selected target if it is within 30° of the nose
+(otherwise the nearest hostile in that cone). Shield emitters absorb damage
+first and recharge 2 s after the last hit. Details and numbers are in
+SHIPS.md.
+
+- Vex garrisons spawn when a player first comes within one sector. Each Vex
+  idles near its post, engages players within 15 km, and drifts back to its
+  post when nobody is near.
+- **Vex dogfighting.** A Vex flies with the same turn rate and drive as a
+  player ship, banking into its turns, in one of four modes:
+  - *attack*: lead pursuit, firing lasers within 12° of the nose (rockets at
+    1–4 km). On a target's six it matches the target's speed and stays there.
+    It breaks off (*extend*) when a collision is less than 1.6 s away.
+  - *circle*: a ~900 m circle around the target on a tilted axis, snapping
+    shots as the nose crosses, then turning back in.
+  - *evade*: when hit, or now and then when the target's nose is on it, it
+    jinks across the line of fire at full speed, reversing every 0.7 s.
+    Committed to an attack run (nose within 30°), only a hit can shake it, and
+    then only about a third of the time.
+  - *extend*: runs out on a slant to ~1.8 km, then turns back in.
+  It never closes inside 150 m. A ship whose engines are shot out coasts on
+  at the speed it had: no drive, no change of velocity.
+- Each player's combat (shots, shots with a target in reach, hits each way,
+  kills, deaths) is logged when they leave. `tools/dogfight.py` runs headless
+  duels against a bot pilot and can plot the tracks.
+- Destroyed Vex respawn one at a time every 90 s back to garrison size, only
+  while no player is near the sector (alpha world: near the garrison post).
+- Player destroyed: STATUS flag `0x80` for 3 s, then respawn at the nearest
+  station with a full refit. **Insurance covers the ship**: it costs nothing.
+- `--training-drones 1` (dev and harness only; compose `EXPANCE_TRAINING_DRONES`): each newly launched ship gets a weaker Vex drone just
+  off its nose (half laser rate, 75% speed, half as likely to evade, no
+  rockets, no bounty), and a new one 20 s
+  after a kill.
+
+## Credits
+
+**Credits (cr)** are the currency. New pilots start with **15,000 cr**.
+
+- The shipyard prices every part and frame. Commissioning a design charges
+  the difference from your saved design: new parts at full price, removed
+  parts refunded at 50 %. Relaunching the same design is free.
+- A destroyed Vex leaves a **credit cache** (200–600 cr, 400 on average)
+  drifting where it broke up: a yellow contact on radar and the chart, a
+  gold chip in view. The first player ship to pass within 60 m of it takes
+  the credits (EVENT credits, reason 4 salvage), so a rival can steal your
+  kill's cache. Caches last 5 minutes.
+- Completing patrol orders pays **1,500 cr** and reloads the launchers'
+  magazines.
+- Stations sell supplies into the cargo hold: homing rockets (50 cr, 60 kg),
+  torpedoes (400 cr, 500 kg) and darts (15 cr, 15 kg), bought back at half
+  price.
+- **Refit at the station**: docked, [window] on the Supplies screen opens
+  the shipyard. Commissioning rebuilds the ship where it is docked at the
+  usual refit price; cargo, position and dock carry over, the old magazines
+  go back into the hold and the new launchers load from it.
+- Credits persist with the pilot record (`--data-dir`), keyed by callsign for
+  now and by the OIDC subject later.
+
+## Docking and orbit
+
+One key, [y=] (ACTION 9), and the pilot decides; nothing docks by itself.
+
+- **Dock**: within the station ring + 600 m and not in warp. The throttle
+  goes to 0 and the course is cancelled; at ≤ 30 m/s the ship docks at once
+  (EVENT docked), otherwise it slows ("Docking: slowing down.") and docks
+  when it gets there. Throttle, a course, warp or drifting out of range
+  cancels the request. Weapons fire does not undock a ship. Docked ships repair 2 % per tick and get their
+  capacitor and shields back. Ammo is bought: TRADE buys or sells items for
+  the cargo hold and the station answers with MARKET (on the client, [y=]
+  while docked opens the Supplies screen). [+] undocks.
+- **Orbit**: within 6 radii of a planet's centre (high orbit, where the
+  autopilot parks, is 3) and not in warp. The ship goes into a circular orbit
+  at its current height (at least 2 % of a radius up) in the plane of its
+  motion (or its nose, if stopped), at the real circular speed for the
+  planet: GM from the radius and a density of 5500 kg/m³ (1300 for gas
+  giants over 15 000 km), so Earth three radii out is 4.6 km/s, a 7 h lap.
+  An orbit coasts without thrust or power. The pilot can still turn to look
+  and aim, and fire. STATUS flag 0x40 is set. [y=] again, the speed keys,
+  all stop, warp or a course leave orbit; the drive then cruises on at the
+  orbital speed (or the engine's limit).
+- Autopilot arrival says what [y=] will do ("Autopilot: arrived. [y=] dock.").
+- Nothing in range: "Nothing in range to dock with or orbit."
+
+## Missions (patrol)
+
+- After launch a player gets **patrol orders**: destroy *N* Vex (N = min(3,
+  garrison size)) at the nearest garrisoned body within 2 sectors, for
+  example "Destroy 2 Vex at Planet 2, sector 128,128. Set course on the map."
+- Only kills from that garrison count. Training drones never count.
+
+## Client assets
+
+Players can bring their own art in an AppVar **EXPASSET** ("ExpanCEASSETS"
+magic + TLV entries; see PROTOCOL.md "Assets"):
+
+- tag 0: **your ship** as a low-res 3-D model: a solid mesh (≤ 64 vertices,
+  ≤ 96 triangles, ≤ 64 detail edges) or a wireframe (≤ 128 edges). It is
+  uploaded during the handshake. The server scales it to your
+  hull and renders it, for you and for everyone who sees you.
+- tags 1–6 (star, planet, asteroid, station, Vex, nebula): a model *or* a
+  texture (up to 64 × 64 palette pixels). Everything is uploaded in ASSET
+  chunks during the handshake.
+
+**Split rendering.** The server does the graphics work per client and the
+calculator only blits (`raster.py`, `sprites.py`):
+
+- A mesh is projected, culled (two-sided faces such as wings excepted),
+  z-buffered and lit per pixel with numpy: smooth normals under the crease
+  angle, a key light with a specular highlight, emissive parts (engines,
+  windows), 2 × 2 supersampled edges. Planets are textured spheres lit
+  from their system's star, with an atmosphere rim; stars glow; asteroids
+  are lumpy rocks. Large objects are rendered at half, quarter or eighth
+  resolution and scaled up by the calculator.
+- Each sprite gets its own 16 colours (median cut, then the nearest
+  entries of the 236-colour art palette) and is sent at 4 bits per pixel,
+  run-length encoded, into the calculator's 16 KB sprite pool. The server
+  manages the pool layout per client, de-duplicates sprites by content and
+  keys them by what they look like on screen. A model that holds still
+  relative to the camera (your ship in the chase view) is rendered and
+  sent once. Station spin is stepped (64 steps a turn).
+- Sprites of stars, planets and nebulae carry the **cache flag**: their
+  look depends only on their quantised size (about 6 % steps) and, for a
+  planet, the camera and light direction rounded to a few degrees, so they
+  stay resident and are evicted last. The calculator redraws them from its
+  pool every frame; the network carries only what changes.
+- New sprite data is limited to about 2.4 KB per VIEW. Over that, an object
+  keeps its previous sprite for a frame or two; with none, it falls back to
+  lines.
+
+**Default art and custom assets.** `defaults.py` generates the whole
+default art set from code: the art palette (16 colour ramps and greys), the
+Skiff, Corvette, Vex raider and Waypoint station meshes, six planet types,
+four star colours, asteroids and nebulae. It is original to ExpanCE and
+dedicated to the public domain (CC0, `DEFAULT_ART.md`). Players customise
+only their own ship (tag 0) and their colours (tag 7, own view only); the
+scenery and the Vex are always the default art (`sim.CUSTOM_ASSETS`). A
+player's custom ship is shown to the other players near them
+(`Sim._model_for`). Uploads
+live in memory for the connection only. `--stock-only` withholds every
+custom ship from other players (for recording or streaming).
+`policy.py` keeps takedown strikes per callsign in
+`/data/asset_policy.json`: one strike hides the callsign's ship from
+others, three refuse its pack (repeat infringer). The operator applies
+strikes with `python -m expance_server.policy`, and the file is re-read
+while the server runs.
+
+**Website.** `web.py` is a small stdlib HTTP/1.1 server (port 8080 in the
+container, published on 80): the home page, the "User-Generated Content and
+Intellectual Property" policy at `/assets`, and a contact form for notices,
+counter-notices and questions. Submissions are appended to
+`/data/notices.jsonl`. It is hardened for the open internet: 8 KiB
+headers, 16 KiB bodies with Content-Length only, 10 s per request, 64
+connections, 5 posts per IP per hour, an 8 MiB cap on stored notices, a
+strict CSP and escaped output.
+- Each sprite costs one 6-byte VIEW primitive. Thrust flames, brackets,
+  stars and dust stay primitives.
+- Weapons fire and explosions are sprites too (`fx.py`): laser bolts are
+  a white-hot core in a coloured glow (amber for players, magenta for the
+  Vex), quantised by screen angle and length; rockets are a glowing motor
+  with a trail of smoke puffs; hits play a noise-textured fireball that
+  fades to smoke, and a hit on shields composites it over an electric-blue
+  flare. Glow is faked with dithered 1-bit alpha. Frames are cached by
+  key, so the client reuses them across views; if the budget runs out a
+  bolt falls back to a line and a blast to a disc.
+
+Without the AppVar everything falls back to geometry: discs and rings for
+stars and planets, wireframes for ships and stations, dots for rocks.
+
+A VIEW holds at most 120 primitives (and 1024 bytes). They are added in
+priority order: crosshair and target marker, your own ship, other ships
+nearest first, then the sector's bodies, dust and stars. Weapons fire and
+explosions are rendered after the ships (so ships get the sprite budget
+first) but inserted just after the crosshair, so they draw on top.
+Before any ship is drawn, room is held for up to eight suns, planets and
+nebulae (two primitives each), so a detailed custom model can lose edges but
+never hides a planet.
+(With sprites a model is one primitive, so this matters mostly for
+wireframes.)
+
+## Network cadence
+
+10 ticks/s simulation. VIEW every tick, flow-controlled by VIEW_ACK (at most
+2 in flight), so the calculator gets as many frames as it can draw and the
+picture is never stale. A client on a menu screen may stop acking; it then
+gets one VIEW per second. STATUS is sent on change (at most every 2 ticks)
+and at least once a second. CONTACTS and POWER twice a second. The server
+drops clients that are silent for 10 s or exceed a 48-frame burst /
+30 frames/s sustained.
+
+## Roadmap
+
+| Milestone | Scope | State |
+|---|---|---|
+| M0 | Protocol, server, Docker, fake client, CEbox harness | done |
+| M1 | Calculator connects over lwIP, flies, HUD | done |
+| M2 | 3-D flight, server-side rendering, shipyard, section damage, lasers + rockets | done |
+| M2.5 | Continuous space, engine ratings + warp factor, power management, credits, client assets | done (this, protocol 1.3) |
+| M3 | Refit at stations, more weapons, firing arcs, wingmen/AI escorts | next |
+| M4 | OIDC login (cagscalclabs.net), persistent pilot records | |
+| M5 | Trade and a market for credits; orbits | |

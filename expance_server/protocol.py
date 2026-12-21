@@ -1,0 +1,1406 @@
+"""ExpanCE wire protocol 1.3 (X.Y = release.revision): framing plus encode/decode for every message.
+
+PROTOCOL.md (repo root) is the authoritative spec; this module mirrors it.
+All integers are little-endian. A frame is ``u16 length`` (type + payload,
+1..1024) followed by ``u8 type`` and the payload.
+"""
+from __future__ import annotations
+
+import struct
+from dataclasses import dataclass, field
+from enum import IntEnum, IntFlag
+from typing import ClassVar
+
+# X.Y versioning: X (major) only changes on a formal release, Y (minor) on
+# every private revision. Until release, peers require an exact X.Y match.
+PROTO_MAJOR = 1
+PROTO_MINOR = 3
+PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
+DEFAULT_PORT = 7470
+TICK_RATE = 10
+MAX_FRAME = 1024          # max value of the u16 length field
+MAX_BODIES = 32           # SECTOR count limit
+MAX_NAME = 16
+MAX_STR = 255
+GALAXY_SIZE = 256         # sectors per axis
+FIX_ONE = 65536           # fix32: light-seconds with 16 fraction bits
+NSECT = 6
+MAX_SLOTS = 4             # per section in a design
+MAX_WEAPONS = 8           # STATUS weapon list
+MAX_CONTACTS = 16
+MAX_SCAN = 49             # LONGSCAN entries
+MAX_SYSTEMS = 8           # POWER systems
+MAX_ASSET_TAG = 31
+MAX_MODEL_VERTS = 64
+MAX_MODEL_EDGES = 128
+MAX_MESH_FACES = 96       # mesh models (format 3): triangles
+MAX_MESH_EDGES = 64       # mesh models: optional detail lines
+FACE_TWO_SIDED = 0x80     # face colour byte: draw from both sides
+FACE_COLOR_MASK = 0x1F
+MAX_TEXTURE = 64          # texture width/height
+MAX_ASSET_LEN = 3 + MAX_TEXTURE * MAX_TEXTURE   # largest asset value (a texture)
+TRANSPARENT = 255         # texture pixel: nothing here
+ASSET_CHUNK_HDR = 5       # ASSET: u8 tag, u16 total, u16 at
+SPRITE_POOL = 16384       # client sprite pool, bytes
+SPRITE_SLOTS = 64
+MAX_SPRITE_DIM = 255
+SPRITE_CACHE = 0x01       # SPRITE flags: stable, keep it resident
+SPRITE_SCALE_SHIFT = 1    # flags bits 1-2: blit scale log2 (1, 2, 4, 8)
+SPRITE_HDR = 10           # SPRITE: slot, flags, w, h, u16 base, u16 len, u16 at
+SPRITE_COLORS = 16        # a sprite's colour table (4 bits per pixel)
+ART_BASE = 20             # palette 20..255: the art palette (PALETTE)
+ART_COLORS = 256 - ART_BASE
+MAX_NOTICE = 600          # NOTICE body text
+ASSET_MAGIC = b"ExpanCEASSETS"
+MAX_PRIMS = 120           # VIEW primitive count
+VIEW_W, VIEW_H = 320, 192
+VIEW_R_MAX = 600          # DISC/RING radius clamp
+NUM_COLORS = 20           # palette indices 0..19
+
+
+class ProtocolError(Exception):
+    """Malformed frame or payload. The connection must be closed."""
+
+
+class UnknownMessage(Exception):
+    """Frame type with no known decoder (skippable after WELCOME)."""
+
+    def __init__(self, msg_type: int):
+        super().__init__(f"unknown message type 0x{msg_type:02x}")
+        self.msg_type = msg_type
+
+
+class MsgType(IntEnum):
+    HELLO = 0x01
+    PING = 0x02
+    BYE = 0x03
+    INPUT = 0x10
+    SCAN = 0x12
+    ACTION = 0x13
+    VIEW_ACK = 0x14
+    POWER_SET = 0x15
+    COURSE = 0x16
+    TRADE = 0x17
+    DESIGN = 0x20
+    ASSET = 0x21
+    ASSET_MANIFEST = 0x22
+    WELCOME = 0x81
+    REJECT = 0x82
+    PONG = 0x83
+    SECTOR = 0x90
+    STATUS = 0x92
+    EVENT = 0x93
+    MESSAGE = 0x94
+    LONGSCAN = 0x95
+    VIEW = 0x96
+    CONTACTS = 0x97
+    POWER = 0x98
+    SPRITE = 0x99
+    PALETTE = 0x9A
+    NOTICE = 0x9B
+    PARTS = 0xA0
+    DESIGN_RESULT = 0xA1
+    FRAMES = 0xA2
+    TEMPLATES = 0xA3
+    ASSET_RESULT = 0xA4
+    MARKET = 0xA5
+
+
+class RejectReason(IntEnum):
+    BAD_VERSION = 1
+    BAD_NAME = 2
+    SERVER_FULL = 3
+    NAME_IN_USE = 4
+
+
+class Controls(IntFlag):
+    NONE = 0
+    PITCH_UP = 0x0001
+    PITCH_DOWN = 0x0002
+    YAW_LEFT = 0x0004
+    YAW_RIGHT = 0x0008
+    ROLL_LEFT = 0x0010
+    ROLL_RIGHT = 0x0020
+    FIRE = 0x0100
+    ALL = 0x013F
+
+
+class Action(IntEnum):
+    NEXT_WEAPON = 1
+    NEXT_TARGET = 2
+    TOGGLE_CAMERA = 3
+    ALL_STOP = 4
+    SPEED_UP = 5
+    SPEED_DOWN = 6
+    WARP = 7
+    CANCEL_COURSE = 8
+    DOCK_ORBIT = 9
+
+
+class System(IntEnum):
+    ENGINES = 0
+    SHIELDS = 1
+    SENSORS = 2
+    WEAPONS = 3
+    COOLING = 4
+    RCS = 5
+    LIFE = 6
+
+
+class AssetTag(IntEnum):
+    """Players customise only their own ship (and their own colours).
+    Tags 1-6 (scenery in early 1.3 drafts) are retired; other tags are
+    refused."""
+    SHIP = 0
+    PALETTE = 7
+
+
+class AssetFormat(IntEnum):
+    MODEL = 1       # wireframe: vertices + edges
+    TEXTURE = 2
+    MESH = 3        # solid: vertices + triangles (+ optional detail edges)
+    PALETTE = 4     # art palette: u8 count, count x RGB
+
+
+class BodyKind(IntEnum):
+    STAR = 1
+    PLANET = 2
+    STATION = 3
+    ASTEROIDS = 4
+    NEBULA = 5
+
+
+class ContactKind(IntEnum):
+    PLAYER = 1
+    HOSTILE = 2
+    NEUTRAL = 3
+    ROCKET = 4
+    STATION = 6
+    CACHE = 7            # a credit cache (salvage) to fly through
+
+
+class StatusFlags(IntFlag):
+    NONE = 0
+    WARPING = 0x01
+    DOCKED = 0x02
+    COURSE = 0x04
+    THIRD_PERSON = 0x08
+    OVERHEAT = 0x10
+    BROWNOUT = 0x20
+    ORBIT = 0x40
+    DESTROYED = 0x80
+
+
+class WelcomeFlags(IntFlag):
+    NONE = 0
+    HAS_DESIGN = 0x01
+
+
+class EventKind(IntEnum):
+    HIT = 1
+    DESTROYED = 2
+    WARP_ENGAGED = 3
+    SECTOR_ENTERED = 4
+    DOCKED = 5
+    RESPAWN = 6
+    LAUNCHED = 7
+    WARP_DROPPED = 8
+    COURSE_COMPLETE = 9
+    CREDITS = 10
+
+
+class WarpDrop(IntEnum):
+    PILOT = 0
+    POWER = 1
+    ENGINE = 2
+    AUTOPILOT = 3
+    RIM = 4
+
+
+class CreditReason(IntEnum):
+    BOUNTY = 1
+    MISSION = 2
+    REFUND = 3
+    SALVAGE = 4          # a credit cache picked up
+
+
+class Channel(IntEnum):
+    SYSTEM = 0
+    MISSION = 1
+    HAIL = 2
+
+
+class WeaponState(IntEnum):
+    OK = 0
+    DAMAGED = 1
+    OFFLINE = 2
+    OVERHEATED = 3
+
+
+class Op(IntEnum):
+    LINE = 1
+    DOT = 2
+    DISC = 3
+    RING = 4
+    BRACKET = 5
+    ARROW = 6
+    CROSS = 7
+    SPRITE = 8      # a sprite from the client's pool, top-left at (x, y)
+
+
+OP_SIZES = {Op.LINE: 9, Op.DOT: 6, Op.DISC: 7, Op.RING: 7, Op.BRACKET: 6,
+            Op.ARROW: 2, Op.CROSS: 6, Op.SPRITE: 5}   # payload bytes after the op byte
+
+
+class Color(IntEnum):
+    SPACE = 0
+    WHITE = 1
+    DIM = 2
+    GREY = 3
+    YELLOW = 4
+    ORANGE = 5
+    RED = 6
+    GREEN = 7
+    CYAN = 8
+    BLUE = 9
+    PURPLE = 10
+    PANEL = 11
+    DKRED = 12
+    DKGREEN = 13
+    BROWN = 14
+    PINK = 15
+    DKBLUE = 16
+    DKCYAN = 17
+    LTBLUE = 18
+    DKPURPLE = 19
+
+
+def is_valid_text(s: str) -> bool:
+    """True if every char is printable ASCII 0x20..0x7E."""
+    return all(0x20 <= ord(c) <= 0x7E for c in s)
+
+
+# --------------------------------------------------------------------------
+# primitive writers / readers
+# --------------------------------------------------------------------------
+
+class Writer:
+    def __init__(self) -> None:
+        self.buf = bytearray()
+
+    def u8(self, v: int) -> "Writer":
+        if not 0 <= v <= 0xFF:
+            raise ValueError(f"u8 out of range: {v}")
+        self.buf.append(v)
+        return self
+
+    def i8(self, v: int) -> "Writer":
+        if not -0x80 <= v <= 0x7F:
+            raise ValueError(f"i8 out of range: {v}")
+        self.buf += struct.pack("<b", v)
+        return self
+
+    def u16(self, v: int) -> "Writer":
+        if not 0 <= v <= 0xFFFF:
+            raise ValueError(f"u16 out of range: {v}")
+        self.buf += struct.pack("<H", v)
+        return self
+
+    def i16(self, v: int) -> "Writer":
+        if not -0x8000 <= v <= 0x7FFF:
+            raise ValueError(f"i16 out of range: {v}")
+        self.buf += struct.pack("<h", v)
+        return self
+
+    def u24(self, v: int) -> "Writer":
+        if not 0 <= v <= 0xFFFFFF:
+            raise ValueError(f"u24 out of range: {v}")
+        self.buf += v.to_bytes(3, "little")
+        return self
+
+    def u32(self, v: int) -> "Writer":
+        if not 0 <= v <= 0xFFFFFFFF:
+            raise ValueError(f"u32 out of range: {v}")
+        self.buf += struct.pack("<I", v)
+        return self
+
+    def i32(self, v: int) -> "Writer":
+        if not -0x80000000 <= v <= 0x7FFFFFFF:
+            raise ValueError(f"i32 out of range: {v}")
+        self.buf += struct.pack("<i", v)
+        return self
+
+    def str(self, s: str) -> "Writer":
+        if not is_valid_text(s):
+            raise ValueError(f"string has non-printable-ASCII chars: {s!r}")
+        data = s.encode("ascii")
+        if len(data) > MAX_STR:
+            raise ValueError("string longer than 255 bytes")
+        self.buf.append(len(data))
+        self.buf += data
+        return self
+
+    def raw(self, b: bytes) -> "Writer":
+        self.buf += b
+        return self
+
+
+class Reader:
+    def __init__(self, data: bytes) -> None:
+        self.data = bytes(data)
+        self.pos = 0
+
+    def _take(self, n: int) -> bytes:
+        if self.pos + n > len(self.data):
+            raise ProtocolError("truncated payload")
+        out = self.data[self.pos:self.pos + n]
+        self.pos += n
+        return out
+
+    def u8(self) -> int:
+        return self._take(1)[0]
+
+    def i8(self) -> int:
+        return struct.unpack("<b", self._take(1))[0]
+
+    def u16(self) -> int:
+        return struct.unpack("<H", self._take(2))[0]
+
+    def i16(self) -> int:
+        return struct.unpack("<h", self._take(2))[0]
+
+    def u24(self) -> int:
+        return int.from_bytes(self._take(3), "little")
+
+    def u32(self) -> int:
+        return struct.unpack("<I", self._take(4))[0]
+
+    def i32(self) -> int:
+        return struct.unpack("<i", self._take(4))[0]
+
+    def str(self) -> str:
+        n = self.u8()
+        # latin-1 is lossless; callers validate charset where it matters
+        # (e.g. HELLO name -> REJECT bad name rather than a dropped link).
+        return self._take(n).decode("latin-1")
+
+    def raw(self, n: int) -> bytes:
+        return self._take(n)
+
+    def rest(self) -> bytes:
+        return self._take(len(self.data) - self.pos)
+
+    @property
+    def remaining(self) -> int:
+        return len(self.data) - self.pos
+
+
+# --------------------------------------------------------------------------
+# messages
+# --------------------------------------------------------------------------
+
+REGISTRY: dict[int, type["Message"]] = {}
+
+
+class Message:
+    TYPE: ClassVar[int]
+
+    def __init_subclass__(cls, **kw):
+        super().__init_subclass__(**kw)
+        if "TYPE" in cls.__dict__:
+            REGISTRY[cls.TYPE] = cls
+
+    def write(self, w: Writer) -> None:  # pragma: no cover - trivial default
+        pass
+
+    @classmethod
+    def read(cls, r: Reader) -> "Message":
+        return cls()
+
+
+# ---- shared: design blob ----------------------------------------------------
+
+@dataclass(frozen=True)
+class WireDesign:
+    frame: int
+    slots: tuple[tuple[int, ...], ...]
+
+    def write(self, w: Writer) -> None:
+        if len(self.slots) != NSECT:
+            raise ValueError("design needs 6 sections")
+        w.u8(self.frame)
+        for row in self.slots:
+            if len(row) > MAX_SLOTS:
+                raise ValueError("too many slots")
+            w.u8(len(row))
+            for p in row:
+                w.u8(p)
+
+    @classmethod
+    def read(cls, r: Reader) -> "WireDesign":
+        frame = r.u8()
+        rows = []
+        for _ in range(NSECT):
+            n = r.u8()
+            if n > MAX_SLOTS:
+                raise ProtocolError("design: too many slots")
+            rows.append(tuple(r.u8() for _ in range(n)))
+        return cls(frame, tuple(rows))
+
+
+# ---- client -> server -----------------------------------------------------
+
+@dataclass
+class Hello(Message):
+    TYPE: ClassVar[int] = MsgType.HELLO
+    major: int = PROTO_MAJOR
+    minor: int = PROTO_MINOR
+    name: str = ""
+
+    def write(self, w):
+        w.u8(self.major).u8(self.minor).str(self.name)
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.u8(), r.u8(), r.str())
+
+
+@dataclass
+class Ping(Message):
+    TYPE: ClassVar[int] = MsgType.PING
+    token: int = 0
+
+    def write(self, w):
+        w.u16(self.token)
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.u16())
+
+
+@dataclass
+class Bye(Message):
+    TYPE: ClassVar[int] = MsgType.BYE
+
+
+@dataclass
+class Input(Message):
+    TYPE: ClassVar[int] = MsgType.INPUT
+    seq: int = 0
+    controls: int = 0
+
+    def write(self, w):
+        w.u8(self.seq).u16(int(self.controls))
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.u8(), r.u16())
+
+
+@dataclass
+class Scan(Message):
+    TYPE: ClassVar[int] = MsgType.SCAN
+
+
+@dataclass
+class ActionMsg(Message):
+    TYPE: ClassVar[int] = MsgType.ACTION
+    action: int = 0
+
+    def write(self, w):
+        w.u8(int(self.action))
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.u8())
+
+
+@dataclass
+class ViewAck(Message):
+    """VIEW_ACK (0x14): newest VIEW tick the client has consumed."""
+    TYPE: ClassVar[int] = MsgType.VIEW_ACK
+    tick: int = 0
+
+    def write(self, w):
+        w.u16(self.tick)
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.u16())
+
+
+@dataclass
+class PowerSet(Message):
+    """POWER_SET (0x15): allocation level 0..10 for one system."""
+    TYPE: ClassVar[int] = MsgType.POWER_SET
+    system: int = 0
+    level: int = 10
+
+    def write(self, w):
+        w.u8(int(self.system)).u8(self.level)
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.u8(), r.u8())
+
+
+@dataclass
+class Course(Message):
+    """COURSE (0x16): autopilot to a body (0xFF = sector centre)."""
+    TYPE: ClassVar[int] = MsgType.COURSE
+    sx: int = 0
+    sy: int = 0
+    body: int = 0xFF
+
+    def write(self, w):
+        w.u8(self.sx).u8(self.sy).u8(self.body)
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.u8(), r.u8(), r.u8())
+
+
+@dataclass
+class Trade(Message):
+    """TRADE (0x17): buy (count > 0) or sell (count < 0) an item at the
+    station the ship is docked at; count 0 asks for the MARKET."""
+    TYPE: ClassVar[int] = MsgType.TRADE
+    item: int = 0
+    count: int = 0
+
+    def write(self, w):
+        w.u8(self.item).i16(self.count)
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.u8(), r.i16())
+
+
+@dataclass
+class DesignMsg(Message):
+    """DESIGN (0x20): mode 0 = check only, 1 = commission and launch."""
+    TYPE: ClassVar[int] = MsgType.DESIGN
+    mode: int = 0
+    design: WireDesign = field(default_factory=lambda: WireDesign(0, ((),) * NSECT))
+
+    def write(self, w):
+        w.u8(self.mode)
+        self.design.write(w)
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.u8(), WireDesign.read(r))
+
+
+@dataclass(frozen=True)
+class WireModel:
+    """Client model. verts are (fwd, right, up) i8. edges are (a, b,
+    section 0..5 or 255, colour 0 = default). A wireframe (asset format 1)
+    has edges only; a mesh (format 3) has faces (a, b, c, section, colour)
+    and optional detail edges. A face is seen from the side where
+    (b - a) x (c - a), computed on the (fwd, right, up) triples, points;
+    colour bit 0x80 makes it two-sided, colour 0 = the ship's base colour."""
+    verts: tuple[tuple[int, int, int], ...]
+    edges: tuple[tuple[int, int, int, int], ...]
+    faces: tuple[tuple[int, int, int, int, int], ...] = ()
+
+    @property
+    def format(self) -> int:
+        return AssetFormat.MESH if self.faces else AssetFormat.MODEL
+
+    def write(self, w: Writer) -> None:
+        if self.faces:
+            w.u8(AssetFormat.MESH).u8(len(self.verts)).u8(len(self.faces)).u8(len(self.edges))
+        else:
+            w.u8(AssetFormat.MODEL).u8(len(self.verts)).u8(len(self.edges))
+        for v in self.verts:
+            w.i8(v[0]).i8(v[1]).i8(v[2])
+        for f in self.faces:
+            w.u8(f[0]).u8(f[1]).u8(f[2]).u8(f[3]).u8(f[4])
+        for e in self.edges:
+            w.u8(e[0]).u8(e[1]).u8(e[2]).u8(e[3])
+
+    @classmethod
+    def read(cls, r: Reader) -> "WireModel":
+        fmt = r.u8()
+        if fmt == AssetFormat.MODEL:
+            nv, nf, ne = r.u8(), 0, r.u8()
+            if not (1 <= nv <= MAX_MODEL_VERTS and 1 <= ne <= MAX_MODEL_EDGES):
+                raise ProtocolError("ASSET: bad vertex/edge count")
+        elif fmt == AssetFormat.MESH:
+            nv, nf, ne = r.u8(), r.u8(), r.u8()
+            if not (1 <= nv <= MAX_MODEL_VERTS and 1 <= nf <= MAX_MESH_FACES
+                    and ne <= MAX_MESH_EDGES):
+                raise ProtocolError("ASSET: bad vertex/face/edge count")
+        else:
+            raise ProtocolError("ASSET: not a model")
+        verts = tuple((r.i8(), r.i8(), r.i8()) for _ in range(nv))
+        faces = tuple((r.u8(), r.u8(), r.u8(), r.u8(), r.u8()) for _ in range(nf))
+        edges = tuple((r.u8(), r.u8(), r.u8(), r.u8()) for _ in range(ne))
+        return cls(verts, edges, faces)
+
+    def problem(self) -> str | None:
+        """Why the model is unusable (player-readable), or None."""
+        nv = len(self.verts)
+        for a, b, sec, col in self.edges:
+            if a >= nv or b >= nv:
+                return "edge uses a missing vertex"
+            if sec > 5 and sec != 255:
+                return "bad section on an edge"
+            if col >= NUM_COLORS:
+                return "bad colour on an edge"
+        for a, b, c, sec, col in self.faces:
+            if a >= nv or b >= nv or c >= nv:
+                return "face uses a missing vertex"
+            if sec > 5 and sec != 255:
+                return "bad section on a face"
+            if col & ~(FACE_TWO_SIDED | FACE_COLOR_MASK) or (col & FACE_COLOR_MASK) >= NUM_COLORS:
+                return "bad colour on a face"
+        if all(v == (0, 0, 0) for v in self.verts):
+            return "model has no size"
+        return None
+
+
+@dataclass
+class Asset(Message):
+    """ASSET (0x21): one chunk of an asset value (format byte first).
+    `total` is the whole value's length, `at` where this chunk goes; chunks
+    of one value arrive in order."""
+    TYPE: ClassVar[int] = MsgType.ASSET
+    tag: int = 0
+    total: int = 0
+    at: int = 0
+    data: bytes = b""
+
+    def write(self, w):
+        w.u8(self.tag).u16(self.total).u16(self.at).raw(self.data)
+
+    @classmethod
+    def read(cls, r):
+        tag, total, at = r.u8(), r.u16(), r.u16()
+        data = r.rest()
+        if tag > MAX_ASSET_TAG:
+            raise ProtocolError("ASSET: bad tag")
+        if not 1 <= total <= MAX_ASSET_LEN or not data or at + len(data) > total:
+            raise ProtocolError("ASSET: bad chunk")
+        return cls(tag, total, at, bytes(data))
+
+    @classmethod
+    def chunks(cls, tag: int, value: bytes, size: int = MAX_FRAME - 1 - ASSET_CHUNK_HDR
+               ) -> list["Asset"]:
+        return [cls(tag, len(value), i, value[i:i + size]) for i in range(0, len(value), size)]
+
+
+@dataclass
+class AssetManifest(Message):
+    """ASSET_MANIFEST (0x22): every tag the client has, with its format."""
+    TYPE: ClassVar[int] = MsgType.ASSET_MANIFEST
+    entries: list[tuple[int, int]] = field(default_factory=list)
+
+    def write(self, w):
+        if len(self.entries) > MAX_ASSET_TAG + 1:
+            raise ValueError("ASSET_MANIFEST: too many entries")
+        w.u8(len(self.entries))
+        for tag, fmt in self.entries:
+            w.u8(tag).u8(int(fmt))
+
+    @classmethod
+    def read(cls, r):
+        n = r.u8()
+        if n > MAX_ASSET_TAG + 1:
+            raise ProtocolError("ASSET_MANIFEST: too many entries")
+        return cls([(r.u8(), r.u8()) for _ in range(n)])
+
+
+# ---- server -> client -----------------------------------------------------
+
+@dataclass
+class Welcome(Message):
+    TYPE: ClassVar[int] = MsgType.WELCOME
+    major: int = PROTO_MAJOR
+    minor: int = PROTO_MINOR
+    player_id: int = 0
+    tick_rate: int = TICK_RATE
+    flags: int = 0
+    motd: str = ""
+
+    def write(self, w):
+        w.u8(self.major).u8(self.minor).u16(self.player_id).u8(self.tick_rate)
+        w.u8(int(self.flags)).str(self.motd)
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.u8(), r.u8(), r.u16(), r.u8(), r.u8(), r.str())
+
+
+@dataclass
+class Reject(Message):
+    TYPE: ClassVar[int] = MsgType.REJECT
+    reason: int = 0
+    text: str = ""
+
+    def write(self, w):
+        w.u8(int(self.reason)).str(self.text)
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.u8(), r.str())
+
+
+@dataclass
+class Pong(Message):
+    TYPE: ClassVar[int] = MsgType.PONG
+    token: int = 0
+
+    def write(self, w):
+        w.u16(self.token)
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.u16())
+
+
+def to_fix(ls: float) -> int:
+    """Light-seconds -> fix32 (clamped to the i32 range)."""
+    return max(-0x80000000, min(0x7FFFFFFF, int(round(ls * FIX_ONE))))
+
+
+@dataclass(frozen=True)
+class Body:
+    """Static sector body. x, y, z are fix32 light-seconds from the sector
+    centre; radius in km."""
+    kind: int
+    x: int
+    y: int
+    z: int
+    radius_km: int
+
+
+@dataclass
+class Sector(Message):
+    TYPE: ClassVar[int] = MsgType.SECTOR
+    sx: int = 0
+    sy: int = 0
+    seed: int = 0
+    bodies: list[Body] = field(default_factory=list)
+
+    def write(self, w):
+        if len(self.bodies) > MAX_BODIES:
+            raise ValueError("SECTOR: more than 32 bodies")
+        w.u8(self.sx).u8(self.sy).u16(self.seed).u8(len(self.bodies))
+        for b in self.bodies:
+            w.u8(int(b.kind)).i32(b.x).i32(b.y).i32(b.z).u32(b.radius_km)
+
+    @classmethod
+    def read(cls, r):
+        sx, sy, seed, n = r.u8(), r.u8(), r.u16(), r.u8()
+        if n > MAX_BODIES:
+            raise ProtocolError("SECTOR: count > 32")
+        bodies = [Body(r.u8(), r.i32(), r.i32(), r.i32(), r.u32()) for _ in range(n)]
+        return cls(sx, sy, seed, bodies)
+
+
+@dataclass(frozen=True)
+class SectionStatus:
+    structure: int   # % of max
+    armor: int       # % of max (design armor)
+    heat: int        # 0..250, 100 = overheat threshold
+
+
+@dataclass(frozen=True)
+class WeaponStatus:
+    part: int
+    section: int
+    state: int
+    ammo: int        # ready rounds in the magazine, 255 = not applicable
+    ready: int       # 0..100
+    reserve: int = 0xFFFF   # rounds of its ammo in the hold, 0xFFFF = n/a
+
+
+@dataclass
+class Status(Message):
+    TYPE: ClassVar[int] = MsgType.STATUS
+    id: int = 0
+    sx: int = 0
+    sy: int = 0
+    x: int = 0              # fix32 ls
+    y: int = 0
+    z: int = 0
+    heading: int = 0        # u8 chart heading
+    flags: int = 0
+    speed: int = 0          # m/s
+    set_speed: int = 0      # m/s
+    max_speed: int = 0      # m/s
+    warp_set: int = 10      # x10
+    warp_max: int = 0       # x10
+    warp_now: int = 0       # x10, effective factor in warp (after brownout), else 0
+    capacitor: int = 0      # 0..100
+    shields: int = 255      # 0..100, 255 = none
+    hull: int = 0           # overall integrity 0..100
+    sections: list[SectionStatus] = field(
+        default_factory=lambda: [SectionStatus(0, 0, 0)] * NSECT)
+    weapon_sel: int = 0xFF
+    weapons: list[WeaponStatus] = field(default_factory=list)
+    target_id: int = 0
+    target_range: int = 0   # m
+    target_hull: int = 0
+    credits: int = 0
+
+    def write(self, w):
+        if len(self.sections) != NSECT or len(self.weapons) > MAX_WEAPONS:
+            raise ValueError("STATUS: bad section/weapon list")
+        w.u16(self.id).u8(self.sx).u8(self.sy)
+        w.i32(self.x).i32(self.y).i32(self.z).u8(self.heading).u8(int(self.flags))
+        w.u32(self.speed).u32(self.set_speed).u32(self.max_speed)
+        w.u8(self.warp_set).u8(self.warp_max).u8(self.warp_now).u8(self.capacitor).u8(self.shields)
+        w.u8(self.hull)
+        for s in self.sections:
+            w.u8(s.structure).u8(s.armor).u8(s.heat)
+        w.u8(self.weapon_sel).u8(len(self.weapons))
+        for wp in self.weapons:
+            w.u8(wp.part).u8(wp.section).u8(wp.state).u8(wp.ammo).u8(wp.ready)
+            w.u16(wp.reserve)
+        w.u16(self.target_id).u32(self.target_range).u8(self.target_hull)
+        w.u32(self.credits)
+
+    @classmethod
+    def read(cls, r):
+        m = cls(r.u16(), r.u8(), r.u8(), r.i32(), r.i32(), r.i32(), r.u8(), r.u8(),
+                r.u32(), r.u32(), r.u32(), r.u8(), r.u8(), r.u8(), r.u8(), r.u8(), r.u8())
+        m.sections = [SectionStatus(r.u8(), r.u8(), r.u8()) for _ in range(NSECT)]
+        m.weapon_sel = r.u8()
+        n = r.u8()
+        if n > MAX_WEAPONS:
+            raise ProtocolError("STATUS: too many weapons")
+        m.weapons = [WeaponStatus(r.u8(), r.u8(), r.u8(), r.u8(), r.u8(), r.u16())
+                     for _ in range(n)]
+        m.target_id, m.target_range, m.target_hull = r.u16(), r.u32(), r.u8()
+        m.credits = r.u32()
+        return m
+
+
+@dataclass
+class Event(Message):
+    TYPE: ClassVar[int] = MsgType.EVENT
+    kind: int = 0
+    a: int = 0
+    b: int = 0
+
+    def write(self, w):
+        w.u8(int(self.kind)).u16(self.a).u16(self.b)
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.u8(), r.u16(), r.u16())
+
+
+@dataclass
+class Msg(Message):
+    """MESSAGE (0x94). Named ``Msg`` to avoid clashing with the base class."""
+    TYPE: ClassVar[int] = MsgType.MESSAGE
+    channel: int = 0
+    text: str = ""
+
+    def write(self, w):
+        w.u8(int(self.channel)).str(self.text)
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.u8(), r.str())
+
+
+@dataclass(frozen=True)
+class ScanEntry:
+    sx: int
+    sy: int
+    hostiles: int
+    stations: int
+    stars: int
+
+
+@dataclass
+class LongScan(Message):
+    TYPE: ClassVar[int] = MsgType.LONGSCAN
+    entries: list[ScanEntry] = field(default_factory=list)
+
+    def write(self, w):
+        if len(self.entries) > MAX_SCAN:
+            raise ValueError("LONGSCAN: too many entries")
+        w.u8(len(self.entries))
+        for e in self.entries:
+            w.u8(e.sx).u8(e.sy).u8(e.hostiles).u8(e.stations).u8(e.stars)
+
+    @classmethod
+    def read(cls, r):
+        n = r.u8()
+        if n > MAX_SCAN:
+            raise ProtocolError("LONGSCAN: too many entries")
+        return cls([ScanEntry(r.u8(), r.u8(), r.u8(), r.u8(), r.u8())
+                    for _ in range(n)])
+
+
+@dataclass(frozen=True)
+class Prim:
+    """One VIEW draw primitive. ``args`` are the op's fields in wire order
+    (colour first; SPRITE's first field is the slot)."""
+    op: int
+    args: tuple[int, ...]
+
+
+_PRIM_FMT = {
+    Op.LINE: "Bhhhh", Op.DOT: "BhhB", Op.DISC: "BhhH", Op.RING: "BhhH",
+    Op.BRACKET: "BhhB", Op.ARROW: "BB", Op.CROSS: "BhhB", Op.SPRITE: "Bhh",
+}
+
+
+@dataclass
+class View(Message):
+    TYPE: ClassVar[int] = MsgType.VIEW
+    tick: int = 0
+    flags: int = 0
+    prims: list[Prim] = field(default_factory=list)
+
+    def write(self, w):
+        if len(self.prims) > MAX_PRIMS:
+            raise ValueError("VIEW: too many primitives")
+        w.u16(self.tick).u8(self.flags).u8(len(self.prims))
+        for p in self.prims:
+            w.u8(int(p.op))
+            w.raw(struct.pack("<" + _PRIM_FMT[Op(p.op)], *p.args))
+
+    @classmethod
+    def read(cls, r):
+        tick, flags, n = r.u16(), r.u8(), r.u8()
+        if n > MAX_PRIMS:
+            raise ProtocolError("VIEW: too many primitives")
+        prims = []
+        for _ in range(n):
+            op = r.u8()
+            if op not in OP_SIZES:
+                raise ProtocolError(f"VIEW: bad op {op}")
+            fmt = "<" + _PRIM_FMT[Op(op)]
+            args = struct.unpack(fmt, r.raw(struct.calcsize(fmt)))
+            if op == Op.SPRITE:
+                if args[0] >= SPRITE_SLOTS:
+                    raise ProtocolError("VIEW: bad sprite slot")
+            elif args[0] >= NUM_COLORS:
+                raise ProtocolError("VIEW: bad colour")
+            prims.append(Prim(op, tuple(args)))
+        return cls(tick, flags, prims)
+
+
+@dataclass(frozen=True)
+class Contact:
+    id: int
+    kind: int
+    rx: int      # radar plot, body frame: right (-63..63)
+    ry: int      # forward (-63..63)
+    rz: int      # up (-63..63)
+    range_m: int  # metres, saturating at 0xFFFFFFFF
+    bearing: int  # u8 chart bearing from own ship
+    hull: int
+
+
+@dataclass
+class Contacts(Message):
+    TYPE: ClassVar[int] = MsgType.CONTACTS
+    contacts: list[Contact] = field(default_factory=list)
+
+    def write(self, w):
+        if len(self.contacts) > MAX_CONTACTS:
+            raise ValueError("CONTACTS: too many")
+        w.u8(len(self.contacts))
+        for c in self.contacts:
+            w.u16(c.id).u8(c.kind).i8(c.rx).i8(c.ry).i8(c.rz).u32(c.range_m)
+            w.u8(c.bearing).u8(c.hull)
+
+    @classmethod
+    def read(cls, r):
+        n = r.u8()
+        if n > MAX_CONTACTS:
+            raise ProtocolError("CONTACTS: too many")
+        return cls([Contact(r.u16(), r.u8(), r.i8(), r.i8(), r.i8(), r.u32(), r.u8(),
+                            r.u8()) for _ in range(n)])
+
+
+@dataclass(frozen=True)
+class SystemPower:
+    system: int
+    level: int       # 0..10
+    draw: int        # tenths of PU/s requested now
+    supplied: int    # 0..100 %
+
+
+@dataclass
+class Power(Message):
+    TYPE: ClassVar[int] = MsgType.POWER
+    gen: int = 0
+    gen_max: int = 0
+    demand: int = 0
+    cap: int = 0
+    cap_max: int = 0
+    systems: list[SystemPower] = field(default_factory=list)
+
+    def write(self, w):
+        if len(self.systems) > MAX_SYSTEMS:
+            raise ValueError("POWER: too many systems")
+        w.u16(self.gen).u16(self.gen_max).u16(self.demand).u16(self.cap).u16(self.cap_max)
+        w.u8(len(self.systems))
+        for s in self.systems:
+            w.u8(int(s.system)).u8(s.level).u16(s.draw).u8(s.supplied)
+
+    @classmethod
+    def read(cls, r):
+        m = cls(r.u16(), r.u16(), r.u16(), r.u16(), r.u16())
+        n = r.u8()
+        if n > MAX_SYSTEMS:
+            raise ProtocolError("POWER: too many systems")
+        m.systems = [SystemPower(r.u8(), r.u8(), r.u16(), r.u8()) for _ in range(n)]
+        return m
+
+
+@dataclass(frozen=True)
+class WirePart:
+    id: int
+    name: str
+    abbr: str
+    cat: int
+    cost: int        # credits
+    mass: int
+    power: int       # tenths of PU/s, + output / - draw
+    sections: int
+    blurb: str
+
+
+@dataclass
+class Parts(Message):
+    TYPE: ClassVar[int] = MsgType.PARTS
+    parts: list[WirePart] = field(default_factory=list)
+
+    def write(self, w):
+        w.u8(len(self.parts))
+        for p in self.parts:
+            w.u8(p.id).str(p.name).str(p.abbr).u8(p.cat).u16(p.cost).u8(p.mass)
+            w.i16(p.power).u8(p.sections).str(p.blurb)
+
+    @classmethod
+    def read(cls, r):
+        n = r.u8()
+        return cls([WirePart(r.u8(), r.str(), r.str(), r.u8(), r.u16(), r.u8(), r.i16(),
+                             r.u8(), r.str()) for _ in range(n)])
+
+
+@dataclass(frozen=True)
+class WireFrame:
+    id: int
+    name: str
+    slots: tuple[int, ...]
+    structure: int
+    keel: int
+    mass: int
+    cost: int        # credits
+
+
+@dataclass
+class Frames(Message):
+    TYPE: ClassVar[int] = MsgType.FRAMES
+    credits: int = 0
+    frames: list[WireFrame] = field(default_factory=list)
+
+    def write(self, w):
+        w.u32(self.credits).u8(len(self.frames))
+        for f in self.frames:
+            w.u8(f.id).str(f.name)
+            for n in f.slots:
+                w.u8(n)
+            w.u16(f.structure).u16(f.keel).u16(f.mass).u16(f.cost)
+
+    @classmethod
+    def read(cls, r):
+        credits, n = r.u32(), r.u8()
+        out = []
+        for _ in range(n):
+            fid, name = r.u8(), r.str()
+            slots = tuple(r.u8() for _ in range(NSECT))
+            out.append(WireFrame(fid, name, slots, r.u16(), r.u16(), r.u16(), r.u16()))
+        return cls(credits, out)
+
+
+@dataclass(frozen=True)
+class WireTemplate:
+    name: str
+    blurb: str
+    design: WireDesign
+
+
+@dataclass
+class Templates(Message):
+    TYPE: ClassVar[int] = MsgType.TEMPLATES
+    templates: list[WireTemplate] = field(default_factory=list)
+    current: WireDesign | None = None   # the player's saved design, if any
+
+    def write(self, w):
+        w.u8(len(self.templates))
+        for t in self.templates:
+            w.str(t.name).str(t.blurb)
+            t.design.write(w)
+        w.u8(1 if self.current is not None else 0)
+        if self.current is not None:
+            self.current.write(w)
+
+    @classmethod
+    def read(cls, r):
+        n = r.u8()
+        ts = [WireTemplate(r.str(), r.str(), WireDesign.read(r)) for _ in range(n)]
+        cur = WireDesign.read(r) if r.u8() else None
+        return cls(ts, cur)
+
+
+@dataclass
+class DesignResult(Message):
+    TYPE: ClassVar[int] = MsgType.DESIGN_RESULT
+    mode: int = 0
+    ok: int = 0
+    price: int = 0          # credits
+    charge: int = 0         # credits, > 0 pay, < 0 refund
+    credits: int = 0
+    mass: int = 0           # t
+    gen: int = 0            # tenths of PU/s
+    draw: int = 0           # tenths of PU/s, full load
+    max_speed: int = 0      # m/s
+    warp_max: int = 0       # x10
+    accel: int = 0          # m/s^2
+    turn: int = 0           # deg/s
+    rockets: int = 0        # ready rounds in the pods
+    shields: int = 0
+    capacitor: int = 0      # tenths of PU
+    armor: tuple[int, ...] = (0,) * NSECT
+    text: str = ""
+    hold_kg: int = 0        # cargo capacity
+
+    def write(self, w):
+        w.u8(self.mode).u8(self.ok).u32(self.price).i32(self.charge).u32(self.credits)
+        w.u16(self.mass).u16(self.gen).u16(self.draw).u32(self.max_speed)
+        w.u8(self.warp_max).u8(self.accel).u8(self.turn).u8(self.rockets)
+        w.u8(self.shields).u16(self.capacitor).u32(self.hold_kg)
+        for a in self.armor:
+            w.u8(a)
+        w.str(self.text)
+
+    @classmethod
+    def read(cls, r):
+        m = cls(r.u8(), r.u8(), r.u32(), r.i32(), r.u32(), r.u16(), r.u16(), r.u16(),
+                r.u32(), r.u8(), r.u8(), r.u8(), r.u8(), r.u8(), r.u16())
+        m.hold_kg = r.u32()
+        m.armor = tuple(r.u8() for _ in range(NSECT))
+        m.text = r.str()
+        return m
+
+
+@dataclass
+class Sprite(Message):
+    """SPRITE (0x99): a chunk of sprite `slot`'s run-length data, which
+    occupies pool bytes [base, base + len). `at` is the chunk's offset in the
+    sprite's data; chunks arrive in order and the slot is usable once the
+    last one is in."""
+    TYPE: ClassVar[int] = MsgType.SPRITE
+    slot: int = 0
+    flags: int = 0
+    w: int = 1
+    h: int = 1
+    base: int = 0
+    length: int = 0
+    at: int = 0
+    data: bytes = b""
+
+    def write(self, w):
+        w.u8(self.slot).u8(self.flags).u8(self.w).u8(self.h)
+        w.u16(self.base).u16(self.length).u16(self.at).raw(self.data)
+
+    @classmethod
+    def read(cls, r):
+        m = cls(r.u8(), r.u8(), r.u8(), r.u8(), r.u16(), r.u16(), r.u16())
+        m.data = bytes(r.rest())
+        if (m.slot >= SPRITE_SLOTS or not m.w or not m.h or not m.data
+                or m.flags & ~(SPRITE_CACHE | (3 << SPRITE_SCALE_SHIFT))
+                or m.base + m.length > SPRITE_POOL or m.at + len(m.data) > m.length):
+            raise ProtocolError("SPRITE: bad header")
+        return m
+
+    @classmethod
+    def chunks(cls, slot: int, flags: int, w: int, h: int, base: int, data: bytes,
+               size: int = MAX_FRAME - 1 - SPRITE_HDR) -> list["Sprite"]:
+        return [cls(slot, flags, w, h, base, len(data), i, data[i:i + size])
+                for i in range(0, len(data), size)]
+
+
+@dataclass
+class Palette(Message):
+    """PALETTE (0x9A): art palette entries first..first+count-1 as RGB888.
+    Sprites sent after it use these colours."""
+    TYPE: ClassVar[int] = MsgType.PALETTE
+    first: int = ART_BASE
+    rgb: bytes = b""
+
+    def write(self, w):
+        n = len(self.rgb) // 3
+        if len(self.rgb) % 3 or not 1 <= n <= ART_COLORS or not (
+                ART_BASE <= self.first and self.first + n <= 256):
+            raise ValueError("PALETTE: bad range")
+        w.u8(self.first).u8(n).raw(self.rgb)
+
+    @classmethod
+    def read(cls, r):
+        first, n = r.u8(), r.u8()
+        if not n or first < ART_BASE or first + n > 256:
+            raise ProtocolError("PALETTE: bad range")
+        return cls(first, bytes(r.raw(3 * n)))
+
+
+@dataclass
+class Notice(Message):
+    """NOTICE (0x9B): a message box the player dismisses: title, then the
+    body (u16 length, printable ASCII; '\n' breaks a line)."""
+    TYPE: ClassVar[int] = MsgType.NOTICE
+    flags: int = 0
+    title: str = ""
+    text: str = ""
+
+    def write(self, w):
+        body = self.text.encode("ascii")
+        if len(body) > MAX_NOTICE or any(not (0x20 <= c <= 0x7E or c == 10) for c in body):
+            raise ValueError("NOTICE: bad text")
+        w.u8(self.flags).str(self.title).u16(len(body)).raw(body)
+
+    @classmethod
+    def read(cls, r):
+        flags, title, n = r.u8(), r.str(), r.u16()
+        if n > MAX_NOTICE:
+            raise ProtocolError("NOTICE: too long")
+        body = bytes(r.raw(n))
+        if any(not (0x20 <= c <= 0x7E or c == 10) for c in body):
+            raise ProtocolError("NOTICE: bad text")
+        return cls(flags, title, body.decode("ascii"))
+
+
+@dataclass
+class AssetResult(Message):
+    TYPE: ClassVar[int] = MsgType.ASSET_RESULT
+    tag: int = 0
+    ok: int = 0
+    text: str = ""
+
+    def write(self, w):
+        w.u8(self.tag).u8(self.ok).str(self.text)
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.u8(), r.u8(), r.str())
+
+
+MAX_MARKET_ITEMS = 16
+
+
+@dataclass(frozen=True)
+class MarketItem:
+    item: int
+    name: str        # <= 16 chars
+    mass_kg: int     # per unit
+    price: int       # buy, credits per unit
+    sell: int        # what the station pays per unit
+    have: int        # units in the hold
+    max_buy: int     # units that fit and are affordable now
+
+
+@dataclass
+class Market(Message):
+    """MARKET (0xA5): the docked station's supplies and the ship's hold."""
+    TYPE: ClassVar[int] = MsgType.MARKET
+    station: int = 0xFF     # index in the sector's SECTOR list, 0xFF = not docked
+    credits: int = 0
+    hold_kg: int = 0        # capacity of the working holds
+    cargo_kg: int = 0       # mass of the cargo
+    items: list[MarketItem] = field(default_factory=list)
+    text: str = ""          # result of the last TRADE (<= 60 chars)
+
+    def write(self, w):
+        w.u8(self.station).u32(self.credits).u32(self.hold_kg).u32(self.cargo_kg)
+        w.u8(len(self.items[:MAX_MARKET_ITEMS]))
+        for it in self.items[:MAX_MARKET_ITEMS]:
+            w.u8(it.item).str(it.name).u16(it.mass_kg).u16(it.price).u16(it.sell)
+            w.u16(it.have).u16(it.max_buy)
+        w.str(self.text[:60])
+
+    @classmethod
+    def read(cls, r):
+        m = cls(r.u8(), r.u32(), r.u32(), r.u32())
+        n = r.u8()
+        if n > MAX_MARKET_ITEMS:
+            raise ProtocolError("MARKET: too many items")
+        m.items = [MarketItem(r.u8(), r.str(), r.u16(), r.u16(), r.u16(), r.u16(), r.u16())
+                   for _ in range(n)]
+        m.text = r.str()
+        return m
+
+
+# --------------------------------------------------------------------------
+# framing
+# --------------------------------------------------------------------------
+
+def encode_frame(msg_type: int, payload: bytes = b"") -> bytes:
+    length = 1 + len(payload)
+    if length > MAX_FRAME:
+        raise ValueError(f"frame too long ({length} > {MAX_FRAME})")
+    return struct.pack("<HB", length, msg_type) + payload
+
+
+def encode(msg: Message) -> bytes:
+    """Encode a message object as a complete frame."""
+    w = Writer()
+    msg.write(w)
+    return encode_frame(msg.TYPE, bytes(w.buf))
+
+
+def decode(msg_type: int, payload: bytes) -> Message:
+    """Decode a payload. Raises UnknownMessage or ProtocolError.
+
+    Trailing bytes beyond the defined fields are ignored (forward compat).
+    """
+    cls = REGISTRY.get(msg_type)
+    if cls is None:
+        raise UnknownMessage(msg_type)
+    return cls.read(Reader(payload))
+
+
+def decode_frame(frame: bytes) -> Message:
+    """Decode exactly one complete frame (convenience for tests/tools)."""
+    frames = FrameDecoder().feed(frame)
+    if len(frames) != 1:
+        raise ProtocolError("expected exactly one frame")
+    return decode(*frames[0])
+
+
+class FrameDecoder:
+    """Incremental frame splitter. ``feed`` returns complete (type, payload)."""
+
+    def __init__(self) -> None:
+        self.buf = bytearray()
+
+    def feed(self, data: bytes) -> list[tuple[int, bytes]]:
+        self.buf += data
+        out: list[tuple[int, bytes]] = []
+        while len(self.buf) >= 2:
+            length = self.buf[0] | (self.buf[1] << 8)
+            if length == 0 or length > MAX_FRAME:
+                raise ProtocolError(f"bad frame length {length}")
+            if len(self.buf) < 2 + length:
+                break
+            msg_type = self.buf[2]
+            payload = bytes(self.buf[3:2 + length])
+            del self.buf[:2 + length]
+            out.append((msg_type, payload))
+        return out
+
+    @property
+    def pending(self) -> int:
+        return len(self.buf)

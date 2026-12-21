@@ -1,0 +1,332 @@
+"""Section-based damage model.
+
+Every ship has six sections. Each section has structure points, armor and a
+heat level, and holds the modules (parts) mounted there. Weapons deal a
+:class:`Damage` packet with separate thermal, kinetic and explosive parts,
+and each part interacts with armor, structure, heat and modules in its own way:
+
+* **thermal** (lasers): mostly becomes heat in the struck section. Armor
+  reflects some of it and ablates; once a section's armor is stripped the
+  beam also burns its structure directly. A section above ``HEAT_LIMIT``
+  is *overheating*: its modules stop working, and the excess heat
+  burns structure every tick until radiators and conduction cool it.
+* **kinetic** (slugs, rocket casings): punches through armor. Armor blunts
+  only part of it.
+* **explosive** (rocket warheads): armor soaks it, then structure. A fraction
+  splashes onto the four adjacent sections. Also adds a little heat.
+
+Structure damage also damages the modules in that section. A section with
+zero structure is *breached*: its modules are lost, and any further damage
+there goes into the keel. The ship is destroyed when the keel reaches zero
+or the bridge is lost. A destroyed Cargo hold carrying ammo detonates.
+
+All numbers are per tick at 10 ticks/s unless noted.
+"""
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass, field
+
+from .ships import (FRAMES, NSECT, PARTS, RADIATOR_COOLING, Design, PartId,
+                    Section, Stats, adjacent, derive)
+
+TICK = 0.1
+
+HEAT_LIMIT = 100.0            # above this a section overheats
+HEAT_MAX = 250.0
+HEAT_BASE_DISSIPATION = 3.0   # per s, every section, passive
+HEAT_CONDUCTION = 0.15        # fraction of the difference per s to adjacent sections
+OVERHEAT_BURN = 0.20          # structure lost per s per heat point above the limit
+GENERATOR_SCRAM_HEAT = 150.0     # a generator in a section this hot stops
+
+THERMAL_REFLECT_PER_ARMOR = 0.005  # reflect fraction per armor point (max 0.5)
+THERMAL_ABLATION = 0.25            # armor lost per thermal point
+BURN_THROUGH_ARMOR = 5.0           # below this much armor, lasers burn structure
+BURN_THROUGH = 0.25                # structure damage per thermal point when burning through
+KINETIC_ARMOR_STOP = 0.3           # fraction of kinetic armor can stop
+KINETIC_ABLATION = 0.2
+EXPLOSIVE_ARMOR_SOAK = 0.6         # fraction of blast armor can soak
+EXPLOSIVE_ABLATION = 0.5           # armor lost per point soaked
+EXPLOSIVE_SPLASH = 0.2             # of the blast, to each adjacent section
+EXPLOSIVE_HEAT = 0.2               # heat per blast point
+MODULE_SHARE = 0.7                 # structure damage copied to modules there
+HOLD_BLAST = 30.0                  # a destroyed Cargo hold carrying ammo
+
+# damage-kind flags (EVENT HIT b high byte)
+DK_THERMAL = 0x01
+DK_KINETIC = 0x02
+DK_EXPLOSIVE = 0x04
+DK_SHIELDED = 0x08                 # the shield took (some of) it
+DK_MODULE_LOST = 0x80
+
+
+@dataclass(frozen=True)
+class Damage:
+    thermal: float = 0.0
+    kinetic: float = 0.0
+    explosive: float = 0.0
+
+    def scaled(self, k: float) -> "Damage":
+        return Damage(self.thermal * k, self.kinetic * k, self.explosive * k)
+
+    @property
+    def flags(self) -> int:
+        return ((DK_THERMAL if self.thermal > 0 else 0)
+                | (DK_KINETIC if self.kinetic > 0 else 0)
+                | (DK_EXPLOSIVE if self.explosive > 0 else 0))
+
+
+@dataclass
+class Module:
+    part: int
+    section: int
+    slot: int
+    hp: float
+    max_hp: float
+
+    @property
+    def online(self) -> bool:
+        return self.hp > 0
+
+    @property
+    def health(self) -> float:
+        """0..1 fraction of module hit points left."""
+        return max(0.0, self.hp / self.max_hp) if self.max_hp else 0.0
+
+    @property
+    def efficiency(self) -> float:
+        """1.0 healthy, 0.5 damaged (<50 %), 0.0 offline."""
+        if self.hp <= 0:
+            return 0.0
+        return 1.0 if self.hp >= self.max_hp * 0.5 else 0.5
+
+
+@dataclass
+class SectionState:
+    structure: float
+    max_structure: float
+    armor: float
+    max_armor: float
+    heat: float = 0.0
+
+    @property
+    def breached(self) -> bool:
+        return self.structure <= 0
+
+    @property
+    def overheated(self) -> bool:
+        return self.heat > HEAT_LIMIT
+
+
+@dataclass
+class HitReport:
+    section: int
+    flags: int
+    structure: float = 0.0             # structure removed (all sections)
+    lost: list[Module] = field(default_factory=list)
+    destroyed: bool = False
+
+
+class Hull:
+    """Runtime damage state of one ship built from a Design."""
+
+    def __init__(self, design: Design, rng: random.Random | None = None) -> None:
+        self.design = design
+        self.frame = FRAMES[design.frame]
+        self.stats: Stats = derive(design)
+        self.rng = rng or random.Random(0)
+        self.sections = [SectionState(self.frame.structure, self.frame.structure,
+                                      self.stats.armor[s], self.stats.armor[s])
+                         for s in range(NSECT)]
+        self.modules: list[Module] = []
+        for sec, slot, p in design.parts():
+            if p.hp:
+                self.modules.append(Module(p.id, int(sec), slot, p.hp, p.hp))
+        self.keel = float(self.frame.keel)
+        self.max_keel = float(self.frame.keel)
+        self.dead = False
+        self.cause = ""
+        self.volatile = False      # the hold carries explosives (set by the sim)
+
+    # ---- queries
+    def in_section(self, s: int) -> list[Module]:
+        return [m for m in self.modules if m.section == s]
+
+    def working(self, pid: int) -> list[Module]:
+        """Online modules of a part type whose section is not overheated."""
+        return [m for m in self.modules if m.part == pid and m.online
+                and not self.sections[m.section].overheated]
+
+    def capability(self, pid: int) -> float:
+        """Sum of efficiencies of working modules of a type."""
+        return sum(m.efficiency for m in self.working(pid))
+
+    @property
+    def integrity(self) -> float:
+        """0..1 overall integrity (the HUD 'hull' number): keel plus section
+        structure, so every structural hit shows. 0 once the keel is gone."""
+        if self.dead or self.keel <= 0:
+            return 0.0
+        have = self.keel + sum(max(0.0, s.structure) for s in self.sections)
+        full = self.max_keel + sum(s.max_structure for s in self.sections)
+        return max(0.0, min(1.0, have / full))
+
+    def repair_all(self) -> None:
+        for st in self.sections:
+            st.structure, st.armor, st.heat = st.max_structure, st.max_armor, 0.0
+        for m in self.modules:
+            m.hp = m.max_hp
+        self.keel = self.max_keel
+        self.dead = False
+        self.cause = ""
+
+    def repair_step(self, rate: float) -> None:
+        """Dock repair: fraction of max restored per tick."""
+        for st in self.sections:
+            st.structure = min(st.max_structure, st.structure + st.max_structure * rate)
+            st.armor = min(st.max_armor, st.armor + st.max_armor * rate)
+            st.heat = max(0.0, st.heat - 20.0 * TICK)
+        for m in self.modules:
+            m.hp = min(m.max_hp, m.hp + m.max_hp * rate)
+        self.keel = min(self.max_keel, self.keel + self.max_keel * rate)
+
+    # ---- damage
+    def apply(self, section: int, dmg: Damage) -> HitReport:
+        rep = HitReport(section, dmg.flags)
+        if self.dead:
+            return rep
+        st = self.sections[section]
+        if dmg.thermal > 0:
+            reflect = min(0.5, st.armor * THERMAL_REFLECT_PER_ARMOR)
+            self.add_heat(section, dmg.thermal * (1.0 - reflect))
+            if st.armor < BURN_THROUGH_ARMOR:
+                self._structure(section, dmg.thermal * BURN_THROUGH, rep)
+            st.armor = max(0.0, st.armor - dmg.thermal * THERMAL_ABLATION)
+        if dmg.kinetic > 0:
+            stopped = min(st.armor, dmg.kinetic * KINETIC_ARMOR_STOP)
+            st.armor = max(0.0, st.armor - dmg.kinetic * KINETIC_ABLATION)
+            self._structure(section, dmg.kinetic - stopped, rep)
+        if dmg.explosive > 0:
+            self._blast(section, dmg.explosive, rep)
+            for adj in adjacent(Section(section)):
+                self._blast(int(adj), dmg.explosive * EXPLOSIVE_SPLASH, rep)
+        self._check_dead(rep)
+        return rep
+
+    def _blast(self, s: int, amount: float, rep: HitReport) -> None:
+        st = self.sections[s]
+        soaked = min(st.armor, amount * EXPLOSIVE_ARMOR_SOAK)
+        st.armor = max(0.0, st.armor - soaked * EXPLOSIVE_ABLATION)
+        self.add_heat(s, amount * EXPLOSIVE_HEAT)
+        self._structure(s, amount - soaked, rep)
+
+    def add_heat(self, s: int, amount: float) -> None:
+        st = self.sections[s]
+        st.heat = min(HEAT_MAX, st.heat + amount)
+
+    def _structure(self, s: int, amount: float, rep: HitReport) -> None:
+        if amount <= 0 or self.dead:
+            return
+        st = self.sections[s]
+        take = min(st.structure, amount)
+        st.structure -= take
+        rep.structure += amount
+        overflow = amount - take
+        if take > 0:
+            mods = [m for m in self.in_section(s) if m.online]
+            if mods:
+                # Concentrated: one module takes the brunt, the rest a share.
+                victim = self.rng.choice(mods)
+                for m in mods:
+                    share = MODULE_SHARE if m is victim else MODULE_SHARE * 0.25
+                    self._hurt_module(m, take * share, rep)
+        if st.breached:
+            for m in self.in_section(s):
+                if m.online:
+                    self._hurt_module(m, m.hp, rep)
+        if overflow > 0:
+            self.keel -= overflow
+
+    def _hurt_module(self, m: Module, amount: float, rep: HitReport) -> None:
+        if not m.online:
+            return
+        m.hp = max(0.0, m.hp - amount)
+        if m.hp > 0:
+            return
+        rep.lost.append(m)
+        rep.flags |= DK_MODULE_LOST
+        if m.part == PartId.CARGO_HOLD and self.volatile:
+            self._blast(m.section, HOLD_BLAST, rep)
+        if m.part == PartId.BRIDGE and not self.dead:
+            self.cause = "bridge lost"
+
+    def _check_dead(self, rep: HitReport) -> None:
+        if self.dead:
+            return
+        if self.keel <= 0:
+            self.keel = 0.0
+            self.cause = self.cause or "keel collapse"
+        if self.keel <= 0 or not any(m.online for m in self.modules
+                                     if m.part == PartId.BRIDGE):
+            self.dead = True
+            self.cause = self.cause or "bridge lost"
+            rep.destroyed = True
+
+    # ---- per-tick thermal simulation
+    def step_heat(self, cooling_level: float = 1.0) -> HitReport | None:
+        """Cooling, conduction and overheat burn. cooling_level (0..1) is the
+        power the radiators get. Returns a report if the burn did structure
+        damage (so the sim can announce losses)."""
+        if self.dead:
+            return None
+        secs = self.sections
+        # conduction between adjacent sections (symmetric, computed on a copy)
+        heat = [s.heat for s in secs]
+        for a in range(NSECT):
+            for b in adjacent(Section(a)):
+                if b > a:
+                    flow = (heat[a] - heat[b]) * HEAT_CONDUCTION * TICK * 0.5
+                    secs[a].heat -= flow
+                    secs[b].heat += flow
+        # passive dissipation
+        for s in secs:
+            s.heat = max(0.0, s.heat - HEAT_BASE_DISSIPATION * TICK)
+        # radiators: a shared coolant loop that drains the hottest sections first
+        budget = sum(RADIATOR_COOLING * m.efficiency
+                     for m in self.modules if m.part == PartId.RADIATOR) * TICK
+        budget *= max(0.0, min(1.0, cooling_level))
+        while budget > 1e-6:
+            hot = max(range(NSECT), key=lambda i: secs[i].heat)
+            if secs[hot].heat <= 0:
+                break
+            take = min(budget, secs[hot].heat)
+            secs[hot].heat -= take
+            budget -= take
+        # overheat burn
+        rep: HitReport | None = None
+        for i, s in enumerate(secs):
+            if s.heat > HEAT_LIMIT:
+                rep = rep or HitReport(i, DK_THERMAL)
+                self._structure(i, (s.heat - HEAT_LIMIT) * OVERHEAT_BURN * TICK, rep)
+        if rep is not None:
+            self._check_dead(rep)
+        return rep
+
+
+
+def section_hit(body_dir: tuple[float, float, float]) -> int:
+    """Which section faces a hit arriving from body-frame direction
+    (fwd, right, up) -- i.e. the direction from the ship toward the source.
+    The dominant axis wins; flat sides (port/starboard) are weighted up a
+    little because they present the largest silhouette."""
+    f, r, u = body_dir
+    af, ar, au = abs(f), abs(r) * 1.15, abs(u)
+    if af >= ar and af >= au:
+        return Section.FORE if f >= 0 else Section.AFT
+    if ar >= au:
+        return Section.STARBOARD if r >= 0 else Section.PORT
+    return Section.DORSAL if u >= 0 else Section.VENTRAL
+
+
+__all__ = ["Damage", "Hull", "HitReport", "Module", "SectionState", "section_hit",
+           "PARTS"]

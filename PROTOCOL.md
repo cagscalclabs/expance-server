@@ -1,0 +1,583 @@
+# ExpanCE wire protocol, version 1.3
+
+This file is the source of truth. `expance-client/PROTOCOL.md` must be a
+byte-identical copy (both repos have a check for this).
+
+## Versioning
+
+The version is **X.Y**. X is the formal release number. Y is the revision and
+goes up with every private (pre-release) change. X changes only on a formal
+release. Revisions may be incompatible, so until a release the server accepts
+only an exact X.Y match (otherwise REJECT reason 1). A protocol change bumps Y
+here and lands in both repos together.
+
+| Version | Summary |
+|---|---|
+| 1.0 | 2-D sector view: SNAPSHOT entity lists, 8-bit INPUT |
+| 1.1 | 3-D flight and server-side rendering (VIEW, CONTACTS), shipyard (PARTS, FRAMES, TEMPLATES, DESIGN, DESIGN_RESULT), section damage in STATUS, ACTION, 16-bit INPUT. SNAPSHOT removed |
+| 1.2 | VIEW_ACK: VIEW flow control, so a slow client gets fewer frames instead of a growing delay |
+| 1.3 | Continuous space (256 × 256 sectors of 65 536 light-seconds, no sector walls), real-scale bodies, variable speed and warp 2^N c (WARP message removed; ACTION speed/warp codes, COURSE autopilot), credits, generator/power management (POWER, POWER_SET), shields and sensors, client assets (ASSET in chunks, ASSET_MANIFEST, ASSET_RESULT; models, solid meshes and textures), server-rendered 4-bit sprites (SPRITE, VIEW op SPRITE), a server-set art palette (PALETTE), NOTICE, cargo and supplies (TRADE, MARKET), pilot-initiated docking and planetary orbit (ACTION 9, STATUS flag 0x40), refit while docked (DESIGN after launch), credit caches (CONTACTS kind 7, credits reason 4). New layouts for SECTOR, STATUS, CONTACTS, PARTS, FRAMES, DESIGN_RESULT |
+
+## Transport
+
+- TCP, default port **7470**. Plain TCP for now; TLS (lwIP-CE altcp_tls) is a
+  later option that does not change framing.
+- All integers are **little-endian** (eZ80 native). `i8`/`u8` are 1 byte,
+  `i16`/`u16` 2, `u24` 3, `i32`/`u32` 4.
+- Strings are `u8 length` + bytes, ASCII 0x20–0x7E only, no terminator.
+- `fix32` is an `i32` fixed-point value in **light-seconds with 16 fraction
+  bits** (1 unit = 1/65536 ls ≈ 4.57 km), so ±32768 ls.
+
+## Framing
+
+```
+u16 length   // number of bytes that follow (type + payload), 1..1024
+u8  type
+...payload
+```
+
+A receiver that sees `length == 0` or `length > 1024`, or an unknown `type` before
+WELCOME, closes the connection. Unknown types after WELCOME are skipped (forward
+compatibility). Types `0x01–0x7F` go client→server, `0x80–0xFF` server→client.
+Trailing bytes after a known message's fields are ignored.
+
+## World, units and axes
+
+- Space is continuous. The galaxy is a flat grid of **256 × 256 sectors**
+  addressed `(sx, sy)`, each `u8`. Each sector spans the full `i16` range of
+  light-seconds on x and y (65 536 ls ≈ 131 AU) around its centre, and the
+  galaxy is one sector thick (z within ±32 768 ls). Flying past a sector's edge
+  moves the ship into the next sector on that axis (the server sends a new
+  SECTOR); only the outer rim of the galaxy stops a ship.
+- The server simulates in metres and never sends raw positions of other
+  entities. The client gets pre-projected draw lists (VIEW), radar/bearing
+  data (CONTACTS) and its own ship state (STATUS).
+- Chart positions (SECTOR bodies, own position in STATUS) are `fix32`
+  light-seconds from the sector centre: +x is chart right, +y is chart up,
+  +z is out of the chart. Headings and bearings are `u8` angles on the chart:
+  0 = +x, 64 = +y, 128 = −x, 192 = −y.
+- Speed: sublight up to the engine's rating (a fraction of c, c = 299 792 458
+  m/s); warp factor N (0.1 steps) moves at **2^N c**. Warp is just speed:
+  no jumps, no special travel.
+- Ship sections, in this order everywhere: **0 fore, 1 aft, 2 port,
+  3 starboard, 4 dorsal, 5 ventral**.
+- The server simulates at **10 ticks/s**; `tick` is a free-running `u16`.
+
+## Client → server
+
+| type | name   | payload |
+|------|--------|---------|
+| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=3), `str name` (1–16 chars) |
+| 0x02 | PING   | `u16 token` |
+| 0x03 | BYE    | — |
+| 0x10 | INPUT  | `u8 seq`, `u16 controls` (bitfield below) |
+| 0x12 | SCAN   | — (request LONGSCAN of the surrounding sectors) |
+| 0x13 | ACTION | `u8 action` (below), one-shot |
+| 0x14 | VIEW_ACK | `u16 tick` of the newest VIEW the client has consumed |
+| 0x15 | POWER_SET | `u8 system`, `u8 level` (0–10, ×10 %) |
+| 0x16 | COURSE | `u8 sx`, `u8 sy`, `u8 body` (index into that sector's SECTOR list, 0xFF = the sector centre) |
+| 0x17 | TRADE | `u8 item`, `i16 count`: buy (> 0) or sell (< 0) at the station the ship is docked at; 0 asks for the MARKET. Answered with MARKET |
+| 0x20 | DESIGN | `u8 mode` (0 check, 1 commission), `design` (below) |
+| 0x21 | ASSET  | `u8 tag`, `u16 total`, `u16 at`, bytes: one chunk of an asset value (below) |
+| 0x22 | ASSET_MANIFEST | `u8 count` (≤ 32), `count` × `{u8 tag, u8 format}` |
+
+Type 0x11 (WARP in 1.1–1.2) is retired; warp is now an ACTION.
+
+`controls` bits: `0x0001` pitch up (nose up), `0x0002` pitch down, `0x0004` yaw
+left, `0x0008` yaw right, `0x0010` roll left, `0x0020` roll right, `0x0100`
+fire selected weapon group. Other bits (including `0x0040`/`0x0080`, the old
+throttle bits) must be 0. The server applies the latest INPUT every tick until
+a new one arrives (held-key semantics). The client sends INPUT when `controls`
+changes and at least every 2 s as a keepalive. The server drops a client that
+is silent for 10 s.
+
+ACTION codes:
+
+| code | action |
+|---|---|
+| 1 | next weapon group |
+| 2 | next target |
+| 3 | toggle camera (first / third person) |
+| 4 | all stop: set speed 0, drop out of warp, cancel the course |
+| 5 | speed up: next step of the sublight speed ladder, or warp factor +0.1 while in warp |
+| 6 | speed down: previous ladder step, or warp factor −0.1 (not below 1.0) |
+| 7 | warp toggle: engage at the warp setting, or drop to sublight |
+| 8 | cancel the autopilot course |
+| 9 | dock / orbit: dock at a station in range, else orbit a planet in range; in orbit, leave it (below) |
+
+Unknown codes are ignored. The sublight ladder is 0, 10, 25, 50, 100, 150,
+200, 300, 500 m/s, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000 km/s, then 0.01c,
+0.02c, 0.05c, 0.1c, 0.15c, … in 0.05c steps; the top step is the engine's
+current maximum. Warp is refused without a working warp-capable engine, in
+a weapons lock (firing in the last second) or while docked. No weapon fires
+in warp.
+
+COURSE engages the autopilot: the ship turns toward the target, picks its own
+sublight speed or warp factor (never above the pilot's limits and what the
+engines and power allow), drops out of warp near the target and stops
+nearby: about 5 km from a ship-sized point, at docking range of a station,
+or in high orbit of a planet or star. Pitch, yaw, roll, speed and warp
+inputs cancel the course. EVENT 9 reports arrival.
+
+ACTION 9 (the client's [y=]) is the only way to dock; nothing docks by
+itself. Within a station's ring + 600 m and out of warp, it sets the speed to
+0, cancels the course and docks (EVENT 5) once the ship is at 30 m/s or less;
+throttle, a course, warp or leaving range first cancels it. Otherwise, within
+6 radii of a planet's centre, the ship enters a circular orbit at its current
+height (STATUS flag 0x40) at the planet's real orbital speed, which STATUS
+reports as its speed. Steering and firing still work in orbit; ACTION 9
+again, 4, 5, 6, 7 or a COURSE leave it. Each outcome is also explained in a
+MESSAGE (system channel).
+
+POWER_SET systems: 0 engines, 1 shields, 2 sensors, 3 weapons, 4 cooling,
+5 maneuvering (RCS), 6 life support (fixed at 10, cannot be set). Unknown
+systems and levels above 10 are ignored.
+
+INPUT, ACTION, VIEW_ACK, POWER_SET, COURSE, SCAN and TRADE are ignored until the
+ship has launched (see Session flow).
+
+VIEW_ACK is flow control. The client sends it after it has decoded a VIEW,
+at most once per main-loop pass, for the newest VIEW it took in. The server
+keeps at most **2** VIEWs unacknowledged; while two are in flight it skips
+VIEW for that client. The frame rate follows how fast the client draws, and
+the picture is never more than a couple of frames old. If no VIEW_ACK
+arrives for 1 s the server sends one VIEW anyway, so a lost ack cannot stall
+the view. An ack for a tick that was not sent is ignored. (A client showing
+a full-screen menu may simply stop acking: it then gets 1 VIEW/s.)
+
+### design
+
+```
+u8 frame_id
+6 × { u8 n (0..4, must equal the frame's slot count), n × u8 part_id (0 = empty) }
+```
+
+### Assets
+
+A client may carry its own ship design (a mesh, model or texture) and its
+own colours. Everything else in space, including stations, stars, planets,
+asteroids, nebulae and the Vex, is always the server's default art. On the
+calculator it lives in the AppVar **`EXPASSET`**: the ASCII magic
+`ExpanCEASSETS` (13 bytes), then a TLV array to the end of the AppVar:
+
+```
+u8  tag
+u16 len             // bytes of value
+len × u8 value      // value[0] = format: 1 model, 2 texture, 3 mesh, 4 palette
+```
+
+| tag | object | usual format |
+|---|---|---|
+| 0 | the player's own ship | mesh, model or texture |
+| 1–6 | retired (scenery in early 1.3 drafts); refused | |
+| 7 | art palette | palette |
+| 8–31 | reserved; refused | |
+
+```
+model:   u8 format (=1)
+         u8 nverts (1..64), u8 nedges (1..128)
+         nverts × { i8 fwd, i8 right, i8 up }      // body axes, any scale
+         nedges × { u8 a, u8 b, u8 section, u8 color }
+                  // a, b < nverts; section 0..5 or 255 (none);
+                  // color 0 = the object's usual colour, else a palette index < 20
+texture: u8 format (=2)
+         u8 w (1..64), u8 h (1..64)
+         w × h × u8 pixels, row by row   // palette indices 0..254, 255 = transparent
+palette: u8 format (=4)
+         u8 count (1..236)
+         count × { u8 r, u8 g, u8 b }    // art palette entries 20 .. 20+count-1
+
+mesh:    u8 format (=3)
+         u8 nverts (1..64), u8 nfaces (1..96), u8 nedges (0..64)
+         nverts × { i8 fwd, i8 right, i8 up }
+         nfaces × { u8 a, u8 b, u8 c, u8 section, u8 color }
+                  // a, b, c < nverts; section as for model edges;
+                  // color bits 0-4: 0 = usual colour, else palette < 20;
+                  // bit 7: two-sided; bits 5-6 must be 0
+         nedges × { u8 a, u8 b, u8 section, u8 color }   // detail lines, as model edges
+```
+
+(The texture layout after the format byte is a graphx `gfx_sprite_t`.
+Texture pixels index the pack's own palette: entries 0–19 are the UI
+colours, 20 and up the pack's palette entry if it has one, else the
+default art palette.)
+
+A mesh face is seen from the side its normal (b − a) × (c − a) points to,
+computed on the (fwd, right, up) triples: wind faces so the normal points
+out of the solid. A two-sided face (a wing, a fin) is seen from both sides.
+The server renders meshes into sprites (below): faces turned away are
+culled, the rest are z-buffered, anti-aliased and lit per pixel by a fixed
+key light, smoothly across edges under 35° and flat across sharper ones.
+Detail edges are drawn over the faces they lie on. A face's colour,
+like an edge's, turns orange/red when its section overheats and dim when
+the section is destroyed.
+
+After WELCOME the client sends ASSET_MANIFEST listing every tag it has, then
+uploads every entry (models, meshes, textures, palette) as ASSET chunks:
+`total` is the length of the whole value (format byte first, at most 4099
+bytes), `at` where the chunk starts. A value's chunks are sent in order,
+starting at `at` = 0, and each frame stays within 1024 bytes. The server
+answers each finished value with ASSET_RESULT ("Asset accepted." or "Asset
+rejected: why."); a chunk out of order discards that value. Values for
+any other tag, or in a format the tag does not take, are not stored: the
+server answers the last chunk with ASSET_RESULT ok=0. Models are
+scaled to the hull's size (the longest vertex becomes the hull radius). An
+accepted palette is answered with PALETTE (before its ASSET_RESULT), and
+every sprite after it uses the new colours.
+
+**Who sees custom assets.** A client's custom ship (tag 0) is drawn for
+that client and for the other players near it. The palette (tag 7)
+changes only that client's own view. Without them, the server draws its
+**default art set** (original to ExpanCE, CC0). Uploads are held in memory for the connection
+only. The server may withhold a custom ship from other players (stock-only
+mode for recordings, or after a takedown), and may refuse a callsign's
+assets entirely (repeat-infringer policy). A refused pack is answered with
+NOTICE "Custom assets disabled", and its ASSET values with ASSET_RESULT
+ok=0. Otherwise, when an ASSET_MANIFEST lists any assets, the server
+answers once per connection with a NOTICE explaining this. A later
+ASSET_MANIFEST replaces the earlier one; an asset is kept until replaced.
+
+## Server → client
+
+| type | name          | payload |
+|------|---------------|---------|
+| 0x81 | WELCOME       | `u8 major`, `u8 minor`, `u16 player_id`, `u8 tick_rate` (=10), `u8 flags`, `str motd` |
+| 0x82 | REJECT        | `u8 reason`, `str text`, then the server closes |
+| 0x83 | PONG          | `u16 token` |
+| 0x90 | SECTOR        | sector chart, on launch and whenever the ship enters another sector (below) |
+| 0x92 | STATUS        | own ship (below), on change (≤ 5/s) and at least 1/s |
+| 0x93 | EVENT         | `u8 kind`, `u16 a`, `u16 b` (below) |
+| 0x94 | MESSAGE       | `u8 channel`, `str text` (0 = system, 1 = mission, 2 = hail) |
+| 0x95 | LONGSCAN      | `u8 count` (≤ 49), then `count` × `{u8 sx, u8 sy, u8 hostiles, u8 stations, u8 stars}` |
+| 0x96 | VIEW          | draw list for the viewport, every tick (below) |
+| 0x97 | CONTACTS      | sensor contacts, 2/s (below) |
+| 0x98 | POWER         | power state, 2/s while launched (below) |
+| 0x99 | SPRITE        | a chunk of sprite data for the client's sprite pool (below) |
+| 0x9A | PALETTE       | `u8 first` (≥ 20), `u8 count` (≥ 1, first + count ≤ 256), `count × {u8 r, u8 g, u8 b}`: art palette entries |
+| 0x9B | NOTICE        | `u8 flags` (0), `str title`, `u16 len` (≤ 600), `len × u8 text` (printable ASCII and `\n`): a message box the player dismisses |
+| 0xA0 | PARTS         | shipyard parts catalog (below) |
+| 0xA1 | DESIGN_RESULT | answer to DESIGN (below) |
+| 0xA2 | FRAMES        | the pilot's credits and the hull frames (below) |
+| 0xA3 | TEMPLATES     | starter designs + the player's saved design (below) |
+| 0xA4 | ASSET_RESULT  | `u8 tag`, `u8 ok` (1 accepted), `str text` |
+| 0xA5 | MARKET        | the docked station's supplies and the ship's hold, answer to TRADE (below) |
+
+WELCOME flags: `0x01` the player has a saved design (TEMPLATES carries it).
+The server sends PALETTE right after WELCOME, before any sprite.
+REJECT reasons: 1 bad version, 2 bad name, 3 server full, 4 name in use.
+
+### SECTOR
+
+```
+u8  sx, u8 sy
+u16 seed
+u8  count           // static bodies, at most 32
+count × { u8 kind, fix32 x, fix32 y, fix32 z, u32 radius_km }
+```
+
+Static body kinds: 1 star, 2 planet, 3 station, 4 asteroid field, 5 nebula.
+A body's index in this list is what COURSE refers to.
+
+### STATUS
+
+```
+u16   id
+u8    sx, u8 sy
+fix32 x, fix32 y, fix32 z   // own position in the sector
+u8    heading       // chart heading of the nose (0 = +x, 64 = +y)
+u8    flags         // 0x01 in warp, 0x02 docked, 0x04 autopilot course set,
+                    // 0x08 third-person camera, 0x10 a section is overheating,
+                    // 0x20 brownout (demand > supply, capacitor empty),
+                    // 0x40 in orbit around a planet, 0x80 destroyed
+u32   speed         // m/s, saturating at 0xFFFFFFFF (about 14.3c; in warp
+                    // the speed is 2^(warp_now/10) c)
+u32   set_speed     // sublight set speed, m/s
+u32   max_speed     // current sublight limit, m/s (rating x engine health x power)
+u8    warp_set      // warp factor x10 (used while in warp and when engaging)
+u8    warp_max      // x10, 0 = no working warp engine
+u8    warp_now      // x10, the factor actually flown while in warp (brownout
+                    // lowers it below warp_set), 0 when not in warp
+u8    capacitor     // 0..100 % of capacity
+u8    shields       // 0..100 % of the shield pool, 255 = no shield emitter
+u8    hull          // overall integrity 0..100 (keel + section structure); 0 = destroyed
+6 × { u8 structure, u8 armor, u8 heat }   // per section: structure % and armor %
+                    // of design maximum; heat 0..250, above 100 = overheating
+u8    weapon_sel    // index into weapons of the selected group, 0xFF = none
+u8    nweapons      // at most 8
+nweapons × { u8 part_id, u8 section, u8 state, u8 ammo, u8 ready, u16 reserve }
+                    // state 0 ok, 1 damaged, 2 offline, 3 overheated;
+                    // ammo: ready rounds in the launcher's magazine, 255 = n/a;
+                    // ready 0..100 (cooldown progress);
+                    // reserve: rounds of its ammo in the cargo hold, 0xFFFF = n/a
+u16   target_id     // 0 = no target
+u32   target_range  // m
+u8    target_hull   // 0..100
+u32   credits
+```
+
+Selecting a weapon group selects every weapon with the same `part_id`. Fire
+fires all of them (rocket pods take turns). A launcher fires from its own
+magazine (4 rounds for a rocket pod) and reloads one round every 3 s from the
+cargo hold while the hold has its ammo.
+
+### EVENT kinds
+
+| kind | meaning | a | b |
+|------|---------|---|---|
+| 1 | hit | target id | low byte section, high byte damage flags: `0x01` thermal, `0x02` kinetic, `0x04` explosive, `0x08` absorbed by shields, `0x80` a module was knocked out |
+| 2 | destroyed | entity id | killer id |
+| 3 | warp engaged | warp factor x10 | — |
+| 4 | entered sector | sx<<8 \| sy | — |
+| 5 | docked | station index | — |
+| 6 | respawn | — | — |
+| 7 | launched | — | — |
+| 8 | dropped out of warp | reason: 0 pilot, 1 power, 2 engine damage, 3 autopilot, 4 galactic rim | — |
+| 9 | course complete | body index or 0xFF | — |
+| 10 | credits | amount gained (saturating) | reason: 1 bounty, 2 mission, 3 refit refund, 4 salvage (credit cache) |
+
+### VIEW
+
+The server renders. The viewport is **320 × 192** pixels at the top of the
+screen (x right, y down). The client draws the primitives in **reverse order**
+(the last one first, so the first ones end up on top), clipped to the
+viewport. Coordinates may lie outside the viewport.
+
+```
+u16 tick
+u8  flags           // 0x01 third-person, 0x02 target on screen, 0x04 in warp
+u8  count           // at most 120; the frame stays within 1024 bytes
+count × { u8 op, fields }
+```
+
+| op | name    | fields |
+|----|---------|--------|
+| 1  | LINE    | `u8 color, i16 x0, i16 y0, i16 x1, i16 y1` |
+| 2  | DOT     | `u8 color, i16 x, i16 y, u8 size` (size×size square, 1..4) |
+| 3  | DISC    | `u8 color, i16 x, i16 y, u16 r` (filled circle, r ≤ 600) |
+| 4  | RING    | `u8 color, i16 x, i16 y, u16 r` (circle outline, r ≤ 600) |
+| 5  | BRACKET | `u8 color, i16 x, i16 y, u8 half` (target box corners) |
+| 6  | ARROW   | `u8 color, u8 angle` (off-screen target: screen angle, 0 = right, 64 = down; client places it on the view edge) |
+| 7  | CROSS   | `u8 color, i16 x, i16 y, u8 size` (aim point) |
+| 8  | SPRITE  | `u8 slot, i16 x, i16 y` (sprite `slot` from the pool, its top-left pixel at (x, y)) |
+
+An unknown op, a colour ≥ 20 or a SPRITE slot ≥ 64 makes the frame
+malformed. A SPRITE whose slot is not loaded (see SPRITE below) is skipped.
+
+Colours are palette indices: 0 space, 1 white, 2 dim, 3 grey, 4 yellow,
+5 orange, 6 red, 7 green, 8 cyan, 9 blue, 10 purple, 11 panel, 12 dark red,
+13 dark green, 14 brown, 15 pink, 16 dark blue, 17 dark cyan, 18 light blue,
+19 dark purple. Primitives use only these 20, which are fixed:
+
+| index | colour |
+|---|---|
+| 0–19 | (0,0,10), (255,255,255), (70,74,96), (150,156,176), (255,224,72), (255,140,24), (240,48,48), (72,224,104), (96,208,255), (48,96,220), (150,72,220), (12,20,48), (110,16,24), (24,96,48), (140,96,56), (230,96,200), (16,36,88), (24,96,128), (150,200,255), (60,24,96) |
+| 20–255 | the **art palette**, set by PALETTE |
+
+Sprite pixels use the art palette. The server sends its default art
+palette after WELCOME (16 ramps of 14 shades plus 12 greys), or the
+client's own if its asset pack has one. Until the first PALETTE the
+client may show anything for 20–255.
+
+### SPRITE
+
+The server renders meshes and textures into sprites and the client keeps
+them in a **16 384-byte sprite pool** with **64 slots**. The server manages
+the pool: it decides which slot holds which sprite and where its bytes go,
+and it sends a sprite's data before the first VIEW that uses it. The client
+only stores, checks and blits.
+
+```
+u8  slot            // 0..63
+u8  flags           // 0x01 cache, bits 1-2 scale log2 (blit 1, 2, 4 or 8 times
+                    // larger), other bits 0
+u8  w, u8 h         // sprite size in its own pixels, 1..255
+u16 base            // where the sprite's data lives in the pool
+u16 len             // total data length; base + len <= 16384
+u16 at              // where this chunk goes within the data; at + n <= len
+n × u8 data         // the rest of the frame (n >= 1)
+```
+
+A sprite larger than one frame comes in chunks, in order, back to back
+(the server never interleaves two sprites). On every chunk the client
+marks `slot` unloaded and also every other slot whose bytes overlap the
+bytes this chunk writes, then copies the data to `pool[base + at ...]`.
+When the last chunk is in (`at + n = len`) the client checks the data
+(below) and marks the slot loaded if it is well formed. An invalid header
+makes the frame malformed.
+
+Data: a colour table, then `h` rows. Pixels are 4-bit indices into the
+colour table, which maps them to palette indices.
+
+```
+u8 ncolors          // 1..16
+ncolors × u8 color  // palette index of pixel value 0, 1, ...
+h × {
+  u8 nseg
+  nseg × { u8 skip, u8 code, ... }
+        // skip: transparent pixels before this segment
+        // code 1..127: that many literal pixels follow, two per byte,
+        //   the first in the high nibble (ceil(code / 2) bytes; the low
+        //   nibble of an odd count's last byte is 0)
+        // code 0x81..0xFF: (code & 0x7F) pixels of the value in the low
+        //   nibble of the one byte that follows (high nibble 0)
+}
+```
+
+A row's skips and segment lengths add up to at most `w`; the data is
+exactly `len` bytes. Code 0 and 0x80 are invalid, and so is a pixel value
+≥ `ncolors`. Pixels not covered by a segment are transparent.
+
+The client draws SPRITE ops at scale 2^k (each sprite pixel covers a
+2^k × 2^k square) with the top-left at (x, y), clipped to the viewport.
+
+**Cache flag.** The server sets flag 0x01 on sprites whose look is stable
+(stars, planets and nebulae: their sprite depends only on their size on
+screen and, for planets, the quantised camera and light direction). It keeps them resident and evicts unflagged sprites first,
+so the client redraws these from its pool frame after frame while the
+network only carries what changes (a ship turning, a station rotating).
+A sprite looks the same wherever it is drawn: VIEW positions it every
+frame, and the server reuses a slot whenever the rendered pixels match.
+
+The pool is per connection. A new session starts with every slot unloaded.
+After a PALETTE the server stops using the slots it filled before (their
+pixels were chosen for the old colours) and refills them as needed.
+
+### CONTACTS
+
+```
+u8 count            // at most 16, nearest first
+count × { u16 id, u8 kind, i8 rx, i8 ry, i8 rz, u32 range, u8 bearing, u8 hull }
+```
+
+Kinds: 1 player ship, 2 hostile, 3 neutral, 4 rocket, 6 station (id 0), 7 credit
+cache (salvage a destroyed Vex left behind; fly within 60 m to collect).
+`rx, ry, rz` (−63..63) form a radar plot in the ship's frame: right, forward,
+up, on a square-root range scale (63 = 12 km and beyond). `range` is in
+metres. `bearing` is the chart direction from the ship to the contact (same
+convention as headings). Ships are listed out to the current sensor range;
+stations in the sector are always listed.
+
+### POWER
+
+```
+u16 gen             // generator output now, tenths of PU/s
+u16 gen_max         // rated output of the installed generators, tenths
+u16 demand          // what the systems ask for now, tenths of PU/s
+u16 cap, u16 cap_max  // capacitor charge and capacity, tenths of PU
+u8  n               // systems, at most 8
+n × { u8 system, u8 level, u16 draw, u8 supplied }
+                    // level 0..10; draw = tenths of PU/s requested now;
+                    // supplied 0..100 = % of that request being met
+```
+
+Generators produce power (PU/s, falling with damage; an overheated generator
+section produces nothing). Systems draw it continuously in proportion to
+their level: life support, sensors (range ∝ level), shields (while
+recharging), weapons (fire rate ∝ level), cooling (radiator effect ∝ level),
+maneuvering (RCS turn bonus ∝ level), engines (∝ speed, and the level caps
+the speed). Lasers also take a charge from the capacitor for every shot.
+Surplus charges the capacitor; a deficit drains it. When it is empty every
+system gets supply/demand of its request (brownout) until the pilot lowers
+levels or the generator is repaired.
+
+### PARTS
+
+```
+u8 count
+count × { u8 id, str name (≤16), str abbr (≤4), u8 category, u16 cost, u8 mass_t,
+          i16 power, u8 section_mask, str blurb (≤30) }
+```
+
+`cost` is in credits. `power` is in tenths of PU/s: > 0 a generator's output,
+< 0 the part's draw at full level (engines: at full speed). `section_mask`
+bit n = allowed in section n. Categories: 1 command, 2 power, 3 engine,
+4 maneuver, 5 weapon, 6 armor, 7 thermal, 8 utility, 9 shield, 10 sensor.
+
+### FRAMES
+
+```
+u32 credits         // the pilot's wallet
+u8  count
+count × { u8 id, str name (≤16), 6 × u8 slots, u16 structure, u16 keel, u16 mass_t, u16 cost }
+```
+
+### TEMPLATES
+
+```
+u8 count
+count × { str name (≤16), str blurb (≤30), design }
+u8 has_current
+[design]            // the player's saved design, if has_current
+```
+
+### DESIGN_RESULT
+
+```
+u8  mode            // echo of DESIGN mode
+u8  ok              // 1 valid (and, for mode 1, commissioned)
+u32 price           // value of the whole design, credits
+i32 charge          // what commissioning costs now: > 0 pay, < 0 refund
+                    // (a refit pays for added parts and refunds half of removed ones)
+u32 credits         // the pilot's wallet (after the charge, for a commission)
+u16 mass_t
+u16 gen             // generator output, tenths of PU/s
+u16 draw            // full-load draw (every system at 10, engines at full sublight), tenths
+u32 max_speed       // sublight rating, m/s
+u8  warp_max        // x10, 0 = sublight only
+u8  accel           // m/s^2
+u8  turn            // deg/s
+u8  rockets         // ready rounds in the launchers' magazines
+u8  shields         // shield pool, points
+u16 capacitor       // capacity, tenths of PU
+u32 hold_kg         // cargo capacity, kg
+6 × u8 armor        // per section
+str text            // "Design OK." or the first problem found (≤ 60 chars)
+```
+
+Stats are filled in whenever the design's shape is valid, even if `ok` = 0.
+
+### MARKET
+
+```
+u8  station         // index in the sector's SECTOR list, 0xFF = not docked
+u32 credits         // the pilot's wallet
+u32 hold_kg         // capacity of the working cargo holds, kg
+u32 cargo_kg        // mass of everything in the hold, kg
+u8  count           // <= 16
+count × { u8 item, str name (≤16), u16 mass_kg, u16 price, u16 sell,
+          u16 have, u16 max_buy }
+str text            // result of the last TRADE, or "" (≤ 60 chars)
+```
+
+`mass_kg` is per unit; cargo counts toward the ship's mass (slower
+acceleration and turning). `price` is what the station charges per unit and
+`sell` what it pays back. `have` is the count in the hold; `max_buy` how many
+fit in the hold and the wallet now. Items: 1 homing rocket (60 kg), the
+ammo of rocket pods. A trade that cannot happen (not docked, hold full, no
+credits) changes nothing and says why in `text`.
+
+## Session flow
+
+```
+C: HELLO        S: WELCOME, PALETTE, PARTS, FRAMES, TEMPLATES   (or REJECT + close)
+C: ASSET_MANIFEST, ASSET...  S: NOTICE, [PALETTE], ASSET_RESULT...   (optional, any time)
+C: DESIGN(0)... S: DESIGN_RESULT                          (shipyard, any number)
+C: DESIGN(1)    S: DESIGN_RESULT(ok), EVENT(launched), SECTOR, MESSAGE..., STATUS
+                   then VIEW every tick (flow-controlled), CONTACTS 2/s, POWER 2/s,
+                   STATUS on change
+C: INPUT/ACTION S: VIEW / STATUS / EVENT / MESSAGE as they happen
+C: VIEW_ACK     (after each VIEW the client takes in)
+C: COURSE       S: ... EVENT(entered sector), SECTOR ... EVENT(course complete)
+C: DESIGN(0/1)  S: DESIGN_RESULT                  (docked only: refit in place; mode 1
+                   rebuilds the ship where it is docked, no EVENT(launched); in
+                   flight it is refused with "Dock at a station to refit.")
+C: BYE          S: closes
+```
+
+The server skips VIEW frames while two are unacknowledged (see VIEW_ACK) or
+while its send buffer for that client is backed up, so a slow client gets a
+lower frame rate rather than a growing delay.
+
+New pilots start with 15 000 credits. Destroyed ships are replaced free
+(insurance); repairs at a station are free. Vex kills pay a bounty, missions
+pay on completion.

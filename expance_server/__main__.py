@@ -1,0 +1,96 @@
+"""CLI entry point: ``python -m expance_server``."""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import signal
+import urllib.parse
+
+from . import __version__
+from . import web as W
+from .galaxy import WORLDS
+from .protocol import DEFAULT_PORT, MAX_STR, is_valid_text
+from .session import DEFAULT_MOTD, GameServer
+
+
+def parse_args(argv=None) -> argparse.Namespace:
+    p = argparse.ArgumentParser(prog="expance-server", description="ExpanCE game server")
+    p.add_argument("--host", default="0.0.0.0", help="bind address (default 0.0.0.0)")
+    p.add_argument("--port", type=int, default=DEFAULT_PORT, help=f"TCP port (default {DEFAULT_PORT})")
+    p.add_argument("--seed", type=int, default=7470, help="galaxy seed (default 7470)")
+    p.add_argument("--max-players", type=int, default=16, help="player cap (default 16)")
+    p.add_argument("--motd", default=DEFAULT_MOTD, help="message of the day (printable ASCII, <=255)")
+    p.add_argument("--world", choices=WORLDS, default="alpha",
+                   help="alpha: one sector, Earth + Waypoint station at the centre, PvP on "
+                        "(default); galaxy: the full generated galaxy, PvE")
+    p.add_argument("--training-drones", type=int, nargs="?", const=1, default=0, choices=(0, 1),
+                   help="1 (or bare flag): spawn a hostile Vex training drone near every "
+                        "newly launched ship (dev/harness only)")
+    p.add_argument("--data-dir", default=None,
+                   help="directory for persistent data (ship designs); default: memory only")
+    p.add_argument("--stock-only", action="store_true",
+                   help="never show one player's custom assets to another (use while "
+                        "recording or streaming)")
+    w = p.add_argument_group("website (game info, content & IP policy, contact form)")
+    w.add_argument("--http-port", type=int, default=8080,
+                   help="HTTP port for the website (default 8080; compose maps 80 to it)")
+    w.add_argument("--no-http", action="store_true", help="do not serve the website")
+    w.add_argument("--site-url", default="",
+                   help="public URL of the website, quoted in the in-game asset notice")
+    w.add_argument("--site-operator", default="", help="who runs this server (shown on the site)")
+    w.add_argument("--contact-email", default="", help="general contact address shown on the site")
+    w.add_argument("--dmca-agent", default="",
+                   help="designated DMCA agent; '|' separates lines (name|address|phone|email)")
+    p.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
+    p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    args = p.parse_args(argv)
+    for flag in ("site_url", "site_operator", "contact_email", "dmca_agent"):
+        if len(getattr(args, flag)) > 400:
+            p.error(f"--{flag.replace('_', '-')} is too long")
+    if not is_valid_text(args.motd) or len(args.motd) > MAX_STR:
+        p.error("--motd must be printable ASCII (0x20-0x7E), at most 255 chars")
+    return args
+
+
+async def amain(args: argparse.Namespace) -> None:
+    log = logging.getLogger("expance")
+    server = GameServer(seed=args.seed, max_players=args.max_players, motd=args.motd,
+                        training_drones=bool(args.training_drones), data_dir=args.data_dir,
+                        world=args.world,
+                        stock_only=args.stock_only, site_url=args.site_url)
+    port = await server.start(args.host, args.port)
+    log.info("ExpanCE server %s listening on %s:%d (%s world, seed %d, max %d players%s)",
+             __version__, args.host, port, args.world, args.seed, args.max_players,
+             ", stock art only" if args.stock_only else "")
+    web = None
+    if not args.no_http:
+        info = W.SiteInfo(operator=args.site_operator, contact_email=args.contact_email,
+                          dmca_agent=args.dmca_agent, game_port=port,
+                          game_host=urllib.parse.urlsplit(args.site_url).hostname or "")
+        web = W.WebServer(W.Site(info, args.data_dir, server.web_status))
+        hport = await web.start(args.host, args.http_port)
+        log.info("website on %s:%d", args.host, hport)
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, stop.set)
+        except NotImplementedError:  # pragma: no cover
+            pass
+    await stop.wait()
+    log.info("shutting down")
+    if web is not None:
+        await web.stop()
+    await server.stop()
+
+
+def main(argv=None) -> None:
+    args = parse_args(argv)
+    logging.basicConfig(level=args.log_level,
+                        format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    asyncio.run(amain(args))
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,2488 @@
+"""Authoritative 3-D game simulation (10 ticks/s).
+
+The sim knows nothing about sockets. Sessions feed it inputs and pull
+messages out of per-player outboxes after each ``step()``.
+
+Space is continuous and metric. Every entity has a sector ``(sx, sy)`` and a
+position in metres relative to that sector's centre; crossing a sector edge
+moves it into the neighbour (``_wrap``). Relative vectors between entities
+are computed with the sector offset (``rel``), so nothing ever needs a
+galaxy-wide coordinate.
+
+Ships fly with *flight assist*: the pilot sets a speed (a ladder of sublight
+steps up to the engine rating, or a warp factor N for 2^N c) and the engines
+push the velocity toward ``set speed x nose``. The approach is the engines'
+acceleration plus an exponential term, so dogfight speeds feel like thrust
+and 0.3c is reached in seconds rather than weeks.
+
+Power: generators supply PU/s, systems draw it (levels 0..10), a capacitor
+buffers the difference, and an empty capacitor means brownout (every system
+gets supply/demand). See SHIPS.md.
+"""
+from __future__ import annotations
+
+import logging
+import itertools
+import math
+import random
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from . import defaults as D
+from . import fx as FX
+from . import protocol as P
+from . import raster as R
+from . import vec as V
+from . import view as VW
+from .policy import AssetPolicy
+from .sprites import SpriteCache
+from .combat import DK_SHIELDED, GENERATOR_SCRAM_HEAT, Damage, HitReport, Hull, section_hit
+from .galaxy import HOME, LS, SECTOR_HALF, SECTOR_M, Galaxy, SBody, SectorInfo
+from .protocol import (Action, AssetFormat, AssetTag, BodyKind, Channel, Color, ContactKind,
+                       Controls, CreditReason, EventKind, StatusFlags, System, WarpDrop,
+                       WeaponState)
+from .ships import (AMMO, LASERS, LAUNCHERS, SHIELDS, WEAPON_PARTS, LaserSpec, LauncherSpec, C, ENGINES, FRAMES, GENERATORS, ITEMS, PARTS, POD_RELOAD_TICKS,
+                    POD_ROCKETS, REFUND_RATE, SECTION_NAMES, SELL_RATE, SENSOR_BASE,
+                    SENSOR_PER_ARRAY, START_CREDITS, VEX_DESIGN, WARP_DRAW_FACTOR, Design,
+                    PartId, Section, cargo_kg, validate)
+
+SEC_FORE, SEC_PORT, SEC_STBD = Section.FORE, Section.PORT, Section.STARBOARD
+SEC_DORSAL, SEC_VENTRAL = Section.DORSAL, Section.VENTRAL
+
+log = logging.getLogger("expance.sim")
+
+TICK = 0.1
+NSYS = 7
+LEVEL_MAX = 10
+
+# ---- flight
+SPEED_K = 0.5                     # 1/s exponential part of the speed approach
+SPEED_LADDER = ([0.0, 10.0, 25.0, 50.0, 100.0, 150.0, 200.0, 300.0, 500.0,
+                 1e3, 2e3, 5e3, 1e4, 2e4, 5e4, 1e5, 2e5, 5e5, 1e6]
+                + [k * 0.01 * C for k in (1, 2, 5)]
+                + [k * 0.05 * C for k in range(2, 21)])     # .. 1.0c
+WARP_MIN = 1.0
+WARP_STEP = 0.1
+WARP_FIRE_LOCK = 10               # ticks after firing before warp is allowed
+ROLL_FACTOR = 1.5                 # roll rate relative to turn rate
+DOCK_EXTRA = 600.0                # m beyond the station radius
+DOCK_MAX_SPEED = 30.0             # m/s
+DOCK_REPAIR = 0.02                # fraction per tick
+# ---- orbit (planets). Real gravity from the planet's size and a typical
+# density, so orbital speeds and periods are believable (Earth, 3 radii
+# out: 4.6 km/s, a 7 h lap).
+G = 6.674e-11                     # m^3 / (kg s^2)
+ROCKY_DENSITY = 5500.0            # kg/m^3 (Earth-like)
+GAS_DENSITY = 1300.0              # kg/m^3 (Jupiter-like)
+GAS_GIANT_R = 15_000e3            # m: planets bigger than this are gas giants
+ORBIT_RANGE = 6.0                 # planet radii from the centre (high orbit is 3)
+ORBIT_FLOOR = 1.02                # planet radii: no closer (about 130 km up on Earth)
+RESPAWN_TICKS = 30
+SPAWN_OFFSET = 2500.0             # m from the station
+DUST_MAX_SPEED = 3000.0           # no dust motes above this (they would strobe)
+
+# ---- autopilot
+AP_MARGIN = 0.6                   # plan to stop within this fraction of the distance left
+AP_ALIGN_DEG = 3.0
+AP_DONE = 200.0                   # m from the stop point
+AP_STOP_POINT = 5000.0            # m from a point target
+AP_STATION_STOP = 300.0           # m beyond a station's radius (inside dock range)
+AP_STAR_STOP = 3.0                # star radii
+
+# ---- power (PU/s at level 10)
+LIFE_DRAW = 1.0
+SENSOR_BASE_DRAW = 0.5
+SENSOR_ARRAY_DRAW = 2.0
+SHIELD_DRAW = 3.0                 # per emitter while recharging
+SHIELD_HOLD = 0.1                 # fraction of SHIELD_DRAW while full
+WEAPON_DRAW = 0.5                 # per weapon
+RADIATOR_DRAW = 0.5
+RCS_DRAW = 1.0
+ENGINE_IDLE = 0.1                 # fraction of the drive draw when moving at all
+GEN_FLOOR = 0.25                  # generator output at 0 hp (online) .. 1.0 at full
+SHIELD_RECHARGE = 4.0             # points/s per emitter at level 10
+SHIELD_DELAY = 20                 # ticks after a hit before shields recharge
+POWER_EVERY = 5                   # ticks
+
+# ---- weapons (see SHIPS.md for the balance notes)
+# per-weapon numbers live in ships.LASERS / LAUNCHERS / SHIELDS; these are the
+# Pulse laser's and Rocket pod's (the Vex fit and the older tests use them)
+_PULSE = LASERS[PartId.LASER]
+_POD = LAUNCHERS[PartId.ROCKET_POD]
+LASER_RANGE = _PULSE.range
+LASER_FULL = _PULSE.full          # full damage inside this range
+LASER_THERMAL = _PULSE.thermal
+LASER_THERMAL_FAR = _PULSE.thermal_far
+LASER_COOLDOWN = _PULSE.cooldown  # ticks
+LASER_ENERGY = _PULSE.energy      # PU per shot, from the capacitor
+LASER_SELF_HEAT = _PULSE.heat
+LASER_ASSIST_DEG = 2.5            # aim assist cone beyond the target silhouette
+LASER_GIMBAL_DEG = 12.0           # mounts swivel onto the *selected* target this far
+LASER_BOLT_SPEED = _PULSE.speed   # m/s (rockets top out near 600): 2 s for the full range,
+                                  # so a bolt is seen crossing the space to its target
+BOLT_STREAK = _PULSE.streak       # m: a bolt's streak, two ticks of travel (motion blur:
+                                  # the calculator shows 4-10 VIEWs/s, so it bridges skipped ones)
+ROCKET_COOLDOWN = _POD.cooldown
+ROCKET_LAUNCH_SPEED = _POD.launch_speed   # m/s added along the nose
+ROCKET_ACCEL = _POD.accel
+ROCKET_MAX_SPEED = _POD.max_speed         # relative to launch velocity
+ROCKET_BURN = _POD.burn                   # ticks of fuel (12 s)
+ROCKET_TTL = _POD.ttl
+EFFECT_MAX_PX = 64.0              # an explosion on your own hull must not blank the view
+SPARK_M = 9.0                     # m: effect radii
+BLAST_M = 30.0
+DEATH_SCALE = 2.2                 # x the ship's radius
+ROCKET_TURN_DEG = _POD.turn               # deg/s homing
+ROCKET_FUSE = _POD.fuse                   # m proximity fuse (+ target radius)
+ROCKET_LOCK_RANGE = _POD.lock_range
+ROCKET_LOCK_CONE_DEG = _POD.lock_cone
+ROCKET_DAMAGE = Damage(thermal=0.0, kinetic=_POD.kinetic, explosive=_POD.explosive)
+ROCKET_TRAIL = 6                  # exhaust puffs: the rocket's last positions
+
+# ---- Vex AI
+BOLT_TRACK_DEG_S = 1.0            # how fast a bolt can bend onto its target
+BOLT_HIT_PAD = 4.0                # m beyond the target's radius still hits
+VEX_SENSOR = 15000.0
+VEX_LASER_CONE_DEG = 12.0         # fires within its mounts' swivel (LASER_GIMBAL_DEG)
+VEX_LASER_COOLDOWN = 7
+VEX_ROCKET_COOLDOWN = 100
+VEX_ATTACK_SPEED = 220.0          # attack run (cruise in from afar)
+VEX_CIRCLE_SPEED = 180.0          # circling the target
+VEX_EVADE_SPEED = 260.0           # jinking out of the target's sights
+VEX_EXTEND_SPEED = 260.0          # breaking away after a pass
+VEX_SLOW_SPEED = 60.0
+VEX_PATROL_SPEED = 40.0
+VEX_ORBIT_R = 900.0               # m: the circle a Vex flies around its target
+VEX_BREAK_R = 320.0               # m: closer than this, the attack run breaks off
+VEX_BREAK_S = 1.6                 # s: ... or this close to impact at the closing speed
+VEX_EXTEND_R = 1800.0             # m: extend out to this before turning back in
+VEX_MIN_SEP = 150.0               # m: never closer (collision avoidance)
+VEX_THREAT_DEG = 9.0              # the target's nose this close: in its sights
+VEX_COMMIT_DEG = 30.0             # an attack run this lined up holds its nerve
+VEX_EVADE_CHANCE = 0.04           # per tick in the sights (always, if just hit)
+VEX_EVADE_HIT_CHANCE = 0.35       # committed to an attack run: chance a hit breaks it
+VEX_EVADE_COOLDOWN = 30           # ticks between evasions
+VEX_JINK_TICKS = 7                # ticks per jink before reversing
+VEX_LEASH = 6000.0                # idle Vex drift back to their post beyond this
+TRAINING_FIRE_SLOWDOWN = 2      # training drones: half laser rate, no rockets,
+TRAINING_SPEED = 0.75           # slower in a dogfight,
+TRAINING_EVADE = 0.5            # and half as quick to jink
+VEX_ROCKET_MIN, VEX_ROCKET_MAX = 1000.0, 4000.0
+VEX_RESPAWN_TICKS = 900           # 90 s, only while no player is near the sector
+TRAINING_RESPAWN_TICKS = 200      # 20 s
+TRAINING_DISTANCE = 3500.0
+
+# ---- sensors / messages / economy
+RADAR_RANGE = 12000.0
+CONTACTS_EVERY = 5                # ticks
+TARGET_RANGE = 30000.0
+DRAW_SHIP_RANGE = 200_000.0       # m: farther ships are not drawn
+ROUND_BODIES = (BodyKind.STAR, BodyKind.PLANET, BodyKind.NEBULA)
+# (primitives, bytes) held per round body: a disc + its ring, or a texture
+BODY_RESERVE = (2, 2 * (1 + max(P.OP_SIZES[VW.Op.DISC], P.OP_SIZES[VW.Op.SPRITE])))
+MAX_RESERVED_BODIES = 8
+SCAN_COOLDOWN = 10
+MISSION_RETRY_TICKS = 50
+MISSION_MAX_KILLS = 3
+MISSION_RING = 2                  # sectors searched for patrol orders
+BOUNTY = 400                      # mean credits in a destroyed Vex's cache
+BOUNTY_SPREAD = 200               # +- (uniform)
+CACHE_REACH = 60.0                # m beyond a ship's radius: fly through it to pick it up
+CACHE_TTL = 3000                  # ticks (5 min) before a cache is lost
+CACHE_DRIFT = 0.3                 # of the wreck's velocity
+SAFE_ZONE = 20_000.0              # m around a station: no player-vs-player damage
+VEX_RESPAWN_CLEAR = 100_000.0     # m: one-sector worlds respawn a garrison once no
+                                  # player is this close to it
+MISSION_PAY = 1500
+
+PLAYER, HOSTILE = P.ContactKind.PLAYER, P.ContactKind.HOSTILE
+
+
+def pct(v: float, vmax: float) -> int:
+    if vmax <= 0:
+        return 0
+    return int(round(max(0.0, min(100.0, v * 100.0 / vmax))))
+
+
+def u8_angle(x: float, y: float) -> int:
+    """Chart angle (0 = +x, 64 = +y) of a vector's x/y components."""
+    if x == 0 and y == 0:
+        return 0
+    return int(round(math.atan2(y, x) * 256 / math.tau)) & 0xFF
+
+
+def u32(v: float) -> int:
+    return max(0, min(0xFFFFFFFF, int(v)))
+
+
+def body_name(info: SectorInfo, idx: int) -> str:
+    """"Planet 2", "Asteroid field 1": kind + 1-based ordinal (the client
+    names bodies the same way)."""
+    b = info.bodies[idx]
+    if b.name:
+        return b.name
+    n = sum(1 for x in info.bodies[:idx + 1] if x.kind == b.kind)
+    name = {BodyKind.STAR: "Star", BodyKind.PLANET: "Planet", BodyKind.STATION: "Station",
+            BodyKind.ASTEROIDS: "Asteroid field", BodyKind.NEBULA: "Nebula"}[b.kind]
+    return f"{name} {n}"
+
+
+@dataclass(eq=False)
+class Weapon:
+    part: int
+    module_index: int      # index into hull.modules
+    cooldown: int = 0
+    mag: int = 0           # launchers: ready rounds (fires from here)
+    reload: int = 0        # ticks until the next round comes up from the hold
+
+    @property
+    def ammo(self) -> int | None:
+        """The item this weapon fires and reloads, or None (lasers)."""
+        return AMMO.get(self.part)
+
+
+@dataclass
+class Course:
+    sx: int
+    sy: int
+    body: int              # 0xFF = sector centre
+    pos: V.Vec             # target point in its sector
+    stop: float            # m short of pos
+
+
+@dataclass
+class Orbit:
+    body: int              # index into the sector's bodies
+    centre: V.Vec          # the planet, in the ship's sector coordinates
+    axis: V.Vec            # unit normal of the orbital plane
+    radius: float          # m from the centre
+    speed: float           # m/s, circular
+
+
+def orbital_speed(planet_radius: float, r: float) -> float:
+    """Circular orbit speed (m/s) at r metres from a planet's centre."""
+    rho = GAS_DENSITY if planet_radius > GAS_GIANT_R else ROCKY_DENSITY
+    gm = G * rho * 4.0 / 3.0 * math.pi * planet_radius ** 3
+    return math.sqrt(gm / r)
+
+
+@dataclass(eq=False)
+class Ship:
+    id: int
+    kind: int              # ContactKind.PLAYER / HOSTILE
+    name: str
+    sx: int
+    sy: int
+    pos: V.Vec
+    design: Design
+    hull: Hull
+    frame: V.Frame = field(default_factory=V.Frame)
+    vel: V.Vec = V.ZERO
+    set_speed: float = 0.0
+    warp: bool = False
+    warp_set: float = WARP_MIN
+    capacitor: float = 0.0
+    shield: float = 0.0
+    shield_cd: int = 0
+    levels: list[int] = field(default_factory=lambda: [LEVEL_MAX] * NSYS)
+    req: list[float] = field(default_factory=lambda: [0.0] * NSYS)   # PU/s asked
+    ratio: float = 1.0     # supply / demand when the capacitor is empty
+    gen: float = 0.0       # PU/s produced this tick
+    cargo: dict[int, int] = field(default_factory=dict)   # item id -> count (players:
+    #                        the PlayerState's dict, so it persists)
+    controls: int = 0
+    seq: int = 0
+    weapons: list[Weapon] = field(default_factory=list)
+    weapon_sel: int = 0
+    target: int = 0
+    third_person: bool = True
+    docked: int | None = None
+    orbit: Orbit | None = None
+    dock_req: int | None = None    # [y=] in range while too fast: dock once slow
+    destroyed_ticks: int = 0
+    scan_cd: int = 0
+    last_hit: int = -10_000
+    last_fire: int = -10_000
+    course: Course | None = None
+    ap_speed: float = 0.0          # autopilot overrides while a course is set
+    ap_warp: float | None = None
+    training: bool = False
+    owner: int = 0          # training drones: the pilot it was spawned for
+    post: tuple[int, int, V.Vec] | None = None    # Vex: garrison sector + position
+    garrison: tuple[int, int, int] | None = None  # Vex: (sx, sy, body index)
+    ai: int = 0             # Vex combat mode (AI_*)
+    ai_t: int = 0           # ticks left in that mode
+    ai_dir: V.Vec = V.ZERO  # EXTEND: heading out; EVADE: jink direction
+    ai_axis: V.Vec = (0.0, 0.0, 1.0)  # CIRCLE: the axis it circles the target about
+    ai_cd: int = 0          # ticks until it may evade again
+
+    @property
+    def model(self) -> int:
+        return FRAMES[self.design.frame].model
+
+    @property
+    def radius(self) -> float:
+        return VW.model_radius(self.model)
+
+    @property
+    def is_player(self) -> bool:
+        return self.kind == PLAYER
+
+    @property
+    def destroyed(self) -> bool:
+        return self.destroyed_ticks > 0 or self.hull.dead
+
+    @property
+    def in_space(self) -> bool:
+        return not self.destroyed
+
+    @property
+    def speed(self) -> float:
+        return V.length(self.vel)
+
+    def eff(self, system: int) -> float:
+        """0..1 power the system actually gets (level x brownout)."""
+        if system == System.LIFE:
+            return self.ratio
+        return self.levels[system] / LEVEL_MAX * self.ratio
+
+
+@dataclass(eq=False)
+class Rocket:
+    id: int
+    owner: int
+    faction: int
+    sx: int
+    sy: int
+    pos: V.Vec
+    vel: V.Vec
+    base_vel: V.Vec
+    target: int
+    fuel: int = ROCKET_BURN
+    ttl: int = ROCKET_TTL
+    trail: list = field(default_factory=list)   # [(sx, sy, pos)], oldest first
+    spec: LauncherSpec = _POD       # what kind of round (rocket, torpedo, dart)
+
+
+@dataclass(eq=False)
+class Bolt:
+    """A laser bolt in flight. It leaves aimed at where its target will be
+    (lead), steers a little (BOLT_TRACK_DEG_S) and hits only if it passes
+    through the target: a ship that changes course after the shot can
+    dodge it."""
+    id: int
+    owner: int
+    team: int               # fx.TEAM_PLAYER / TEAM_VEX: its colour
+    sx: int
+    sy: int
+    pos: V.Vec
+    dir: V.Vec
+    target: int             # 0: a miss, flying out to LASER_RANGE
+    offset: V.Vec           # aim point relative to the target's centre
+    dmg: Damage | None
+    travelled: float = 0.0
+    spec: LaserSpec = _PULSE        # which laser fired it (speed, range, look)
+
+    @property
+    def vel(self) -> V.Vec:
+        return V.mul(self.dir, self.spec.speed)
+
+
+AI_PATROL, AI_ATTACK, AI_CIRCLE, AI_EVADE, AI_EXTEND = range(5)
+AI_NAMES = ("patrol", "attack", "circle", "evade", "extend")
+
+
+@dataclass(eq=False)
+class Cache:
+    """Credits floating where a Vex broke up; the first ship through it
+    takes them."""
+    id: int
+    sx: int
+    sy: int
+    pos: V.Vec
+    vel: V.Vec
+    credits: int
+    ttl: int = CACHE_TTL
+
+
+@dataclass(eq=False)
+class Effect:
+    id: int
+    sx: int
+    sy: int
+    pos: V.Vec
+    kind: int               # fx.SPARK / BLAST / DEATH
+    size: float             # m
+    shield: bool = False    # burst against a shield: a blue flare behind it
+    vel: V.Vec = V.ZERO     # drifts with what was hit
+    on: int = 0             # the ship it hit (not drawn from that ship's cockpit)
+    age: int = 0
+
+
+@dataclass
+class Mission:
+    sector: tuple[int, int]
+    body: int
+    required: int
+    progress: int = 0
+
+
+# what a player may customise: tag -> accepted formats
+CUSTOM_ASSETS = {AssetTag.SHIP: (AssetFormat.MODEL, AssetFormat.TEXTURE, AssetFormat.MESH),
+                 AssetTag.PALETTE: (AssetFormat.PALETTE,)}
+_LOOK_SERIAL = itertools.count(1)   # custom texture sprite keys never repeat
+
+
+@dataclass
+class PlayerState:
+    name: str
+    credits: int = START_CREDITS
+    credits_dirty: bool = False
+    cargo: dict[int, int] = field(default_factory=dict)   # item id -> count, saved
+    cargo_dirty: bool = False
+    outbox: list = field(default_factory=list)
+    mission: Mission | None = None
+    mission_retry: int = 0
+    missions_done: int = 0
+    formats: dict[int, int] = field(default_factory=dict)   # asset tag -> format
+    models: dict[int, dict] = field(default_factory=dict)   # tag -> unit render model
+    textures: dict[int, np.ndarray] = field(default_factory=dict)   # tag -> palette image
+    uploads: dict[int, bytearray] = field(default_factory=dict)     # ASSET chunks so far
+    sprites: SpriteCache = field(default_factory=SpriteCache)
+    palette: R.Palette = D.PALETTE                                  # the client's colours
+    looks: dict[int, D.FlatLook] = field(default_factory=dict)      # textures in RGB
+    combat: dict[str, int] = field(default_factory=lambda: dict.fromkeys(
+        ("shots", "on_target", "hits", "hit_by", "kills", "deaths"), 0))  # session stats
+
+    def texture(self, tag: int) -> D.FlatLook | None:
+        """The client's texture `tag`, if listed and uploaded (in RGB, so
+        any viewer's palette can quantise it)."""
+        if self.formats.get(tag) != AssetFormat.TEXTURE or tag not in self.textures:
+            return None
+        look = self.looks.get(tag)
+        if look is None:
+            img = self.textures[tag]
+            rgb = self.palette.rgb[img].astype(np.float32)
+            alpha = (img != P.TRANSPARENT).astype(np.float32)
+            look = self.looks[tag] = D.FlatLook(f"own:{tag}:{next(_LOOK_SERIAL)}", rgb, alpha)
+        return look
+
+    def set_palette(self, pal: R.Palette) -> None:
+        """New colours: every sprite so far was quantised to the old ones."""
+        self.palette = pal
+        self.looks = {}
+        self.sprites = SpriteCache()
+
+    def model(self, tag: int) -> dict | None:
+        if self.formats.get(tag, AssetFormat.MODEL) not in (AssetFormat.MODEL, AssetFormat.MESH):
+            return None
+        return self.models.get(tag)
+
+
+class Sim:
+    def __init__(self, galaxy: Galaxy, training_drones: bool = False,
+                 seed: int = 1, policy: AssetPolicy | None = None,
+                 stock_only: bool = False, pvp: bool | None = None) -> None:
+        self.galaxy = galaxy
+        self.policy = policy             # takedown strikes (policy.py)
+        self.stock_only = stock_only     # never show one player's custom art to another
+        self.training_drones = training_drones
+        # one-sector worlds (the alpha) are for testing combat: players can
+        # fight each other
+        self.pvp = pvp if pvp is not None else galaxy.single
+        self.rng = random.Random(seed)
+        self.ticks = 0
+        self.ships: dict[int, Ship] = {}
+        self.rockets: dict[int, Rocket] = {}
+        self.bolts: dict[int, Bolt] = {}
+        self.caches: dict[int, Cache] = {}
+        self.safe_warned: dict[int, int] = {}      # pid -> tick of the last warning
+        self.effects: list[Effect] = []
+        self.players: dict[int, PlayerState] = {}
+        self.active: set[tuple[int, int]] = set()      # sectors with garrisons spawned
+        self.vex_timers: dict[tuple[int, int], int] = {}
+        self.training_timers: dict[int, int] = {}      # player id -> ticks
+        self.starfield = VW.Starfield(VW.STARFIELD_SEED)
+        self._next_id = 1
+        self.activate_around(*HOME)
+
+    # ------------------------------------------------------------------ ids
+    @property
+    def tick(self) -> int:
+        return self.ticks & 0xFFFF
+
+    def _alloc_id(self) -> int:
+        used = set(self.ships) | set(self.rockets) | set(self.players) | set(self.caches)
+        for _ in range(0xFFFF):
+            i = self._next_id
+            self._next_id = 1 if self._next_id >= 0xFFFF else self._next_id + 1
+            if i not in used:
+                return i
+        raise RuntimeError("entity id space exhausted")
+
+    # ------------------------------------------------------------ geometry
+    @staticmethod
+    def rel_to(a, sx: int, sy: int, pos: V.Vec) -> V.Vec:
+        """Vector from entity a to the point (sx, sy, pos)."""
+        return ((pos[0] - a.pos[0]) + (sx - a.sx) * SECTOR_M,
+                (pos[1] - a.pos[1]) + (sy - a.sy) * SECTOR_M,
+                pos[2] - a.pos[2])
+
+    def rel(self, a, b) -> V.Vec:
+        """Vector from entity a to entity b (anything with sx, sy, pos)."""
+        return self.rel_to(a, b.sx, b.sy, b.pos)
+
+    @staticmethod
+    def near(a, sx: int, sy: int) -> bool:
+        """True if (sx, sy) is a's sector or a neighbour of it."""
+        return abs(sx - a.sx) <= 1 and abs(sy - a.sy) <= 1
+
+    def dist(self, a, b) -> float:
+        if not self.near(a, b.sx, b.sy):
+            return math.inf
+        return V.length(self.rel(a, b))
+
+    def _wrap(self, e) -> tuple[bool, bool]:
+        """Move e into the neighbouring sector if it crossed an edge.
+        Returns (changed sector, hit the galactic rim)."""
+        x, y, z = e.pos
+        changed = rim = False
+        vx, vy, vz = e.vel
+        if x > SECTOR_HALF or x < -SECTOR_HALF:
+            step = 1 if x > 0 else -1
+            if self.galaxy.valid(e.sx + step, e.sy):
+                e.sx += step
+                x -= step * SECTOR_M
+                changed = True
+            else:
+                x, vx, rim = step * SECTOR_HALF, 0.0, True
+        if y > SECTOR_HALF or y < -SECTOR_HALF:
+            step = 1 if y > 0 else -1
+            if self.galaxy.valid(e.sx, e.sy + step):
+                e.sy += step
+                y -= step * SECTOR_M
+                changed = True
+            else:
+                y, vy, rim = step * SECTOR_HALF, 0.0, True
+        if z > SECTOR_HALF or z < -SECTOR_HALF:
+            z, vz, rim = math.copysign(SECTOR_HALF, z), 0.0, True
+        e.pos = (x, y, z)
+        if rim:
+            e.vel = (vx, vy, vz)
+        return changed, rim
+
+    # ------------------------------------------------------------ spawning
+    def _make_ship(self, sid: int, kind: int, name: str, sx: int, sy: int, pos: V.Vec,
+                   design: Design) -> Ship:
+        hull = Hull(design, random.Random(sid * 7919 + 1))
+        s = Ship(sid, kind, name, sx, sy, pos, design, hull)
+        st = hull.stats
+        s.capacitor = st.capacitor
+        s.shield = st.shields
+        s.warp_set = max(WARP_MIN, st.warp)
+        for i, m in enumerate(hull.modules):
+            if m.part in WEAPON_PARTS:
+                spec = LAUNCHERS.get(m.part)
+                s.weapons.append(Weapon(m.part, i, mag=spec.mag if spec else 0))
+        return s
+
+    def spawn_vex(self, sx: int, sy: int, pos: V.Vec, training: bool = False,
+                  garrison: tuple[int, int, int] | None = None) -> Ship:
+        v = self._make_ship(self._alloc_id(), HOSTILE, "Vex drone" if training else "Vex",
+                            sx, sy, pos, VEX_DESIGN)
+        v.training = training
+        v.garrison = garrison
+        v.post = (sx, sy, pos)
+        v.frame = V.Frame((self.rng.uniform(-1, 1), self.rng.uniform(-1, 1), 0.0))
+        self.ships[v.id] = v
+        return v
+
+    def _garrison_spawn(self, info: SectorInfo, gi: int, k: int) -> Ship:
+        g = info.garrisons[gi]
+        r = random.Random(info.seed16 * 977 + gi * 31 + k)
+        off = (r.uniform(-1, 1), r.uniform(-1, 1), r.uniform(-0.3, 0.3))
+        pos = V.add(g.pos, V.mul(V.norm(off), r.uniform(2000.0, 6000.0)))
+        return self.spawn_vex(info.sx, info.sy, pos, garrison=(info.sx, info.sy, g.body))
+
+    def activate(self, sx: int, sy: int) -> None:
+        """Spawn a sector's Vex garrisons the first time anyone comes near."""
+        if (sx, sy) in self.active or not self.galaxy.valid(sx, sy):
+            return
+        self.active.add((sx, sy))
+        info = self.galaxy.sector(sx, sy)
+        for gi, g in enumerate(info.garrisons):
+            for k in range(g.count):
+                self._garrison_spawn(info, gi, k)
+
+    def activate_around(self, sx: int, sy: int, ring: int = 1) -> None:
+        for y in range(sy - ring, sy + ring + 1):
+            for x in range(sx - ring, sx + ring + 1):
+                self.activate(x, y)
+
+    def add_player(self, name: str, credits: int = START_CREDITS,
+                   cargo: dict[int, int] | None = None) -> int:
+        """Register a player (in the shipyard, no ship in space yet)."""
+        pid = self._alloc_id()
+        self.players[pid] = PlayerState(name, credits)
+        self.players[pid].cargo = {i: n for i, n in (cargo or {}).items()
+                                   if i in ITEMS and n > 0}
+        return pid
+
+    def _spawn_point(self, info: SectorInfo, station: SBody) -> tuple[V.Vec, V.Vec]:
+        """(position, facing) for a ship leaving a station: on the far side
+        from the station's planet, so the planet hangs behind the station."""
+        planets = [b for b in info.bodies if b.kind == BodyKind.PLANET]
+        away = (1.0, 0.0, 0.0)
+        if planets:
+            host = min(planets, key=lambda b: V.dist(b.pos, station.pos))
+            away = V.norm(V.sub(station.pos, host.pos))
+        pos = V.add(station.pos, V.mul(away, station.radius + SPAWN_OFFSET))
+        return pos, V.sub(station.pos, pos)
+
+    def launch(self, pid: int, design: Design) -> Ship:
+        """Commission a validated design and put the ship in space."""
+        st = self.players[pid]
+        validate(design)
+        info, _, station = self.galaxy.nearest_station(*HOME)
+        pos, facing = self._spawn_point(info, station)
+        n = sum(1 for s in self.ships.values() if s.is_player)
+        side = V.norm(V.cross(facing, (0.0, 0.0, 1.0))) if (facing[0] or facing[1]) else (0.0, 1.0, 0.0)
+        pos = V.add(pos, V.mul(side, (n % 6) * 120.0))
+        ship = self._make_ship(pid, PLAYER, st.name, info.sx, info.sy, pos, design)
+        ship.frame = V.Frame(facing)
+        ship.cargo = st.cargo
+        self.ships[pid] = ship
+        self._fit_cargo(ship, sell=True)
+        self._cargo_changed(ship)
+        self.activate_around(info.sx, info.sy)
+        self.send(pid, P.Event(EventKind.LAUNCHED, 0, 0))
+        self.send(pid, self.sector_msg(pid))
+        self.assign_mission(pid)
+        if self.training_drones:
+            self._spawn_training(ship)
+        return ship
+
+    def refit(self, pid: int, design: Design) -> Ship:
+        """Rebuild a docked ship to a new design where it sits. Position,
+        dock, cargo, target and mission carry over; launchers start empty and
+        load from the hold."""
+        old = self.ships[pid]
+        validate(design)
+        for w in old.weapons:                  # unload the old magazines into the hold
+            if w.ammo is not None and w.mag > 0:
+                old.cargo[w.ammo] = old.cargo.get(w.ammo, 0) + w.mag
+        ship = self._make_ship(pid, PLAYER, old.name, old.sx, old.sy, old.pos, design)
+        ship.frame, ship.docked, ship.cargo = old.frame, old.docked, old.cargo
+        ship.target, ship.third_person = old.target, old.third_person
+        for w in ship.weapons:
+            w.mag = 0
+        self.ships[pid] = ship
+        self._fit_cargo(ship, sell=True)
+        self._cargo_changed(ship)
+        return ship
+
+    def _spawn_training(self, s: Ship) -> None:
+        # a little off the nose, so a new pilot finds it without a search
+        ahead = V.add(s.pos, V.mul(s.frame.right, TRAINING_DISTANCE * 0.15))
+        ahead = V.add(ahead, V.mul(s.frame.fwd, TRAINING_DISTANCE * 0.95))
+        d = self.spawn_vex(s.sx, s.sy, V.add(ahead, V.mul(s.frame.up, 150.0)), training=True)
+        d.owner = s.id
+        d.frame = V.Frame(V.sub(s.pos, d.pos))
+        self.send(s.id, P.Msg(Channel.HAIL, "Waypoint control: training drone launched. "
+                              "Weapons free."))
+
+    def remove_player(self, pid: int) -> None:
+        for d in [o for o in self.ships.values() if o.training and o.owner == pid]:
+            del self.ships[d.id]                 # a pilot's drone leaves with them
+        self.ships.pop(pid, None)
+        self.players.pop(pid, None)
+        self.training_timers.pop(pid, None)
+        self.safe_warned.pop(pid, None)
+
+    # ------------------------------------------------------------- assets
+    def set_manifest(self, pid: int, entries: list[tuple[int, int]]) -> bool:
+        """The client's asset list. True if it brings any custom assets."""
+        st = self.players.get(pid)
+        if st is None:
+            return False
+        if self.policy is not None and self.policy.suspended(st.name):
+            st.formats = {}              # repeat infringer: no custom assets at all
+            return False
+        st.formats = {tag: fmt for tag, fmt in entries if fmt in CUSTOM_ASSETS.get(tag, ())}
+        return bool(st.formats)
+
+    def set_model(self, pid: int, tag: int, wm: P.WireModel) -> str | None:
+        """Store a client model. Returns a problem text, or None if accepted."""
+        st = self.players.get(pid)
+        if st is None:
+            return "not joined"
+        why = wm.problem()
+        if why is not None:
+            return why
+        st.models[tag] = VW.model_from_wire(wm)
+        return None
+
+    def set_texture(self, pid: int, tag: int, value: bytes) -> str | None:
+        """Store a client texture (format byte, w, h, w*h palette indices,
+        255 transparent). Returns a problem text, or None if accepted."""
+        st = self.players.get(pid)
+        if st is None:
+            return "not joined"
+        if len(value) < 3 or value[0] != AssetFormat.TEXTURE:
+            return "not a texture"
+        w, h = value[1], value[2]
+        if not (1 <= w <= P.MAX_TEXTURE and 1 <= h <= P.MAX_TEXTURE) or len(value) != 3 + w * h:
+            return "bad texture size"
+        st.textures[tag] = np.frombuffer(value[3:], np.uint8).reshape(h, w).copy()
+        st.looks.pop(tag, None)
+        return None
+
+    def set_palette(self, pid: int, value: bytes) -> str | None:
+        st = self.players.get(pid)
+        if st is None:
+            return "not joined"
+        pal, why = D.palette_from_asset(value)
+        if pal is None:
+            return why
+        st.set_palette(pal)
+        return None
+
+    def palette_msg(self, pid: int) -> P.Palette:
+        st = self.players.get(pid)
+        pal = st.palette if st is not None else D.PALETTE
+        return P.Palette(P.ART_BASE, pal.art.astype(np.uint8).tobytes())
+
+    def asset_chunk(self, pid: int, msg: P.Asset) -> str | None | bool:
+        """Collect an ASSET chunk. Returns False while incomplete, else the
+        problem text (or None) for the finished asset."""
+        st = self.players.get(pid)
+        if st is None:
+            return "not joined"
+        if self.policy is not None and self.policy.suspended(st.name):
+            st.uploads.clear()           # answered once, on the last chunk
+            if msg.at + len(msg.data) < msg.total:
+                return False
+            return "custom assets are disabled for this callsign"
+        if msg.tag not in CUSTOM_ASSETS:          # never buffered
+            if msg.at + len(msg.data) < msg.total:
+                return False
+            return "only your ship and palette can be customised"
+        buf = st.uploads.get(msg.tag)
+        if msg.at == 0:
+            buf = st.uploads[msg.tag] = bytearray()
+        if buf is None or msg.at != len(buf) or msg.at + len(msg.data) > msg.total:
+            st.uploads.pop(msg.tag, None)
+            return "chunks out of order"
+        buf += msg.data
+        if len(buf) < msg.total:
+            return False
+        value = bytes(st.uploads.pop(msg.tag))
+        if value[0] not in CUSTOM_ASSETS[msg.tag]:
+            return "wrong format for this tag"
+        if value[0] == AssetFormat.TEXTURE:
+            return self.set_texture(pid, msg.tag, value)
+        if value[0] == AssetFormat.PALETTE:
+            return self.set_palette(pid, value)
+        try:
+            wm = P.WireModel.read(P.Reader(value))
+        except P.ProtocolError as e:
+            return str(e).removeprefix("ASSET: ")
+        return self.set_model(pid, msg.tag, wm)
+
+    # ------------------------------------------------------------- outbox
+    def send(self, pid: int, msg: P.Message) -> None:
+        st = self.players.get(pid)
+        if st is not None:
+            st.outbox.append(msg)
+
+    def drain(self, pid: int) -> list[P.Message]:
+        st = self.players.get(pid)
+        if st is None:
+            return []
+        out, st.outbox = st.outbox, []
+        return out
+
+    def broadcast_near(self, e, msg: P.Message) -> None:
+        """To every player whose sector is next to e's."""
+        for pid, st in self.players.items():
+            s = self.ships.get(pid)
+            if s is not None and self.near(s, e.sx, e.sy):
+                st.outbox.append(msg)
+
+    def pay(self, pid: int, amount: int, reason: int, text: str) -> None:
+        st = self.players.get(pid)
+        if st is None or amount <= 0:
+            return
+        st.credits += amount
+        st.credits_dirty = True
+        self.send(pid, P.Event(EventKind.CREDITS, min(0xFFFF, amount), reason))
+        self.send(pid, P.Msg(Channel.MISSION if reason == CreditReason.MISSION
+                             else Channel.SYSTEM, text))
+
+    # ------------------------------------------------------------- inputs
+    def set_input(self, pid: int, seq: int, controls: int) -> None:
+        s = self.ships.get(pid)
+        if s is not None:
+            s.seq = seq
+            s.controls = controls & Controls.ALL
+            if s.controls & 0x3F and s.course is not None:
+                self._cancel_course(s, "Autopilot off: manual control.")
+
+    def _cancel_course(self, s: Ship, text: str | None = None) -> None:
+        if s.course is None:
+            return
+        s.course = None
+        if s.ap_warp is not None and s.warp:
+            s.warp = False
+            self.send(s.id, P.Event(EventKind.WARP_DROPPED, WarpDrop.AUTOPILOT, 0))
+        s.ap_warp = None
+        s.set_speed = min(s.speed, self.sublight_cap(s))    # keep cruising
+        if text:
+            self.send(s.id, P.Msg(Channel.SYSTEM, text))
+
+    def action(self, pid: int, action: int) -> None:
+        s = self.ships.get(pid)
+        if s is None or s.destroyed:
+            return
+        if action == Action.NEXT_WEAPON and s.weapons:
+            # weapon *groups*: jump to the next weapon of a different type
+            cur = s.weapons[s.weapon_sel % len(s.weapons)].part
+            n = len(s.weapons)
+            for k in range(1, n + 1):
+                j = (s.weapon_sel + k) % n
+                if s.weapons[j].part != cur:
+                    s.weapon_sel = j
+                    break
+        elif action == Action.NEXT_TARGET:
+            self._cycle_target(s)
+        elif action == Action.TOGGLE_CAMERA:
+            s.third_person = not s.third_person
+        elif action == Action.ALL_STOP:
+            self._leave_orbit(s)
+            s.course = None
+            s.ap_warp = None
+            s.set_speed = 0.0
+            self._drop_warp(s, WarpDrop.PILOT)
+        elif action in (Action.SPEED_UP, Action.SPEED_DOWN):
+            self._cancel_course(s)
+            self._leave_orbit(s)
+            up = action == Action.SPEED_UP
+            if up:
+                s.docked = None
+            if s.warp:
+                cap = self.warp_cap(s)
+                s.warp_set = round(s.warp_set + (WARP_STEP if up else -WARP_STEP), 1)
+                s.warp_set = max(WARP_MIN, min(max(WARP_MIN, cap), s.warp_set))
+            else:
+                s.set_speed = ladder_step(s.set_speed, up, self.sublight_cap(s))
+        elif action == Action.WARP:
+            if s.warp:
+                self._cancel_course(s)
+                self._drop_warp(s, WarpDrop.PILOT)
+            else:
+                self._engage_warp(s)
+        elif action == Action.CANCEL_COURSE:
+            self._cancel_course(s, "Autopilot off.")
+        elif action == Action.DOCK_ORBIT:
+            self._dock_or_orbit(s)
+
+    # ------------------------------------------------------ dock / orbit
+    def _dock_or_orbit(self, s: Ship) -> None:
+        """[y=]: dock at a station in range, else orbit a planet in range;
+        in orbit, leave it."""
+        def say(text: str) -> None:
+            self.send(s.id, P.Msg(Channel.SYSTEM, text))
+
+        if s.docked is not None or s.destroyed:
+            return
+        if s.orbit is not None:
+            self._leave_orbit(s, "Leaving orbit.")
+            return
+        if s.warp:
+            return say("Drop out of warp first.")
+        info = self.galaxy.sector(s.sx, s.sy)
+        for idx, b in info.stations():
+            if V.length(self.rel_to(s, info.sx, info.sy, b.pos)) <= b.radius + DOCK_EXTRA:
+                self._cancel_course(s)
+                s.set_speed = 0.0
+                if s.speed > DOCK_MAX_SPEED:
+                    s.dock_req = idx
+                    return say("Docking: slowing down.")
+                return self._dock(s, idx)
+        best = None
+        for idx, b in enumerate(info.bodies):
+            if b.kind != BodyKind.PLANET:
+                continue
+            d = V.length(self.rel_to(s, info.sx, info.sy, b.pos))
+            if d <= b.radius * ORBIT_RANGE and (best is None or d < best[0]):
+                best = (d, idx, b)
+        if best is None:
+            return say("Nothing in range to dock with or orbit.")
+        d, idx, b = best
+        self._cancel_course(s)
+        centre = V.add(s.pos, self.rel_to(s, info.sx, info.sy, b.pos))
+        out = V.sub(s.pos, centre)
+        r = max(d, b.radius * ORBIT_FLOOR)
+        out = V.mul(V.norm(out), r)
+        # the orbital plane holds the way the ship is going (or facing)
+        along = s.vel if s.speed > 1.0 else s.frame.fwd
+        axis = V.cross(out, along)
+        if V.length(axis) < 1e-6 * r:                      # heading straight in/out
+            axis = V.cross(out, (0.0, 0.0, 1.0))
+            if V.length(axis) < 1e-6 * r:
+                axis = V.cross(out, (1.0, 0.0, 0.0))
+        o = Orbit(idx, centre, V.norm(axis), r, orbital_speed(b.radius, r))
+        s.orbit = o
+        s.pos = V.add(centre, out)
+        s.set_speed = 0.0
+        s.vel = V.mul(V.norm(V.cross(o.axis, out)), o.speed)
+        say(f"Orbit: {body_name(info, idx)}, {(r - b.radius) / 1000:,.0f} km up, "
+            f"{o.speed / 1000:.1f} km/s.")
+
+    def _dock(self, s: Ship, idx: int) -> None:
+        s.dock_req = None
+        s.docked = idx
+        s.vel = V.ZERO
+        s.set_speed = 0.0
+        self.send(s.id, P.Event(EventKind.DOCKED, idx, 0))
+
+    def _step_dock_request(self, s: Ship) -> None:
+        """Dock once slow enough; any move away (throttle, course, warp,
+        leaving range) drops the request."""
+        idx = s.dock_req
+        info = self.galaxy.sector(s.sx, s.sy)
+        b = info.bodies[idx] if idx < len(info.bodies) else None
+        if (b is None or b.kind != BodyKind.STATION or s.set_speed > 0.0 or s.warp
+                or s.course is not None or s.orbit is not None
+                or V.length(self.rel_to(s, info.sx, info.sy, b.pos)) > b.radius + DOCK_EXTRA):
+            s.dock_req = None
+            self.send(s.id, P.Msg(Channel.SYSTEM, "Docking cancelled."))
+        elif s.speed <= DOCK_MAX_SPEED:
+            self._dock(s, idx)
+
+    def _leave_orbit(self, s: Ship, text: str | None = None) -> None:
+        """Out of orbit: the drive takes over again, cruising at the orbital
+        speed (or the engine's limit) along the nose."""
+        if s.orbit is None:
+            return
+        s.set_speed = min(s.orbit.speed, self.sublight_cap(s))
+        s.orbit = None
+        if text:
+            self.send(s.id, P.Msg(Channel.SYSTEM, text))
+
+    def _step_orbit(self, s: Ship, pitch: float, yaw: float, roll: float) -> None:
+        """Coast around the planet (no thrust: an orbit is free); the pilot
+        can still turn the ship to look and aim."""
+        o = s.orbit
+        rate = math.radians(self._turn_rate(s)) * TICK
+        if pitch:
+            s.frame.pitch(pitch * rate)
+        if yaw:
+            s.frame.yaw(yaw * rate)
+        if roll:
+            s.frame.roll(roll * rate * ROLL_FACTOR)
+        out = V.sub(s.pos, o.centre)
+        a = o.speed / o.radius * TICK                    # radians this tick
+        out = V.add(V.mul(out, math.cos(a)), V.mul(V.cross(o.axis, out), math.sin(a)))
+        out = V.mul(V.norm(out), o.radius)               # no drift
+        s.pos = V.add(o.centre, out)
+        s.vel = V.mul(V.norm(V.cross(o.axis, out)), o.speed)
+
+    def _engage_warp(self, s: Ship, quiet: bool = False) -> bool:
+        def refuse(text: str) -> bool:
+            if not quiet:
+                self.send(s.id, P.Msg(Channel.SYSTEM, text))
+            return False
+
+        if s.docked is not None:
+            return refuse("Warp unavailable: docked.")
+        if s.hull.stats.warp <= 0:
+            return refuse("No warp-capable engine.")
+        cap = self.warp_cap(s)
+        if cap < WARP_MIN:
+            return refuse("Warp drive offline or unpowered.")
+        if self.ticks - s.last_fire < WARP_FIRE_LOCK:
+            return refuse("Weapons hot: cannot warp yet.")
+        self._leave_orbit(s)
+        s.warp = True
+        s.warp_set = max(WARP_MIN, min(cap, s.warp_set))
+        self.send(s.id, P.Event(EventKind.WARP_ENGAGED, int(round(self._warp_now(s) * 10)), 0))
+        return True
+
+    def _drop_warp(self, s: Ship, reason: int) -> None:
+        if not s.warp:
+            return
+        s.warp = False
+        s.set_speed = min(s.set_speed, self.sublight_cap(s))
+        self.send(s.id, P.Event(EventKind.WARP_DROPPED, int(reason), 0))
+
+    def _cycle_target(self, s: Ship) -> None:
+        cands = sorted((d, o.id) for o in self.ships.values()
+                       if o is not s and o.in_space
+                       and (d := self.dist(s, o)) <= TARGET_RANGE)
+        if not cands:
+            s.target = 0
+            return
+        ids = [i for _, i in cands]
+        s.target = ids[(ids.index(s.target) + 1) % len(ids)] if s.target in ids else ids[0]
+
+    def set_power(self, pid: int, system: int, level: int) -> None:
+        s = self.ships.get(pid)
+        if s is None or not 0 <= system < NSYS or system == System.LIFE \
+                or not 0 <= level <= LEVEL_MAX:
+            return
+        s.levels[system] = level
+        if system == System.ENGINES and not s.warp:
+            s.set_speed = min(s.set_speed, self.sublight_cap(s))
+
+    def set_course(self, pid: int, sx: int, sy: int, body: int) -> bool:
+        s = self.ships.get(pid)
+        if s is None or s.destroyed:
+            return False
+        if not self.galaxy.valid(sx, sy):
+            self.send(pid, P.Msg(Channel.SYSTEM, "Course refused: no such sector."))
+            return False
+        info = self.galaxy.sector(sx, sy)
+        if body == 0xFF:
+            star = next((b for b in info.bodies if b.kind == BodyKind.STAR), None)
+            pos = (0.0, 0.0, 0.0)
+            stop = star.radius * AP_STAR_STOP if star else AP_STOP_POINT
+            label = f"sector {sx},{sy}"
+        elif body < len(info.bodies):
+            b = info.bodies[body]
+            pos = b.arrival
+            if b.kind == BodyKind.STATION:
+                stop = b.radius + AP_STATION_STOP
+            elif b.kind == BodyKind.STAR:
+                stop = b.radius * AP_STAR_STOP
+            elif b.kind == BodyKind.NEBULA:
+                stop = b.radius
+            else:
+                stop = AP_STOP_POINT
+            label = body_name(info, body)
+        else:
+            self.send(pid, P.Msg(Channel.SYSTEM, "Course refused: no such body."))
+            return False
+        self._leave_orbit(s)
+        s.course = Course(sx, sy, body, pos, stop)
+        s.docked = None
+        self.send(pid, P.Msg(Channel.SYSTEM, f"Course set: {label}."))
+        return True
+
+    def request_scan(self, pid: int) -> bool:
+        s = self.ships.get(pid)
+        if s is None or s.scan_cd > 0:
+            return False
+        s.scan_cd = SCAN_COOLDOWN
+        r = 1 + (1 if s.eff(System.SENSORS) >= 0.5 else 0) \
+            + (1 if s.hull.working(PartId.SENSOR) else 0)
+        entries = []
+        counts = self.vex_counts()
+        for sy in range(s.sy - r, s.sy + r + 1):
+            for sx in range(s.sx - r, s.sx + r + 1):
+                if not self.galaxy.valid(sx, sy):
+                    continue
+                info = self.galaxy.sector(sx, sy)
+                vex = counts.get((sx, sy), 0) if (sx, sy) in self.active else \
+                    sum(g.count for g in info.garrisons)
+                entries.append(P.ScanEntry(sx, sy, min(255, vex),
+                                           info.count(BodyKind.STATION),
+                                           info.count(BodyKind.STAR)))
+        self.send(pid, P.LongScan(entries))
+        return True
+
+    # ------------------------------------------------------------ queries
+    def vex_counts(self) -> dict[tuple[int, int], int]:
+        out: dict[tuple[int, int], int] = {}
+        for s in self.ships.values():
+            if s.kind == HOSTILE and not s.training:
+                out[(s.sx, s.sy)] = out.get((s.sx, s.sy), 0) + 1
+        return out
+
+    def occupied_sectors(self) -> set[tuple[int, int]]:
+        return {(s.sx, s.sy) for pid in self.players
+                if (s := self.ships.get(pid)) is not None}
+
+    def near_occupied(self) -> set[tuple[int, int]]:
+        out = set()
+        for sx, sy in self.occupied_sectors():
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    out.add((sx + dx, sy + dy))
+        return out
+
+    # ---- engine / power helpers
+    def sublight_rating(self, s: Ship) -> float:
+        """Best working engine's sublight speed (halved if damaged), m/s."""
+        best = 0.0
+        for m in s.hull.working(PartId.FUSION_DRIVE) + s.hull.working(PartId.ION_DRIVE) \
+                + s.hull.working(PartId.WARP_DRIVE):
+            best = max(best, ENGINES[m.part].sublight * C * m.efficiency)
+        return best
+
+    def sublight_cap(self, s: Ship) -> float:
+        return self.sublight_rating(s) * s.levels[System.ENGINES] / LEVEL_MAX
+
+    def warp_rating(self, s: Ship) -> float:
+        best = 0.0
+        for m in s.hull.working(PartId.FUSION_DRIVE) + s.hull.working(PartId.WARP_DRIVE):
+            w = ENGINES[m.part].warp * m.efficiency
+            best = max(best, w)
+        return best
+
+    def warp_cap(self, s: Ship) -> float:
+        """Highest warp factor allowed now (engine health x engine level)."""
+        w = self.warp_rating(s) * s.levels[System.ENGINES] / LEVEL_MAX
+        return math.floor(w * 10 + 1e-9) / 10
+
+    def _warp_now(self, s: Ship) -> float:
+        n = s.ap_warp if (s.course is not None and s.ap_warp is not None) else s.warp_set
+        return max(WARP_MIN, min(n, self.warp_cap(s)))
+
+    def _warp_effective(self, s: Ship) -> float:
+        """Warp factor actually flown (brownout lowers it)."""
+        return self._warp_now(s) * min(1.0, s.ratio)
+
+    def _drive_draw(self, s: Ship) -> float:
+        return sum(-PARTS[m.part].power * m.efficiency for e in ENGINES
+                   for m in s.hull.working(e))
+
+    def _target_speed(self, s: Ship) -> float:
+        """Speed the flight assist is steering for this tick (before brownout)."""
+        if s.warp:
+            return 2.0 ** self._warp_now(s) * C
+        want = s.ap_speed if s.course is not None else s.set_speed
+        return min(want, self.sublight_cap(s))
+
+    def _step_power(self, s: Ship) -> None:
+        h = s.hull
+        st = h.stats
+        gen = 0.0
+        for m in h.modules:
+            if m.part in GENERATORS and m.online \
+                    and h.sections[m.section].heat < GENERATOR_SCRAM_HEAT:
+                gen += PARTS[m.part].power * (GEN_FLOOR + (1.0 - GEN_FLOOR) * m.health)
+        lv = [lvl / LEVEL_MAX for lvl in s.levels]
+        req = [0.0] * NSYS
+        # engines: in proportion to speed, plus idle while moving at all
+        drive = self._drive_draw(s)
+        if s.warp:
+            frac = WARP_DRAW_FACTOR * 2.0 ** self._warp_now(s) / 2.0 ** max(
+                WARP_MIN, self.warp_rating(s))
+        else:
+            rating = self.sublight_rating(s)
+            vt = self._target_speed(s)
+            frac = 0.0 if vt <= 0 and s.speed < 1.0 else \
+                ENGINE_IDLE + (1 - ENGINE_IDLE) * min(1.0, max(vt, 0.0) / rating if rating else 0)
+        req[System.ENGINES] = drive * frac
+        smax = self.shield_max(s)
+        emitters = [SHIELDS[m.part] for m in h.modules if m.part in SHIELDS and m.online]
+        req[System.SHIELDS] = sum(e.draw for e in emitters) \
+            * (1.0 if s.shield < smax else SHIELD_HOLD) * lv[System.SHIELDS]
+        req[System.SENSORS] = (SENSOR_BASE_DRAW + SENSOR_ARRAY_DRAW * len(h.working(PartId.SENSOR))) \
+            * lv[System.SENSORS]
+        req[System.WEAPONS] = WEAPON_DRAW * sum(1 for w in s.weapons
+                                                if h.modules[w.module_index].online) \
+            * lv[System.WEAPONS]
+        req[System.COOLING] = RADIATOR_DRAW * len(h.working(PartId.RADIATOR)) * lv[System.COOLING]
+        req[System.RCS] = RCS_DRAW * len(h.working(PartId.RCS)) * lv[System.RCS]
+        req[System.LIFE] = LIFE_DRAW if any(m.online for m in h.modules
+                                            if m.part == PartId.BRIDGE) else 0.0
+        demand = sum(req)
+        cap_max = st.capacitor + 0.0
+        avail = gen + s.capacitor / TICK
+        if demand <= gen:
+            ratio = 1.0
+            s.capacitor = min(cap_max, s.capacitor + (gen - demand) * TICK)
+        elif demand <= avail:
+            ratio = 1.0
+            s.capacitor = max(0.0, s.capacitor - (demand - gen) * TICK)
+        else:
+            ratio = avail / demand if demand else 1.0
+            s.capacitor = 0.0
+        s.gen, s.req, s.ratio = gen, req, ratio
+        # shields recharge after a quiet spell
+        if s.shield_cd > 0:
+            s.shield_cd -= 1
+        elif s.shield < smax:
+            s.shield = min(smax, s.shield + sum(e.recharge for e in emitters)
+                           * s.eff(System.SHIELDS) * TICK)
+        s.shield = min(s.shield, smax)
+
+    def shield_max(self, s: Ship) -> float:
+        """The emitters' pools, each scaled by its module's condition."""
+        h = s.hull
+        total = 0.0
+        for part, spec in SHIELDS.items():
+            n = s.design.count(part)
+            if n:
+                total += spec.pool * h.capability(part)
+        return total
+
+    def sensor_range(self, s: Ship) -> float:
+        arrays = s.hull.capability(PartId.SENSOR)
+        return (SENSOR_BASE + SENSOR_PER_ARRAY * arrays) * s.eff(System.SENSORS)
+
+    # ---- messages
+    def sector_msg(self, pid: int) -> P.Sector:
+        s = self.ships[pid]
+        info = self.galaxy.sector(s.sx, s.sy)
+        return P.Sector(info.sx, info.sy, info.seed16, info.wire_bodies())
+
+    def status_msg(self, pid: int) -> P.Status:
+        s = self.ships[pid]
+        h = s.hull
+        flags = StatusFlags.NONE
+        if s.warp:
+            flags |= StatusFlags.WARPING
+        if s.docked is not None:
+            flags |= StatusFlags.DOCKED
+        if s.orbit is not None:
+            flags |= StatusFlags.ORBIT
+        if s.course is not None:
+            flags |= StatusFlags.COURSE
+        if s.third_person:
+            flags |= StatusFlags.THIRD_PERSON
+        if any(sec.overheated for sec in h.sections):
+            flags |= StatusFlags.OVERHEAT
+        if s.ratio < 0.999:
+            flags |= StatusFlags.BROWNOUT
+        if s.destroyed:
+            flags |= StatusFlags.DESTROYED
+        sections = [P.SectionStatus(pct(x.structure, x.max_structure),
+                                    pct(x.armor, x.max_armor),
+                                    int(min(250, round(x.heat))))
+                    for x in h.sections]
+        weapons = []
+        for w in s.weapons[:P.MAX_WEAPONS]:
+            m = h.modules[w.module_index]
+            if not m.online:
+                state = WeaponState.OFFLINE
+            elif h.sections[m.section].overheated:
+                state = WeaponState.OVERHEATED
+            elif m.efficiency < 1.0:
+                state = WeaponState.DAMAGED
+            else:
+                state = WeaponState.OK
+            cd_max = (LASERS[w.part].cooldown if w.part in LASERS
+                      else LAUNCHERS[w.part].cooldown)
+            if w.ammo is None:
+                ammo, reserve = 255, 0xFFFF
+            else:
+                ammo, reserve = min(254, w.mag), min(0xFFFE, s.cargo.get(w.ammo, 0))
+            weapons.append(P.WeaponStatus(w.part, m.section, int(state), ammo,
+                                          pct(cd_max - min(cd_max, w.cooldown), cd_max),
+                                          reserve))
+        tid, trange, thull = 0, 0, 0
+        t = self.ships.get(s.target)
+        if t is not None and t.in_space and (d := self.dist(s, t)) < math.inf:
+            tid, trange = t.id, u32(d)
+            thull = int(round(t.hull.integrity * 100))
+        st = self.players.get(pid)
+        smax = s.hull.stats.shields
+        warp_shown = self._warp_now(s) if (s.warp or s.course is not None) else s.warp_set
+        return P.Status(
+            s.id, s.sx, s.sy, P.to_fix(s.pos[0] / LS), P.to_fix(s.pos[1] / LS),
+            P.to_fix(s.pos[2] / LS), u8_angle(s.frame.fwd[0], s.frame.fwd[1]), int(flags),
+            u32(s.speed), u32(s.set_speed), u32(self.sublight_cap(s)),
+            min(255, int(round(warp_shown * 10))), min(255, int(round(self.warp_cap(s) * 10))),
+            min(255, int(round(self._warp_effective(s) * 10))) if s.warp else 0,
+            pct(s.capacitor, h.stats.capacitor), pct(s.shield, smax) if smax else 255,
+            0 if s.destroyed else max(1, int(math.ceil(h.integrity * 100))),
+            sections, min(s.weapon_sel, 0xFF) if weapons else 0xFF, weapons,
+            tid, trange, thull, u32(st.credits if st else 0))
+
+    def power_msg(self, pid: int) -> P.Power:
+        s = self.ships[pid]
+        st = s.hull.stats
+        tenths = lambda v: max(0, min(0xFFFF, int(round(v * 10))))   # noqa: E731
+        systems = [P.SystemPower(i, s.levels[i], tenths(s.req[i]),
+                                 pct(s.ratio, 1.0) if s.req[i] > 0 else 100)
+                   for i in range(NSYS)]
+        return P.Power(tenths(s.gen), tenths(st.gen), tenths(sum(s.req)),
+                       tenths(s.capacitor), tenths(st.capacitor), systems)
+
+    # ---------------------------------------------------------- rendering
+    def shares_assets(self, st: PlayerState) -> bool:
+        """May st's custom ship be shown to other players? Not on a stock-only
+        server (recordings, promotion), nor after a takedown strike."""
+        return not self.stock_only and (self.policy is None or self.policy.shareable(st.name))
+
+    def _model_for(self, o: Ship, viewer: PlayerState | None
+                   ) -> tuple[int | dict, D.FlatLook | None]:
+        """(model, picture) to draw ship o with, for this viewer. A player's
+        custom ship is seen by everyone in space with them (unless
+        shares_assets says no; the owner always sees it). Everything else,
+        Vex included, is the default art."""
+        if viewer is None:
+            return o.model, None
+        owner = self.players.get(o.id) if o.is_player else None
+        if owner is not None and (owner is viewer or self.shares_assets(owner)):
+            if (m := owner.model(AssetTag.SHIP)) is not None:
+                return VW.scaled(m, o.radius), None
+            if (t := owner.texture(AssetTag.SHIP)) is not None:
+                return o.model, t
+        if (m := D.ship_model(o.model)) is not None:
+            return VW.scaled(m, o.radius), None
+        return o.model, None
+
+    def view_msgs(self, pid: int) -> list[P.Message]:
+        """The SPRITE chunks this VIEW needs, then the VIEW."""
+        view = self.view_msg(pid)
+        st = self.players.get(pid)
+        return (st.sprites.take_messages() if st is not None else []) + [view]
+
+    def view_msg(self, pid: int) -> P.View:
+        """The VIEW alone. With a player's sprite cache, any SPRITE chunks
+        it needs are queued there (view_msgs sends both)."""
+        s = self.ships[pid]
+        viewer = self.players.get(pid)
+        if viewer is not None:
+            viewer.sprites.begin_view()
+            dl = VW.DrawList(viewer.sprites, viewer.palette)
+        else:
+            dl = VW.DrawList()
+        cam = VW.Camera.for_ship(V.ZERO, s.frame, s.third_person)
+        flags = VW.VIEW_THIRD if s.third_person else 0
+        if s.warp:
+            flags |= VW.VIEW_WARP
+
+        # 1. aim point and target marker always make it in
+        VW.crosshair(dl, cam, V.ZERO, s.frame, s.third_person)
+        t = self.ships.get(s.target)
+        if t is not None and t.in_space and self.near(s, t.sx, t.sy):
+            if VW.bracket_or_arrow(dl, cam, self.rel(s, t), t.radius,
+                                   Color.RED if t.kind == HOSTILE else Color.GREEN):
+                flags |= VW.VIEW_TARGET_ON_SCREEN
+        # 2. weapons fire goes here, on top of everything: rendered last
+        # (step 6) so ship and station meshes get the sprite budget first
+        fire_at = len(dl.prims)
+        # suns, planets and nebulae are one or two primitives each: hold room
+        # for them so detailed ship/station models cannot crowd them out
+        bodies = []
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                sx, sy = s.sx + dx, s.sy + dy
+                if not self.galaxy.valid(sx, sy):
+                    continue
+                info = self.galaxy.sector(sx, sy)
+                for i, b in enumerate(info.bodies):
+                    if (dx or dy) and b.kind not in (BodyKind.STAR, BodyKind.NEBULA):
+                        continue             # only big things show across sectors
+                    r = self.rel_to(s, sx, sy, b.pos)
+                    bodies.append((V.length(r) - b.radius, info, i, b, r))
+        bodies.sort(key=lambda x: x[0])
+        nround = min(MAX_RESERVED_BODIES, sum(1 for x in bodies if x[3].kind in ROUND_BODIES))
+        dl.reserve(BODY_RESERVE[0] * nround, BODY_RESERVE[1] * nround)
+        # 3. own ship in third person
+        h = s.hull
+        if s.third_person and not s.destroyed:
+            model, tex = self._model_for(s, viewer)
+            VW.draw_model(dl, cam, model, V.ZERO, s.frame, Color.CYAN,
+                          [sec.heat for sec in h.sections], [sec.structure for sec in h.sections],
+                          thrust=self._target_speed(s) > 1.0, tick=self.ticks, min_px=0.0,
+                          texture=tex, obj=("ship", s.id))
+        # 4. other ships, nearest first
+        others = []
+        for o in self.ships.values():
+            if o is s or not o.in_space or not self.near(s, o.sx, o.sy):
+                continue
+            r = self.rel(s, o)
+            d = V.length(r)
+            if d <= DRAW_SHIP_RANGE:
+                others.append((d, o.id, o, r))
+        others.sort(key=lambda x: (x[0], x[1]))
+        for _, _, o, r in others:
+            oh = o.hull
+            model, tex = self._model_for(o, viewer)
+            VW.draw_model(dl, cam, model, r, o.frame,
+                          Color.RED if o.kind == HOSTILE else Color.GREEN,
+                          [x.heat for x in oh.sections], [x.structure for x in oh.sections],
+                          thrust=self._target_speed(o) > 1.0, tick=self.ticks, texture=tex,
+                          obj=("ship", o.id))
+        # 5. static bodies of this sector and its neighbours, nearest first;
+        # each sun/planet/nebula gets back the room held for it above
+        for _, info, i, b, r in bodies:
+            if b.kind in ROUND_BODIES:
+                dl.release(*BODY_RESERVE)
+            self._draw_body(dl, cam, s, viewer, info, i, b, r)
+        # 6. weapons fire: explosions, bolts, rockets, layered above the ships but
+        # rendered last, so ships, stations and planets get the sprite budget first
+        with dl.inserting_at(fire_at):
+            for e in self.effects:
+                if e.on == s.id and not s.third_person:
+                    continue                  # hits on your own hull: the HUD reports them
+                if self.near(s, e.sx, e.sy):
+                    VW.draw_explosion(dl, cam, self.rel(s, e), e.kind, e.size, e.age, e.shield,
+                                      e.id, EFFECT_MAX_PX)
+            for b in self.bolts.values():
+                if self.near(s, b.sx, b.sy):
+                    head = self.rel(s, b)
+                    tail = V.sub(head, V.mul(b.dir, min(b.spec.streak, b.travelled)))
+                    VW.draw_bolt(dl, cam, tail, head, b.team, obj=("bolt", b.id),
+                                 style=b.spec.style)
+            for c in self.caches.values():
+                if self.near(s, c.sx, c.sy):
+                    cr = self.rel_to(s, c.sx, c.sy, c.pos)
+                    if V.length(cr) <= DRAW_SHIP_RANGE:
+                        VW.draw_cache(dl, cam, cr, self.ticks, c.id)
+            for rk in self.rockets.values():
+                if not self.near(s, rk.sx, rk.sy):
+                    continue
+                rr = self.rel(s, rk)
+                if V.length(rr) > DRAW_SHIP_RANGE:
+                    continue
+                trail = [self.rel_to(s, tx, ty, tp) for tx, ty, tp in rk.trail]
+                VW.draw_rocket(dl, cam, rr, trail, rk.fuel > 0, rk.id, style=rk.spec.style)
+        # 7. motion cue + background
+        if s.speed < DUST_MAX_SPEED:
+            VW.draw_dust(dl, cam, s.pos)
+        self.starfield.draw(dl, cam)
+        return P.View(self.tick, flags, dl.prims)
+
+    def _draw_body(self, dl: VW.DrawList, cam: VW.Camera, s: Ship, viewer: PlayerState | None,
+                   info: SectorInfo, i: int, b: SBody, r: V.Vec) -> None:
+        seed = (info.seed16 * 131 + i * 7919) & 0xFFFF
+        obj = ("body", info.sx, info.sy, i)
+        # scenery is always the stock art: players customise only their ship
+        if b.kind == BodyKind.STATION:
+            VW.draw_station(dl, cam, r, b.radius, self.ticks,
+                            model=D.station() if viewer is not None else None)
+            return
+        if b.kind == BodyKind.ASTEROIDS:
+            d = V.length(r)
+            if d < b.radius + VW.ROCK_RANGE:
+                VW.draw_rocks(dl, cam, s.pos, info.seed16 + i)
+            rr = random.Random(info.seed16 * 31 + i)
+            for _ in range(10):
+                q = V.add(r, (rr.uniform(-1, 1) * b.radius, rr.uniform(-1, 1) * b.radius,
+                              rr.uniform(-0.3, 0.3) * b.radius))
+                pp = VW.project(cam.to_cam(q))
+                if pp:
+                    dl.dot(pp[0], pp[1], Color.GREY, 1)
+            return
+        c = cam.to_cam(r)
+        p = VW.project(c)
+        if p is None:
+            return
+        rad = VW.FOCAL * b.radius / c[2]
+        if b.kind == BodyKind.STAR:
+            if dl.sprites is not None and rad >= 1.5:
+                dl.sphere(D.star(seed), p[0], p[1], max(3.0, rad), cam, None, obj=obj,
+                          fallback=Color.YELLOW)
+            else:
+                dl.disc(p[0], p[1], max(3.0, rad), Color.YELLOW)
+                dl.disc(p[0], p[1], max(5.0, rad * 1.25), Color.ORANGE, ring=True)
+        elif b.kind == BodyKind.PLANET:
+            col = (Color.BLUE, Color.DKGREEN, Color.BROWN)[i % 3]
+            if dl.sprites is not None and rad >= 2.0:
+                sun = next((x for x in info.bodies if x.kind == BodyKind.STAR), None)
+                light = V.norm(V.sub(sun.pos, b.pos)) if sun is not None else None
+                dl.sphere(D.planet(seed), p[0], p[1], rad, cam, light, obj=obj, fallback=col)
+            else:
+                dl.disc(p[0], p[1], max(2.0, rad), col)
+                dl.disc(p[0], p[1], max(3.0, rad + 1), Color.LTBLUE, ring=True)
+        elif b.kind == BodyKind.NEBULA:
+            look = D.nebula(seed) if dl.sprites is not None else None
+            if look is not None:
+                dl.texture(look, p[0], p[1], max(4.0, rad), obj=obj, fallback=Color.DKPURPLE)
+            else:
+                dl.disc(p[0], p[1], max(4.0, rad), Color.DKPURPLE, ring=True)
+
+    def contacts_msg(self, pid: int) -> P.Contacts:
+        s = self.ships[pid]
+        cands: list[tuple[float, P.Contact]] = []
+        rng = self.sensor_range(s)
+
+        def contact(cid: int, kind: int, rel: V.Vec, d: float, hull: int) -> P.Contact:
+            rx, ry, rz = VW.radar(rel, s.frame, RADAR_RANGE)
+            return P.Contact(cid, kind, rx, ry, rz, u32(d), u8_angle(rel[0], rel[1]), hull)
+
+        if not s.destroyed:
+            for o in self.ships.values():
+                if o is s or not o.in_space or not self.near(s, o.sx, o.sy):
+                    continue
+                rel = self.rel(s, o)
+                d = V.length(rel)
+                if d <= rng or o.id == s.target and d <= TARGET_RANGE:
+                    cands.append((d, contact(o.id, o.kind, rel, d,
+                                             int(round(o.hull.integrity * 100)))))
+            for r in self.rockets.values():
+                if not self.near(s, r.sx, r.sy):
+                    continue
+                rel = self.rel(s, r)
+                d = V.length(rel)
+                if d <= min(rng, RADAR_RANGE):
+                    cands.append((d, contact(r.id, ContactKind.ROCKET, rel, d, 0)))
+            for c in self.caches.values():
+                if not self.near(s, c.sx, c.sy):
+                    continue
+                rel = self.rel_to(s, c.sx, c.sy, c.pos)
+                d = V.length(rel)
+                if d <= rng:
+                    cands.append((d, contact(c.id, ContactKind.CACHE, rel, d, 0)))
+            info = self.galaxy.sector(s.sx, s.sy)
+            for _, b in info.stations():
+                rel = self.rel_to(s, s.sx, s.sy, b.pos)
+                cands.append((-1.0, contact(0, ContactKind.STATION, rel, V.length(rel), 100)))
+        cands.sort(key=lambda c: c[0])
+        return P.Contacts([c for _, c in cands[:P.MAX_CONTACTS]])
+
+    # --------------------------------------------------------------- step
+    def step(self) -> None:
+        self.ticks += 1
+        for e in self.effects:
+            e.age += 1
+            e.pos = V.add(e.pos, V.mul(e.vel, TICK))
+        self.effects = [e for e in self.effects if e.age < FX.frames_for(e.kind)]
+        self._step_bolts()           # before the ships: a new bolt shows at its muzzle first
+        near = self.near_occupied()
+        for s in list(self.ships.values()):
+            if s.id not in self.ships:
+                continue
+            if s.is_player:
+                self._step_player(s)
+            elif (s.sx, s.sy) in near:
+                self._step_vex(s)
+            else:
+                continue
+            if s.id in self.ships and not s.destroyed:
+                rep = s.hull.step_heat(s.eff(System.COOLING))
+                if rep is not None:
+                    self._after_damage(s, rep, None)
+        self._step_rockets()
+        self._step_caches()
+        self._step_vex_respawn(near)
+        self._step_training()
+        for pid, st in self.players.items():
+            if pid in self.ships and st.mission is None:
+                st.mission_retry -= 1
+                if st.mission_retry <= 0:
+                    self.assign_mission(pid)
+
+    # ---- flight model (shared by players and AI)
+    def _mass_factor(self, s: Ship) -> float:
+        """Design mass / loaded mass: cargo makes a ship slower to push and turn."""
+        m = max(1, s.hull.stats.mass)
+        return m / (m + cargo_kg(s.cargo) / 1000.0) if s.cargo else 1.0
+
+    def _accel(self, s: Ship) -> float:
+        return s.hull.stats.accel * self._mass_factor(s)
+
+    def _turn_rate(self, s: Ship) -> float:
+        h = s.hull
+        st = h.stats
+        rcs_total = s.design.count(PartId.RCS)
+        k = self._mass_factor(s)
+        if rcs_total == 0:
+            return 25.0 + (st.turn - 25.0) * k
+        return 25.0 + (st.turn - 25.0) * k * h.capability(PartId.RCS) / rcs_total \
+            * s.eff(System.RCS)
+
+    def _fly(self, s: Ship, pitch: float, yaw: float, roll: float) -> None:
+        """pitch/yaw/roll in -1..1 of the ship's current turn rate."""
+        rate = math.radians(self._turn_rate(s)) * TICK
+        if pitch:
+            s.frame.pitch(pitch * rate)
+        if yaw:
+            s.frame.yaw(yaw * rate)
+        if roll:
+            s.frame.roll(roll * rate * ROLL_FACTOR)
+        self._thrust(s)
+
+    def _thrust(self, s: Ship) -> None:
+        h = s.hull
+        st = h.stats
+        drives = sum(s.design.count(e) for e in ENGINES)
+        drive = sum(h.capability(e) for e in ENGINES) / drives if drives else 0.0
+        if s.warp and self.warp_cap(s) < WARP_MIN:
+            self._drop_warp(s, WarpDrop.ENGINE)
+        elif s.warp and self._warp_effective(s) < WARP_MIN:
+            self._drop_warp(s, WarpDrop.POWER)
+        if s.warp:      # brownout lowers the factor, never below 1.0 (else dropped above)
+            vt = 2.0 ** self._warp_effective(s) * C
+        else:           # brownout lowers the sublight speed
+            vt = self._target_speed(s) * min(1.0, s.ratio)
+        target = V.mul(s.frame.fwd, vt)
+        dv = V.sub(target, s.vel)
+        n = V.length(dv)
+        step = (self._accel(s) * drive + SPEED_K * n) * TICK if drive > 0 else 0.0
+        s.vel = target if n <= step else V.add(s.vel, V.mul(dv, step / n))
+        s.pos = V.add(s.pos, V.mul(s.vel, TICK))
+        changed, rim = self._wrap(s)
+        if s.is_player:
+            if changed:
+                self.activate_around(s.sx, s.sy)
+                self.send(s.id, P.Event(EventKind.SECTOR_ENTERED, (s.sx << 8) | s.sy, 0))
+                self.send(s.id, self.sector_msg(s.id))
+                self._mission_arrival(s)
+            if rim:
+                if s.warp:
+                    self._drop_warp(s, WarpDrop.RIM)
+                s.set_speed = 0.0
+                s.course = None
+                self.send(s.id, P.Msg(Channel.SYSTEM, "Galactic rim: nothing beyond."))
+
+    def _step_autopilot(self, s: Ship) -> None:
+        c = s.course
+        rel = self.rel_to(s, c.sx, c.sy, c.pos)
+        d = V.length(rel)
+        remaining = d - c.stop
+        if remaining <= AP_DONE:
+            s.course = None
+            s.ap_warp = None
+            s.set_speed = 0.0
+            self._drop_warp(s, WarpDrop.AUTOPILOT)
+            self.send(s.id, P.Event(EventKind.COURSE_COMPLETE, c.body, 0))
+            kind = self._course_kind(s, c)
+            hint = {BodyKind.STATION: " [y=] dock.", BodyKind.PLANET: " [y=] orbit."}
+            self.send(s.id, P.Msg(Channel.SYSTEM, "Autopilot: arrived." + hint.get(kind, "")))
+            return
+        aim = rel if d > 1.0 else s.frame.fwd
+        s.frame.turn_toward(aim, math.radians(self._turn_rate(s)) * TICK)
+        ang = math.degrees(V.angle_between(s.frame.fwd, aim))
+        align = 1.0 if ang <= AP_ALIGN_DEG else (
+            max(0.0, math.cos(math.radians(ang))) ** 8 if ang < 60 else 0.0)
+        drives = sum(s.design.count(e) for e in ENGINES)
+        a = self._accel(s) * (sum(s.hull.capability(e) for e in ENGINES) / drives
+                                  if drives else 0.0)
+        reach = brake_speed(max(0.0, remaining) * AP_MARGIN, a)   # fastest we may go
+        want = reach * align
+        sub = self.sublight_cap(s)
+        cap = min(self.warp_cap(s), s.warp_set) if s.hull.stats.warp > 0 else 0.0
+        if cap >= WARP_MIN and want >= 2.0 ** WARP_MIN * C * 1.2:
+            n = max(WARP_MIN, min(cap, math.floor(math.log2(want / C) * 10) / 10))
+            s.ap_warp = n
+            if not s.warp:
+                self._engage_warp(s, quiet=True)
+        elif s.warp and reach < 2.0 ** WARP_MIN * C:
+            s.ap_warp = None
+            self._drop_warp(s, WarpDrop.AUTOPILOT)
+        elif s.warp:
+            s.ap_warp = WARP_MIN          # coast down at the lowest factor
+        # above the braking curve: command a full stop (decel = accel + k v,
+        # which is what brake_speed assumes); otherwise ride the curve
+        s.ap_speed = 0.0 if s.speed > want * 1.02 else min(want, sub)
+
+    def _course_kind(self, s: Ship, c: Course) -> int | None:
+        if c.body == 0xFF or not self.galaxy.valid(c.sx, c.sy):
+            return None
+        bodies = self.galaxy.sector(c.sx, c.sy).bodies
+        return bodies[c.body].kind if c.body < len(bodies) else None
+
+    def _step_player(self, s: Ship) -> None:
+        if s.scan_cd > 0:
+            s.scan_cd -= 1
+        if s.destroyed_ticks > 0:
+            s.destroyed_ticks -= 1
+            if s.destroyed_ticks == 0:
+                self._respawn(s)
+            return
+        self._step_power(s)
+        c = s.controls
+        pitch = (1 if c & Controls.PITCH_UP else 0) - (1 if c & Controls.PITCH_DOWN else 0)
+        yaw = (1 if c & Controls.YAW_RIGHT else 0) - (1 if c & Controls.YAW_LEFT else 0)
+        roll = (1 if c & Controls.ROLL_RIGHT else 0) - (1 if c & Controls.ROLL_LEFT else 0)
+        if s.docked is None and s.orbit is not None:
+            self._step_orbit(s, pitch, yaw, roll)
+        elif s.docked is None:
+            if s.course is not None:
+                self._step_autopilot(s)
+            self._fly(s, pitch, yaw, roll)
+            if s.dock_req is not None:
+                self._step_dock_request(s)
+        self._reload(s)
+        self._fit_cargo(s)
+        t = self.ships.get(s.target)
+        if t is not None and (not t.in_space or self.dist(s, t) > TARGET_RANGE * 2):
+            s.target = 0
+        if s.docked is not None:
+            s.hull.repair_step(DOCK_REPAIR)
+            s.capacitor = s.hull.stats.capacitor
+            s.shield = self.shield_max(s)
+        if c & Controls.FIRE and s.weapons and not s.warp:
+            group = s.weapons[s.weapon_sel % len(s.weapons)].part
+            for w in s.weapons:
+                if w.part == group and self._fire(s, w) and group in LAUNCHERS:
+                    break       # one round per trigger tick; launchers alternate
+
+    def _mission_arrival(self, s: Ship) -> None:
+        st = self.players.get(s.id)
+        m = st.mission if st else None
+        if m is not None and m.sector == (s.sx, s.sy):
+            n_vex = self.vex_counts().get(m.sector, 0)
+            self.send(s.id, P.Msg(Channel.MISSION,
+                                  f"Patrol sector reached. Sensors read {n_vex} Vex."))
+
+    def _respawn(self, s: Ship) -> None:
+        info, _, station = self.galaxy.nearest_station(s.sx, s.sy)
+        changed = (info.sx, info.sy) != (s.sx, s.sy)
+        s.sx, s.sy = info.sx, info.sy
+        s.pos, facing = self._spawn_point(info, station)
+        s.frame = V.Frame(facing)
+        s.vel = V.ZERO
+        s.set_speed = 0.0
+        s.warp = False
+        s.course = None
+        s.ap_warp = None
+        s.hull.repair_all()
+        s.capacitor = s.hull.stats.capacitor
+        s.shield = s.hull.stats.shields
+        for w in s.weapons:                      # a new ship: launchers come loaded
+            if w.ammo is not None:
+                w.mag, w.reload = LAUNCHERS[w.part].mag, 0
+        s.docked = None
+        s.orbit = None
+        s.dock_req = None
+        s.controls = 0
+        s.target = 0
+        for w in s.weapons:
+            w.cooldown = 0
+        self.activate_around(s.sx, s.sy)
+        self._cargo_changed(s)
+        self.send(s.id, P.Event(EventKind.RESPAWN, 0, 0))
+        if changed:
+            self.send(s.id, self.sector_msg(s.id))
+        if self.training_drones:
+            self.training_timers[s.id] = 1
+
+    # ---- Vex AI
+    def _step_vex(self, v: Ship) -> None:
+        if v.destroyed:
+            return
+        self._step_power(v)
+        self._reload(v)
+        target, dist = None, VEX_SENSOR
+        for pid in self.players:
+            p = self.ships.get(pid)
+            if p is not None and p.in_space and not p.warp:
+                d = self.dist(v, p)
+                if d <= dist:
+                    target, dist = p, d
+        if target is None:
+            v.target = 0
+            home = self.rel_to(v, *v.post) if v.post else V.ZERO
+            if V.length(home) > VEX_LEASH:
+                v.set_speed = VEX_SLOW_SPEED
+                body = v.frame.to_body(home)
+                yaw = 1.0 if body[1] >= 0 else -1.0
+                pitch = max(-1.0, min(1.0, body[2] / (abs(body[0]) + 1e-6)))
+                self._fly(v, pitch, yaw if body[0] < 0 or abs(body[1]) > abs(body[0]) * 0.05
+                          else 0.0, 0.0)
+            else:
+                v.set_speed = VEX_PATROL_SPEED
+                self._fly(v, 0.0, 0.3 if ((self.ticks + v.id) // 60) % 2 else -0.3, 0.0)
+            return
+        v.target = target.id
+        self._vex_dogfight(v, target, dist)
+
+    # A Vex dogfights in five modes:
+    #   ATTACK  lead pursuit onto the target, firing when the nose is on it;
+    #           too close, it breaks off (EXTEND); after the run, CIRCLE
+    #   CIRCLE  flies a ~900 m circle around the target, banking into the
+    #           turn, snapping shots as its nose crosses, then turns in again
+    #   EVADE   the target's nose is on it (or it was just hit): it jinks
+    #           across the line of fire at full speed, reversing every 0.7 s
+    #   EXTEND  runs out to ~1.8 km on a slant, then turns back in (ATTACK)
+    # Everything steers with the same turn rate and drive as a player ship.
+    def _vex_dogfight(self, v: Ship, t: Ship, dist: float) -> None:
+        rng = self.rng
+        tr = self.rel(v, t)                         # vex -> target
+        los = V.norm(tr, v.frame.fwd)
+        v.ai_t -= 1
+        v.ai_cd = max(0, v.ai_cd - 1)
+        if v.ai == AI_PATROL:
+            self._vex_mode(v, AI_ATTACK, 80 + rng.randint(0, 40))
+        # in the target's sights? (a player looking at it within laser range)
+        sights = (dist <= LASER_RANGE and V.dot(t.frame.fwd, V.mul(los, -1.0)) > 0 and
+                  math.degrees(V.angle_between(t.frame.fwd, V.mul(los, -1.0))) <= VEX_THREAT_DEG)
+        hit = self.ticks - v.last_hit <= 2
+        # on an attack run with its own guns on the target it holds its nerve
+        # (only a hit may shake it); otherwise being in the sights is enough
+        off = math.degrees(V.angle_between(v.frame.fwd, tr))
+        committed = v.ai == AI_ATTACK and dist < LASER_RANGE and off <= VEX_COMMIT_DEG
+        chance = (VEX_EVADE_HIT_CHANCE if hit else 0.0) if committed else (
+            1.0 if hit else VEX_EVADE_CHANCE if sights else 0.0)
+        if v.training:
+            chance *= TRAINING_EVADE
+        if (v.ai not in (AI_EVADE, AI_EXTEND) and v.ai_cd == 0
+                and chance and rng.random() < chance):
+            # jink across the line of fire: perpendicular to it, a random way
+            side = V.norm(V.cross(los, (rng.uniform(-1, 1), rng.uniform(-1, 1),
+                                        rng.uniform(-1, 1))), v.frame.right)
+            v.ai_dir = side
+            self._vex_mode(v, AI_EVADE, 18 + rng.randint(0, 10))
+        if dist < VEX_MIN_SEP and v.ai != AI_EXTEND:
+            self._vex_extend(v, los)
+        if v.ai == AI_ATTACK:
+            closing = V.dot(V.sub(v.vel, t.vel), los)
+            if dist < max(VEX_BREAK_R, closing * VEX_BREAK_S):
+                self._vex_extend(v, los)
+            elif v.ai_t <= 0 and dist < VEX_EXTEND_R:
+                self._vex_circle(v, los)
+        elif v.ai == AI_CIRCLE:
+            # turn in when the time is up, or cut inside when the circle
+            # swings the nose near the target
+            if v.ai_t <= 0 or (off <= VEX_COMMIT_DEG and v.ai_t < 30):
+                self._vex_mode(v, AI_ATTACK, 60 + rng.randint(0, 40))
+        elif v.ai == AI_EVADE:
+            if v.ai_t % VEX_JINK_TICKS == 0:
+                v.ai_dir = V.mul(v.ai_dir, -1.0)          # reverse the jink
+            if v.ai_t <= 0:
+                v.ai_cd = VEX_EVADE_COOLDOWN
+                if dist < VEX_BREAK_R * 2:
+                    self._vex_circle(v, los)
+                else:                                     # out of the sights: turn back in
+                    self._vex_mode(v, AI_ATTACK, 70 + rng.randint(0, 30))
+        elif v.ai == AI_EXTEND:
+            if v.ai_t <= 0 or dist > VEX_EXTEND_R:
+                self._vex_mode(v, AI_ATTACK, 70 + rng.randint(0, 40))
+
+        if v.ai == AI_ATTACK:
+            # nose on the point its bolts would meet the target; once on the
+            # target's tail (it faces away), match its speed and stay there
+            want = (self._lead_dir(tr, t.vel, _PULSE.speed) if dist <= LASER_RANGE else tr)
+            on_six = dist < VEX_EXTEND_R and V.dot(t.frame.fwd, los) > 0.5
+            speed = (max(VEX_SLOW_SPEED, min(VEX_ATTACK_SPEED, t.speed + 25.0)) if on_six
+                     else VEX_ATTACK_SPEED if dist > 600 else VEX_CIRCLE_SPEED)
+        elif v.ai == AI_CIRCLE:
+            out = V.mul(los, -1.0)                       # target -> vex
+            tangent = V.norm(V.cross(v.ai_axis, out), v.frame.fwd)
+            err = (dist - VEX_ORBIT_R) / VEX_ORBIT_R     # > 0: too far, pull in
+            want = V.add(tangent, V.mul(los, max(-0.8, min(0.8, err * 1.5))))
+            speed = VEX_CIRCLE_SPEED
+        elif v.ai == AI_EVADE:
+            want = V.add(V.mul(v.frame.fwd, 0.5), v.ai_dir)
+            speed = VEX_EVADE_SPEED
+        else:                                            # EXTEND
+            want = v.ai_dir
+            speed = VEX_EXTEND_SPEED
+        v.set_speed = speed * (TRAINING_SPEED if v.training else 1.0)
+        self._steer(v, want)
+        if v.ai_t % 10 == 0 and log.isEnabledFor(logging.DEBUG):
+            log.debug("vex %d %s t=%d dist=%.0f speed=%.0f set=%.0f off=%.0f "
+                      "target_nose=%.0f turn=%.0f", v.id, AI_NAMES[v.ai], v.ai_t, dist,
+                      v.speed, v.set_speed, off,
+                      math.degrees(V.angle_between(t.frame.fwd, V.mul(los, -1.0))),
+                      self._turn_rate(v))
+
+        aim = math.degrees(V.angle_between(v.frame.fwd, tr))
+        if v.ai == AI_EXTEND:
+            return                                       # running, not shooting
+        for w in v.weapons:
+            if w.part in LASERS and dist <= LASER_RANGE and aim <= VEX_LASER_CONE_DEG:
+                if self._fire(v, w):
+                    w.cooldown = max(w.cooldown, VEX_LASER_COOLDOWN
+                                     * (TRAINING_FIRE_SLOWDOWN if v.training else 1))
+            elif (w.part in LAUNCHERS and not v.training and v.ai == AI_ATTACK
+                  and VEX_ROCKET_MIN <= dist <= VEX_ROCKET_MAX
+                  and aim <= ROCKET_LOCK_CONE_DEG):
+                if self._fire(v, w):
+                    w.cooldown = max(w.cooldown, VEX_ROCKET_COOLDOWN)
+
+    def _vex_mode(self, v: Ship, mode: int, ticks: int) -> None:
+        v.ai, v.ai_t = mode, ticks
+
+    def _vex_circle(self, v: Ship, los: V.Vec) -> None:
+        """Circle the target about an axis across the line of sight, turning
+        the way the ship already is (no reversal)."""
+        axis = V.norm(V.cross(V.mul(los, -1.0), v.frame.fwd), v.frame.up)
+        tilt = V.norm(V.cross(los, (self.rng.uniform(-1, 1), self.rng.uniform(-1, 1), 0.3)), axis)
+        v.ai_axis = V.norm(V.add(V.mul(axis, 2.0), tilt), axis)
+        self._vex_mode(v, AI_CIRCLE, 30 + self.rng.randint(0, 40))
+
+    def _vex_extend(self, v: Ship, los: V.Vec) -> None:
+        """Break away from the target on a slant (not straight back past it)."""
+        away = V.mul(los, -1.0)
+        side = V.norm(V.cross(los, v.frame.up), v.frame.right)
+        if V.dot(side, v.frame.fwd) < 0:
+            side = V.mul(side, -1.0)                      # the side it is already heading
+        v.ai_dir = V.norm(V.add(V.add(away, V.mul(side, 0.9)), V.mul(v.frame.fwd, 0.6)), away)
+        self._vex_mode(v, AI_EXTEND, 30 + self.rng.randint(0, 15))
+
+    def _steer(self, s: Ship, want: V.Vec) -> None:
+        """Turn the nose toward a world direction at the ship's turn rate,
+        banking into the turn (the top of the ship toward its centre), then
+        thrust as usual."""
+        rate = math.radians(self._turn_rate(s)) * TICK
+        b = s.frame.to_body(want)
+        lat = math.hypot(b[1], b[2])
+        if lat > 0.05 * max(abs(b[0]), 1e-6):
+            bank = math.atan2(b[1], b[2])                 # from 'up' toward 'right'
+            s.frame.roll(max(-rate * ROLL_FACTOR, min(rate * ROLL_FACTOR, bank)))
+        s.frame.turn_toward(want, rate)
+        self._thrust(s)
+
+    def _step_vex_respawn(self, near: set[tuple[int, int]]) -> None:
+        if not self.vex_timers:
+            return
+        alive: dict[tuple[int, int, int], int] = {}
+        for s in self.ships.values():
+            if s.garrison is not None:
+                alive[s.garrison] = alive.get(s.garrison, 0) + 1
+        for key in list(self.vex_timers):
+            self.vex_timers[key] -= 1
+            if self.vex_timers[key] > 0 or (key in near and not self.galaxy.single):
+                continue
+            info = self.galaxy.sector(*key)
+            missing = False
+            for gi, g in enumerate(info.garrisons):
+                have = alive.get((key[0], key[1], g.body), 0)
+                if have < g.count and self.galaxy.single and self._player_within(
+                        info.sx, info.sy, g.pos, VEX_RESPAWN_CLEAR):
+                    missing = True           # one world: wait until nobody is near it
+                    continue
+                if have < g.count:
+                    self._garrison_spawn(info, gi, have + self.ticks)
+                    missing = missing or have + 1 < g.count
+            if missing:
+                self.vex_timers[key] = VEX_RESPAWN_TICKS
+            else:
+                del self.vex_timers[key]
+
+    def in_safe_zone(self, s: Ship) -> bool:
+        if s.docked is not None:
+            return True
+        info = self.galaxy.sector(s.sx, s.sy)
+        return any(V.length(self.rel_to(s, info.sx, info.sy, b.pos)) <= b.radius + SAFE_ZONE
+                   for _, b in info.stations())
+
+    def _player_within(self, sx: int, sy: int, pos: V.Vec, d: float) -> bool:
+        return any(V.length(self.rel_to(p, sx, sy, pos)) <= d
+                   for p in self.ships.values() if p.is_player and p.in_space)
+
+    def _step_caches(self) -> None:
+        """Caches drift; a player ship passing within reach takes the credits."""
+        for c in list(self.caches.values()):
+            c.ttl -= 1
+            c.pos = V.add(c.pos, V.mul(c.vel, TICK))
+            if c.ttl <= 0:
+                del self.caches[c.id]
+                continue
+            for s in self.ships.values():
+                if not s.is_player or not s.in_space or not self.near(s, c.sx, c.sy):
+                    continue
+                if V.length(self.rel_to(s, c.sx, c.sy, c.pos)) <= s.radius + CACHE_REACH:
+                    del self.caches[c.id]
+                    self.pay(s.id, c.credits, CreditReason.SALVAGE,
+                             f"Picked up {c.credits} credits.")
+                    break
+
+    def _step_training(self) -> None:
+        for pid in list(self.training_timers):
+            self.training_timers[pid] -= 1
+            if self.training_timers[pid] > 0:
+                continue
+            del self.training_timers[pid]
+            s = self.ships.get(pid)
+            if s is not None and s.in_space and not any(
+                    o.training and o.owner == pid for o in self.ships.values()):
+                self._spawn_training(s)
+
+    # ---- weapons
+    def _weapon_ready(self, s: Ship, w: Weapon) -> bool:
+        m = s.hull.modules[w.module_index]
+        return (w.cooldown == 0 and m.online and s.eff(System.WEAPONS) > 0.05
+                and not s.hull.sections[m.section].overheated)
+
+    def _fire(self, s: Ship, w: Weapon) -> bool:
+        if not self._weapon_ready(s, w) or s.warp:
+            return False
+        m = s.hull.modules[w.module_index]
+        slow = (1 if m.efficiency >= 1.0 else 2) / s.eff(System.WEAPONS)   # damaged: half rate
+        laser = LASERS.get(w.part)
+        if laser is not None:
+            if s.capacitor < laser.energy:
+                return False
+            s.capacitor -= laser.energy
+            w.cooldown = int(math.ceil(laser.cooldown * slow))
+            s.hull.add_heat(m.section, laser.heat)
+            s.last_fire = self.ticks
+            self._fire_laser(s, m.section, laser)
+            return True
+        launcher = LAUNCHERS.get(w.part)
+        if launcher is not None:
+            if w.mag <= 0:
+                return False
+            w.mag -= 1
+            w.cooldown = int(math.ceil(launcher.cooldown * slow))
+            s.last_fire = self.ticks
+            self._launch_rocket(s, launcher)
+            return True
+        return False
+
+    # ---- ammunition and cargo
+    def _reload(self, s: Ship) -> None:
+        """Cooldowns, and launchers pulling rounds up from the hold."""
+        changed = False
+        for w in s.weapons:
+            if w.cooldown > 0:
+                w.cooldown -= 1
+            item = w.ammo
+            if item is None or w.mag >= LAUNCHERS[w.part].mag or s.cargo.get(item, 0) <= 0:
+                w.reload = 0
+                continue
+            if not s.hull.modules[w.module_index].online:
+                continue
+            if w.reload <= 0:
+                w.reload = LAUNCHERS[w.part].reload
+            w.reload -= 1
+            if w.reload == 0:
+                w.mag += 1
+                s.cargo[item] -= 1
+                if s.cargo[item] <= 0:
+                    del s.cargo[item]
+                changed = True
+        if changed:
+            self._cargo_changed(s)
+
+    def hold_capacity(self, s: Ship) -> int:
+        """kg the working Cargo holds can carry."""
+        holds = [m for m in s.hull.modules if m.part == PartId.CARGO_HOLD]
+        return s.hull.stats.hold_kg * sum(1 for m in holds if m.online) // max(1, len(holds))
+
+    def _cargo_changed(self, s: Ship) -> None:
+        s.hull.volatile = any(ITEMS[i].explosive for i, n in s.cargo.items() if n > 0)
+        st = self.players.get(s.id) if s.is_player else None
+        if st is not None:
+            st.cargo_dirty = True
+
+    def _fit_cargo(self, s: Ship, sell: bool = False) -> None:
+        """Cargo beyond what the working holds carry is lost (or, when
+        commissioning a smaller hold, sold back to the yard)."""
+        over = cargo_kg(s.cargo) - self.hold_capacity(s)
+        if over <= 0:
+            return
+        lost: dict[int, int] = {}
+        for item in sorted(s.cargo, key=lambda i: -ITEMS[i].mass_kg):
+            while over > 0 and s.cargo.get(item, 0) > 0:
+                s.cargo[item] -= 1
+                lost[item] = lost.get(item, 0) + 1
+                over -= ITEMS[item].mass_kg
+            if s.cargo.get(item) == 0:
+                del s.cargo[item]
+        self._cargo_changed(s)
+        what = ", ".join(f"{n} {ITEMS[i].name.lower()}{'s' if n > 1 else ''}"
+                         for i, n in lost.items())
+        if sell:
+            credit = int(sum(ITEMS[i].price * n for i, n in lost.items()) * REFUND_RATE)
+            self.pay(s.id, credit, CreditReason.REFUND,
+                     f"Hold too small: sold {what} for {credit} cr.")
+        elif s.is_player:
+            self.send(s.id, P.Msg(Channel.SYSTEM, f"Cargo hold lost: {what} destroyed."))
+
+    def market_msg(self, pid: int, text: str = "") -> P.Market:
+        """What the docked station sells, and the hold's state."""
+        s = self.ships.get(pid)
+        st = self.players.get(pid)
+        credits = st.credits if st else 0
+        if s is None or s.docked is None:
+            return P.Market(0xFF, credits, 0, 0, [], text or "Not docked.")
+        cap = self.hold_capacity(s)
+        used = cargo_kg(s.cargo)
+        rows = []
+        for it in ITEMS.values():
+            room = (cap - used) // it.mass_kg
+            rows.append(P.MarketItem(it.id, it.name, it.mass_kg, it.price,
+                                     int(it.price * SELL_RATE), min(0xFFFF, s.cargo.get(it.id, 0)),
+                                     max(0, min(0xFFFF, room, credits // it.price))))
+        return P.Market(s.docked & 0xFF, credits, cap, used, rows, text)
+
+    def trade(self, pid: int, item: int, count: int) -> P.Market:
+        """Buy (count > 0) or sell (count < 0) items at the docked station;
+        count 0 just asks for the market. Answers with MARKET."""
+        s = self.ships.get(pid)
+        st = self.players.get(pid)
+        if s is None or st is None or s.docked is None or s.destroyed_ticks:
+            return self.market_msg(pid, "Dock at a station to trade.")
+        it = ITEMS.get(item)
+        if count == 0 or it is None:
+            return self.market_msg(pid, "" if count == 0 else "Not sold here.")
+        name = it.name.lower()
+        if count > 0:
+            room = (self.hold_capacity(s) - cargo_kg(s.cargo)) // it.mass_kg
+            n = min(count, room, st.credits // it.price)
+            if n <= 0:
+                why = ("Not enough credits." if st.credits < it.price else
+                       "No cargo hold." if self.hold_capacity(s) == 0 else "The hold is full.")
+                return self.market_msg(pid, why)
+            st.credits -= n * it.price
+            st.credits_dirty = True
+            s.cargo[item] = s.cargo.get(item, 0) + n
+            self._cargo_changed(s)
+            return self.market_msg(pid, f"Bought {n} {name}{'s' if n > 1 else ''}: "
+                                        f"{n * it.price} cr.")
+        n = min(-count, s.cargo.get(item, 0))
+        if n <= 0:
+            return self.market_msg(pid, f"No {name}s in the hold.")
+        s.cargo[item] -= n
+        if s.cargo[item] == 0:
+            del s.cargo[item]
+        gain = n * int(it.price * SELL_RATE)
+        st.credits += gain
+        st.credits_dirty = True
+        self._cargo_changed(s)
+        return self.market_msg(pid, f"Sold {n} {name}{'s' if n > 1 else ''}: {gain} cr.")
+
+    def _hostile_to(self, a: Ship, b: Ship) -> bool:
+        """Vex and players fight; with PvP on, players fight each other too."""
+        return a is not b and self._hostile_kind(a.kind, b)
+
+    def _hostile_kind(self, kind: int, b: Ship) -> bool:
+        return kind != b.kind or (self.pvp and kind == PLAYER and b.is_player)
+
+    def _muzzle(self, s: Ship, section: int) -> V.Vec:
+        """Where a weapon in `section` fires from: the nose, or out on the
+        flank / spine / belly it is mounted on."""
+        f, r = s.frame, s.radius
+        side = {SEC_PORT: V.mul(f.right, -0.55 * r), SEC_STBD: V.mul(f.right, 0.55 * r),
+                SEC_DORSAL: V.mul(f.up, 0.35 * r), SEC_VENTRAL: V.mul(f.up, -0.35 * r)}
+        off = V.mul(f.fwd, r if section == SEC_FORE else 0.35 * r)
+        return V.add(s.pos, V.add(off, side.get(section, V.ZERO)))
+
+    def _fire_laser(self, s: Ship, section: int = SEC_FORE, spec: LaserSpec = _PULSE) -> None:
+        best, best_ang = self._gimbal_target(s, spec.range), 1e9
+        for o in ([] if best is not None else self.ships.values()):
+            if o is s or not o.in_space or not self._hostile_to(s, o) \
+                    or not self.near(s, o.sx, o.sy):
+                continue
+            rel = self.rel(s, o)
+            d = V.length(rel)
+            if d > spec.range or V.dot(rel, s.frame.fwd) <= 0:
+                continue
+            ang = math.degrees(V.angle_between(s.frame.fwd, rel))
+            cone = LASER_ASSIST_DEG + math.degrees(math.atan2(o.radius, d))
+            if ang <= cone and ang < best_ang:
+                best, best_ang = o, ang
+        muzzle = self._muzzle(s, section)
+        team = FX.TEAM_PLAYER if s.is_player else FX.TEAM_VEX
+        bolt = Bolt(self._alloc_id(), s.id, team, s.sx, s.sy, muzzle, s.frame.fwd, 0,
+                    V.ZERO, None, spec=spec)
+        st = self.players.get(s.id) if s.is_player else None
+        if st is not None:
+            st.combat["shots"] += 1
+            st.combat["on_target"] += best is not None
+        if best is not None:
+            rel = self.rel(s, best)
+            d = V.length(rel)
+            k = 0.0 if d <= spec.full else min(1.0, (d - spec.full) / (spec.range - spec.full))
+            thermal = spec.thermal - (spec.thermal - spec.thermal_far) * k
+            bolt.target = best.id
+            bolt.offset = V.mul(V.norm(rel), -best.radius * 0.6)    # the near side
+            bolt.dmg = Damage(thermal=thermal)
+            bolt.dir = self._lead_dir(V.sub(rel, V.sub(muzzle, s.pos)), best.vel, spec.speed)
+        self.bolts[bolt.id] = bolt
+
+    def _gimbal_target(self, s: Ship, reach: float = LASER_RANGE) -> Ship | None:
+        """The selected target, if the laser mounts can swivel onto it."""
+        t = self.ships.get(s.target)
+        if t is None or not t.in_space or not self._hostile_to(s, t) \
+                or not self.near(s, t.sx, t.sy):
+            return None
+        rel = self.rel(s, t)
+        d = V.length(rel)
+        if d > reach or V.dot(rel, s.frame.fwd) <= 0:
+            return None
+        cone = LASER_GIMBAL_DEG + math.degrees(math.atan2(t.radius, d))
+        return t if math.degrees(V.angle_between(s.frame.fwd, rel)) <= cone else None
+
+    @staticmethod
+    def _lead_dir(rel: V.Vec, tvel: V.Vec, speed: float) -> V.Vec:
+        """Direction to fire a bolt (world speed `speed`) from where `rel`
+        is measured so it meets a target moving at `tvel`."""
+        p = rel
+        for _ in range(3):                       # time of flight, refined
+            p = V.add(rel, V.mul(tvel, V.length(p) / speed))
+        return V.norm(p, V.norm(rel))
+
+    def _step_bolts(self) -> None:
+        turn = math.radians(BOLT_TRACK_DEG_S) * TICK
+        for b in list(self.bolts.values()):
+            step = b.spec.speed * TICK
+            t = self.ships.get(b.target) if b.target else None
+            if t is not None and t.in_space and self.near(b, t.sx, t.sy):
+                rel = self.rel(b, t)
+                # this tick's bolt motion relative to the target: a hit if
+                # that segment passes through the ship
+                move = V.sub(V.mul(b.dir, step), V.mul(t.vel, TICK))
+                if _seg_dist(rel, V.ZERO, move) <= t.radius + BOLT_HIT_PAD:
+                    del self.bolts[b.id]
+                    hit = V.add(b.pos, V.add(rel, b.offset))
+                    rep = self.damage(t, V.mul(b.dir, -1.0), b.dmg, b.owner)
+                    self._effect(b.sx, b.sy, hit, FX.SPARK, SPARK_M, rep, t.vel, t.id)
+                    continue
+                if V.dot(rel, b.dir) > 0:            # still ahead: bend toward the lead
+                    want = self._lead_dir(rel, t.vel, b.spec.speed)
+                    f = V.Frame(b.dir)
+                    f.turn_toward(want, turn)
+                    b.dir = f.fwd
+                else:
+                    b.target = 0                     # went past: a miss
+            elif b.target:
+                b.target = 0                    # target gone: flies on and fades
+            b.pos = V.add(b.pos, V.mul(b.dir, step))
+            b.travelled += step
+            self._wrap(b)
+            if b.travelled > b.spec.range * 1.2:
+                del self.bolts[b.id]
+
+    def _effect(self, sx: int, sy: int, pos: V.Vec, kind: int, size: float,
+                rep: HitReport | None = None, vel: V.Vec = V.ZERO, on: int = 0) -> None:
+        shield = rep is not None and bool(rep.flags & DK_SHIELDED)
+        self.effects.append(Effect(self._alloc_id(), sx, sy, pos, kind, size, shield, vel, on))
+
+    def _launch_rocket(self, s: Ship, spec: LauncherSpec = _POD) -> None:
+        target = 0
+        t = self.ships.get(s.target)
+        if t is not None and t.in_space and self.near(s, t.sx, t.sy) and self._hostile_to(s, t):
+            rel = self.rel(s, t)
+            if (V.length(rel) <= spec.lock_range and math.degrees(
+                    V.angle_between(s.frame.fwd, rel)) <= spec.lock_cone):
+                target = t.id
+        if not target:
+            # no lock on the selected target: lock the nearest hostile in the cone
+            best = None
+            for o in self.ships.values():
+                if o is s or not o.in_space or not self._hostile_to(s, o) \
+                        or not self.near(s, o.sx, o.sy):
+                    continue
+                rel = self.rel(s, o)
+                d = V.length(rel)
+                if d <= spec.lock_range and math.degrees(
+                        V.angle_between(s.frame.fwd, rel)) <= spec.lock_cone:
+                    if best is None or d < best[0]:
+                        best = (d, o.id)
+            target = best[1] if best else 0
+        pos = V.add(s.pos, V.mul(s.frame.fwd, s.radius + 4))
+        vel = V.add(s.vel, V.mul(s.frame.fwd, spec.launch_speed))
+        r = Rocket(self._alloc_id(), s.id, s.kind, s.sx, s.sy, pos, vel, s.vel, target,
+                   fuel=spec.burn, ttl=spec.ttl, trail=[(s.sx, s.sy, pos)], spec=spec)
+        self.rockets[r.id] = r
+
+    def _step_rockets(self) -> None:
+        for r in list(self.rockets.values()):
+            t = self.ships.get(r.target)
+            fwd = V.norm(V.sub(r.vel, r.base_vel))
+            if r.fuel > 0:
+                r.fuel -= 1
+                if t is not None and t.in_space and self.near(r, t.sx, t.sy):
+                    # pure pursuit with a turn-rate limit
+                    want = self.rel(r, t)
+                    f = V.Frame(fwd)
+                    f.turn_toward(want, math.radians(r.spec.turn) * TICK)
+                    fwd = f.fwd
+                rel_speed = min(r.spec.max_speed, V.length(V.sub(r.vel, r.base_vel))
+                                + r.spec.accel * TICK)
+                r.vel = V.add(r.base_vel, V.mul(fwd, rel_speed))
+            p0 = r.pos
+            r.trail = (r.trail + [(r.sx, r.sy, p0)])[-ROCKET_TRAIL:]
+            step = V.mul(r.vel, TICK)
+            r.ttl -= 1
+            hit = None
+            for o in self.ships.values():
+                if (o.id == r.owner or not self._hostile_kind(r.faction, o)
+                        or not o.in_space or not self.near(r, o.sx, o.sy)):
+                    continue
+                # in the rocket's frame: segment 0 -> step against the ship
+                if _seg_dist(self.rel(r, o), V.ZERO, step) <= o.radius + r.spec.fuse:
+                    hit = o
+                    break
+            r.pos = V.add(p0, step)
+            if hit is not None:
+                del self.rockets[r.id]
+                dmg = Damage(thermal=0.0, kinetic=r.spec.kinetic, explosive=r.spec.explosive)
+                rep = self.damage(hit, V.mul(self.rel(r, hit), -1.0), dmg, r.owner)
+                self._effect(r.sx, r.sy, r.pos, FX.BLAST, r.spec.blast, rep, hit.vel, hit.id)
+                continue
+            self._wrap(r)
+            if r.ttl <= 0:
+                del self.rockets[r.id]
+                self._effect(r.sx, r.sy, r.pos, FX.BLAST, r.spec.blast * 0.7)
+
+    def damage(self, target: Ship, from_world: V.Vec, dmg: Damage, attacker: int) -> HitReport | None:
+        """Apply a damage packet arriving from world direction from_world
+        (target -> source). Shields soak it first."""
+        if not target.in_space:
+            return None
+        if (self.pvp and target.is_player and attacker != target.id
+                and attacker in self.players and self.in_safe_zone(target)):
+            if self.ticks - self.safe_warned.get(attacker, -10_000) >= 50:
+                self.safe_warned[attacker] = self.ticks
+                self.send(attacker, P.Msg(Channel.HAIL, "Waypoint control: no fighting "
+                                          f"within {SAFE_ZONE / 1000:.0f} km of the station."))
+            return None
+        sec = section_hit(target.frame.to_body(from_world))
+        target.last_hit = self.ticks
+        if attacker in self.players and attacker != target.id:
+            self.players[attacker].combat["hits"] += 1
+        if target.is_player and target.id in self.players:
+            self.players[target.id].combat["hit_by"] += 1
+        target.shield_cd = SHIELD_DELAY
+        shielded = 0
+        total = dmg.thermal + dmg.kinetic + dmg.explosive
+        if target.shield > 0 and total > 0:
+            soak = min(target.shield, total)
+            target.shield -= soak
+            dmg = dmg.scaled((total - soak) / total)
+            shielded = DK_SHIELDED
+        if dmg.thermal + dmg.kinetic + dmg.explosive <= 1e-9:
+            rep = HitReport(sec, dmg.flags | shielded)
+        else:
+            rep = target.hull.apply(sec, dmg)
+            rep.flags |= shielded
+        self._after_damage(target, rep, attacker)
+        return rep
+
+    def _after_damage(self, target: Ship, rep: HitReport, attacker: int | None) -> None:
+        if attacker is not None:
+            self.broadcast_near(target, P.Event(
+                EventKind.HIT, target.id, (rep.flags << 8) | rep.section))
+        if target.is_player:
+            for m in rep.lost:
+                self.send(target.id, P.Msg(
+                    Channel.SYSTEM, f"{PARTS[m.part].name} ({SECTION_NAMES[m.section]}) "
+                                    f"offline!"))
+        if target.hull.dead and target.id in self.ships and not target.destroyed_ticks:
+            self._destroy(target, attacker or 0)
+
+    def _destroy(self, target: Ship, killer: int) -> None:
+        self._effect(target.sx, target.sy, target.pos, FX.DEATH,
+                     target.radius * DEATH_SCALE, vel=target.vel)
+        self.broadcast_near(target, P.Event(EventKind.DESTROYED, target.id, killer & 0xFFFF))
+        if killer in self.players and killer != target.id:
+            self.players[killer].combat["kills"] += 1
+        if target.is_player and target.id in self.players:
+            self.players[target.id].combat["deaths"] += 1
+        if target.is_player:
+            target.destroyed_ticks = RESPAWN_TICKS
+            target.vel = V.ZERO
+            target.set_speed = 0.0
+            target.warp = False
+            target.course = None
+            target.docked = None
+            target.orbit = None
+            target.dock_req = None
+            if target.cargo:
+                target.cargo.clear()             # the hold goes down with the ship
+                self._cargo_changed(target)
+            self.send(target.id, P.Msg(Channel.SYSTEM,
+                                       f"Ship lost: {target.hull.cause}. Insurance "
+                                       f"covers a new one."))
+            return
+        del self.ships[target.id]
+        for s in self.ships.values():
+            if s.target == target.id:
+                s.target = 0
+        if target.training:
+            owner = target.owner if target.owner in self.ships else None
+            if owner is not None:
+                self.training_timers[owner] = TRAINING_RESPAWN_TICKS
+                self.send(owner, P.Msg(Channel.HAIL, "Waypoint control: drone down. "
+                                       "Next one in 20 s."))
+            return
+        key = (target.sx, target.sy)
+        if target.garrison is not None:
+            key = (target.garrison[0], target.garrison[1])
+            self.vex_timers.setdefault(key, VEX_RESPAWN_TICKS)
+        if killer in self.players:
+            amount = BOUNTY + self.rng.randint(-BOUNTY_SPREAD, BOUNTY_SPREAD)
+            c = Cache(self._alloc_id(), target.sx, target.sy, target.pos,
+                      V.mul(target.vel, CACHE_DRIFT), amount)
+            self.caches[c.id] = c
+            self.send(killer, P.Msg(Channel.SYSTEM,
+                                    f"Vex destroyed: it left {amount} credits. Fly through to collect."))
+            self._credit_kill(killer, target)
+
+    # ---- missions
+    def assign_mission(self, pid: int) -> None:
+        st = self.players[pid]
+        s = self.ships[pid]
+        self.activate_around(s.sx, s.sy, MISSION_RING)
+        posts: dict[tuple[int, int, int], int] = {}
+        for v in self.ships.values():
+            if v.garrison is not None and not v.destroyed \
+                    and max(abs(v.garrison[0] - s.sx), abs(v.garrison[1] - s.sy)) <= MISSION_RING:
+                posts[v.garrison] = posts.get(v.garrison, 0) + 1
+        if not posts:
+            st.mission = None
+            st.mission_retry = MISSION_RETRY_TICKS
+            return
+
+        def key(g):
+            info = self.galaxy.sector(g[0], g[1])
+            return (V.length(self.rel_to(s, g[0], g[1], info.bodies[g[2]].arrival)), g)
+        g = min(posts, key=key)
+        need = min(MISSION_MAX_KILLS, posts[g])
+        st.mission = Mission((g[0], g[1]), g[2], need)
+        info = self.galaxy.sector(g[0], g[1])
+        self.send(pid, P.Msg(Channel.MISSION,
+                             f"PATROL ORDERS: Destroy {need} Vex at {body_name(info, g[2])}, "
+                             f"sector {g[0]},{g[1]}. Set course on the map."))
+
+    def _credit_kill(self, pid: int, vex: Ship) -> None:
+        st = self.players[pid]
+        m = st.mission
+        if m is None or vex.garrison != (m.sector[0], m.sector[1], m.body):
+            return
+        m.progress += 1
+        if m.progress < m.required:
+            self.send(pid, P.Msg(Channel.MISSION,
+                                 f"Patrol progress: {m.progress}/{m.required} Vex destroyed."))
+            return
+        st.missions_done += 1
+        ship = self.ships[pid]
+        for w in ship.weapons:                   # the patrol bonus: launchers reloaded
+            if w.ammo is not None:
+                w.mag, w.reload = LAUNCHERS[w.part].mag, 0
+        self.pay(pid, MISSION_PAY, CreditReason.MISSION,
+                 f"MISSION COMPLETE: {MISSION_PAY} cr paid. Launchers reloaded.")
+        st.mission = None
+        st.mission_retry = MISSION_RETRY_TICKS
+
+
+# ---- helpers ---------------------------------------------------------------
+
+def ladder_step(cur: float, up: bool, cap: float) -> float:
+    """Next / previous sublight ladder step from cur, never above cap. The
+    cap itself is the top step."""
+    if up:
+        for v in SPEED_LADDER:
+            if v > cur + 1e-6:
+                return min(v, cap) if cap > cur else cur
+        return min(cap, cur) if cap < cur else cap
+    best = 0.0
+    for v in SPEED_LADDER:
+        if v < min(cur, cap) - 1e-6:
+            best = v
+    return best
+
+
+def stop_distance(v: float, accel: float) -> float:
+    """Distance flight assist needs to stop from v (decel = accel + SPEED_K v)."""
+    k = SPEED_K
+    if accel <= 0:
+        return v / k
+    return v / k - accel / (k * k) * math.log1p(k * v / accel)
+
+
+def brake_speed(dist: float, accel: float) -> float:
+    """Highest speed from which the ship can still stop within dist."""
+    if dist <= 0:
+        return 0.0
+    lo, hi = 0.0, 1e13
+    for _ in range(60):
+        mid = (lo + hi) / 2
+        if stop_distance(mid, accel) <= dist:
+            lo = mid
+        else:
+            hi = mid
+    return lo
+
+
+def _seg_dist(p: V.Vec, a: V.Vec, b: V.Vec) -> float:
+    """Distance from point p to segment a-b (swept rocket hits)."""
+    ab = V.sub(b, a)
+    L2 = V.dot(ab, ab)
+    u = 0.0 if L2 == 0 else max(0.0, min(1.0, V.dot(V.sub(p, a), ab) / L2))
+    return V.dist(p, V.add(a, V.mul(ab, u)))

@@ -1,0 +1,535 @@
+"""Server-side sprite rendering (numpy, Pillow).
+
+The calculator only blits. The server renders models and textures here in
+full colour, picks the best 16 colours of the client's palette for each
+sprite and encodes it at 4 bits per pixel (PROTOCOL.md "SPRITE").
+
+Palette indices: 0-19 are the UI colours, 20-255 the art palette, which
+the active asset set defines (``defaults.ART_PALETTE`` unless the player's
+asset pack brings its own; PALETTE tells the client).
+"""
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+from functools import lru_cache
+
+import numpy as np
+from PIL import Image
+
+from .protocol import ART_BASE, MAX_SPRITE_DIM, NUM_COLORS, SPRITE_COLORS
+
+# UI palette (indices 0-19), as in the client's render.c
+UI_RGB = (
+    (0, 0, 10), (255, 255, 255), (70, 74, 96), (150, 156, 176), (255, 224, 72),
+    (255, 140, 24), (240, 48, 48), (72, 224, 104), (96, 208, 255), (48, 96, 220),
+    (150, 72, 220), (12, 20, 48), (110, 16, 24), (24, 96, 48), (140, 96, 56),
+    (230, 96, 200), (16, 36, 88), (24, 96, 128), (150, 200, 255), (60, 24, 96),
+)
+SPACE_RGB = np.array(UI_RGB[0], np.float32)
+
+
+# --------------------------------------------------------------------------
+# palettes
+# --------------------------------------------------------------------------
+class Palette:
+    """A full 256-entry palette (UI colours + art palette) and a fast
+    nearest-colour lookup over its art entries."""
+
+    def __init__(self, art: np.ndarray) -> None:
+        art = np.asarray(art, np.int32).reshape(-1, 3)
+        assert len(art) == 256 - ART_BASE
+        self.art = art
+        self.rgb = np.zeros((256, 3), np.int32)
+        self.rgb[:NUM_COLORS] = UI_RGB
+        self.rgb[ART_BASE:] = art
+        self.lut = _lut(art.astype(np.uint8).tobytes())
+
+    def nearest(self, rgb: np.ndarray) -> np.ndarray:
+        """(..., 3) RGB 0-255 -> art palette indices (20-255)."""
+        q = np.clip(np.rint(np.asarray(rgb, np.float32)), 0, 255).astype(np.int32) >> 3
+        return self.lut[(q[..., 0] << 10) | (q[..., 1] << 5) | q[..., 2]]
+
+
+@lru_cache(maxsize=16)
+def _lut(art_bytes: bytes) -> np.ndarray:
+    """RGB (5 bits per channel) -> nearest art palette index."""
+    art = np.frombuffer(art_bytes, np.uint8).reshape(-1, 3).astype(np.int32)
+    lv = (np.arange(32) * 255 + 15) // 31
+    r, g, b = np.meshgrid(lv, lv, lv, indexing="ij")
+    rgb = np.stack([r, g, b], -1).reshape(-1, 3)
+    out = np.empty(len(rgb), np.uint8)
+    w = np.array([3, 4, 2])                  # green matters most to the eye
+    for i in range(0, len(rgb), 4096):
+        d = (((rgb[i:i + 4096, None, :] - art[None]) ** 2) * w).sum(-1)
+        out[i:i + 4096] = np.argmin(d, axis=1) + ART_BASE
+    return out
+
+
+# --------------------------------------------------------------------------
+# images
+# --------------------------------------------------------------------------
+@dataclass
+class RGBA:
+    """A rendered image before quantisation. Pixel (0, 0) shows at screen
+    (x0, y0); each pixel covers 2^scale_log2 screen pixels square."""
+    rgb: np.ndarray           # (h, w, 3) float 0-255
+    alpha: np.ndarray         # (h, w) float 0-1
+    x0: int
+    y0: int
+    scale_log2: int
+
+
+@dataclass
+class Sprite4:
+    """A quantised sprite: up to 16 palette indices and a nibble image."""
+    colors: list[int]
+    nib: np.ndarray           # (h, w) uint8 0-15
+    mask: np.ndarray          # (h, w) bool
+    x0: int
+    y0: int
+    scale_log2: int
+
+    def encode(self) -> bytes:
+        return encode_rle4(self.colors, self.nib, self.mask)
+
+
+def quantize_sprite(img: RGBA, pal: Palette, threshold: float = 0.5) -> Sprite4 | None:
+    """Crop to the opaque pixels and map them onto at most 16 colours of
+    the art palette (median cut, then the nearest palette entries)."""
+    mask = img.alpha >= threshold
+    ys = np.flatnonzero(mask.any(1))
+    xs = np.flatnonzero(mask.any(0))
+    if not len(ys):
+        return None
+    y0, y1, x0, x1 = ys[0], ys[-1] + 1, xs[0], xs[-1] + 1
+    mask = mask[y0:y1, x0:x1]
+    rgb = img.rgb[y0:y1, x0:x1]
+    s = 1 << img.scale_log2
+    px = np.clip(rgb[mask], 0, 255)
+    idx = pal.nearest(px)
+    uniq = np.unique(idx)
+    if len(uniq) > SPRITE_COLORS:
+        q = Image.fromarray(px.astype(np.uint8).reshape(1, -1, 3), "RGB").quantize(
+            SPRITE_COLORS, method=Image.Quantize.MEDIANCUT)
+        cent = np.array(q.getpalette()[:3 * SPRITE_COLORS], np.int32).reshape(-1, 3)
+        uniq = np.unique(pal.nearest(cent))
+    cand = pal.rgb[uniq].astype(np.float32)
+    d = (((px[:, None, :] - cand[None]) ** 2) * np.array([3, 4, 2], np.float32)).sum(-1)
+    pick = np.argmin(d, axis=1)
+    nib = np.zeros(mask.shape, np.uint8)
+    nib[mask] = pick
+    used = np.unique(pick)                       # drop candidates nobody uses
+    remap = np.zeros(len(uniq), np.uint8)
+    remap[used] = np.arange(len(used))
+    nib[mask] = remap[nib[mask]]
+    return Sprite4([int(uniq[i]) for i in used], nib, mask,
+                   img.x0 + int(x0) * s, img.y0 + int(y0) * s, img.scale_log2)
+
+
+# --------------------------------------------------------------------------
+# 4-bit run-length encoding
+# --------------------------------------------------------------------------
+FILL_MIN = 6              # runs this long become fill segments
+
+
+def encode_rle4(colors: list[int], nib: np.ndarray, mask: np.ndarray) -> bytes:
+    """u8 ncolors, ncolors x u8 palette index, then rows of
+    {u8 nseg, nseg x {u8 skip, u8 code, data}}: code 1-127 = that many
+    literal pixels packed two per byte (first in the high nibble),
+    0x80 | n = n pixels of the colour in the low nibble of the next byte."""
+    if not 1 <= len(colors) <= SPRITE_COLORS:
+        raise ValueError("1-16 colours")
+    h, w = nib.shape
+    out = bytearray([len(colors)]) + bytes(colors)
+    for y in range(h):
+        row, m = nib[y], mask[y]
+        segs = bytearray()
+        nseg = 0
+        cursor = 0
+        x = 0
+        while x < w:
+            if not m[x]:
+                x += 1
+                continue
+            e = x
+            while e < w and m[e]:
+                e += 1
+            i = x
+            while i < e:
+                j = i + 1
+                while j < e and row[j] == row[i] and j - i < 127:
+                    j += 1
+                if j - i >= FILL_MIN or (j - i >= 3 and (i == x or j == e)):
+                    segs += bytes((i - cursor, 0x80 | (j - i), int(row[i])))
+                    nseg += 1
+                    cursor = i = j
+                    continue
+                k = i                         # literal up to the next long run
+                while k < e and k - i < 127:
+                    r = k + 1
+                    while r < e and row[r] == row[k] and r - k < FILL_MIN:
+                        r += 1
+                    if r - k >= FILL_MIN:
+                        break
+                    k += 1
+                if k == i:
+                    k = i + 1
+                lit = [int(v) for v in row[i:k]]
+                if len(lit) & 1:
+                    lit.append(0)
+                segs += bytes((i - cursor, k - i))
+                segs += bytes((lit[t] << 4) | lit[t + 1] for t in range(0, len(lit), 2))
+                nseg += 1
+                cursor = i = k
+            x = e
+        if nseg > 255:
+            raise ValueError("too many segments in a row")
+        out.append(nseg)
+        out += segs
+    return bytes(out)
+
+
+def decode_rle4(data: bytes, w: int, h: int) -> tuple[np.ndarray, np.ndarray]:
+    """The reverse of encode_rle4: (palette index image, mask). Raises
+    ValueError on malformed data (tests, previews)."""
+    n = data[0]
+    if not 1 <= n <= SPRITE_COLORS:
+        raise ValueError("bad colour count")
+    cols = np.frombuffer(data[1:1 + n], np.uint8)
+    img = np.zeros((h, w), np.uint8)
+    mask = np.zeros((h, w), bool)
+    p = 1 + n
+    for y in range(h):
+        nseg = data[p]
+        p += 1
+        x = 0
+        for _ in range(nseg):
+            skip, code = data[p], data[p + 1]
+            p += 2
+            x += skip
+            cnt = code & 0x7F
+            if cnt == 0 or x + cnt > w:
+                raise ValueError("bad segment")
+            if code & 0x80:
+                v = data[p] & 0x0F
+                if v >= n:
+                    raise ValueError("bad colour")
+                img[y, x:x + cnt] = cols[v]
+                p += 1
+            else:
+                nb = (cnt + 1) // 2
+                packed = np.frombuffer(data[p:p + nb], np.uint8)
+                v = np.stack([packed >> 4, packed & 15], 1).reshape(-1)[:cnt]
+                if (v >= n).any():
+                    raise ValueError("bad colour")
+                img[y, x:x + cnt] = cols[v]
+                p += nb
+            mask[y, x:x + cnt] = True
+            x += cnt
+    if p != len(data):
+        raise ValueError("trailing bytes")
+    return img, mask
+
+
+# --------------------------------------------------------------------------
+# framing helpers
+# --------------------------------------------------------------------------
+SS = 2                    # supersampling per axis for meshes
+
+
+def pick_scale(extent_px: float, target: int) -> int:
+    """log2 of the blit scale so that extent_px / scale <= target."""
+    for k in range(4):
+        if extent_px / (1 << k) <= target:
+            return k
+    return 3
+
+
+def clipped_extent(x0: float, y0: float, x1: float, y1: float, view_w: int,
+                   view_h: int) -> float:
+    """Size in screen pixels of the part of a box that can be on screen (a
+    model filling the view is sized by the view, not by its far-off-screen
+    corners), so close-up sprites keep their resolution."""
+    m = 16
+    w = min(x1, view_w + m) - max(x0, -m)
+    h = min(y1, view_h + m) - max(y0, -m)
+    return max(w, h, 0.0) + 1
+
+
+def visible_window(x0: float, y0: float, x1: float, y1: float, s: int,
+                   view_w: int, view_h: int) -> tuple[int, int, int, int]:
+    """Screen box [x0, x1) x [y0, y1) clipped to the view (plus a margin),
+    snapped to the scale grid: the top-left (gx0, gy0) in screen pixels and
+    the size (gw, gh) in sprite pixels."""
+    m = 2 * s
+    cx0 = max(math.floor(x0), -m)
+    cy0 = max(math.floor(y0), -m)
+    cx1 = min(math.ceil(x1), view_w + m)
+    cy1 = min(math.ceil(y1), view_h + m)
+    gx0 = cx0 - (cx0 % s)
+    gy0 = cy0 - (cy0 % s)
+    gw = max(0, -(-(cx1 - gx0) // s))
+    gh = max(0, -(-(cy1 - gy0) // s))
+    return gx0, gy0, min(gw, MAX_SPRITE_DIM), min(gh, MAX_SPRITE_DIM)
+
+
+def _downsample(rgb: np.ndarray, cov: np.ndarray, f: int) -> tuple[np.ndarray, np.ndarray]:
+    """Box-filter an f x supersampled image: colour averaged over covered
+    samples, alpha = covered fraction."""
+    h, w = cov.shape[0] // f, cov.shape[1] // f
+    c = cov[:h * f, :w * f].reshape(h, f, w, f).astype(np.float32)
+    n = c.sum((1, 3))
+    s = (rgb[:h * f, :w * f] * c.reshape(h * f, w * f, 1)).reshape(h, f, w, f, 3).sum((1, 3))
+    out = np.where(n[..., None] > 0, s / np.maximum(n, 1)[..., None], 0.0)
+    return out, n / (f * f)
+
+
+# --------------------------------------------------------------------------
+# meshes
+# --------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Material:
+    rgb: tuple[int, int, int]
+    spec: float = 0.25        # specular strength
+    emit: float = 0.0         # 1 = unlit (lights, engine glow)
+
+
+AMBIENT = 0.22
+DIFFUSE = 0.95
+SHININESS = 24.0
+
+
+def shade(base: np.ndarray, n: np.ndarray, light: np.ndarray, spec: float, emit: float,
+          ) -> np.ndarray:
+    """Lit colour for unit normals n (..., 3) in camera space (z into the
+    screen), light = unit vector toward the light."""
+    lam = np.clip((n * light).sum(-1), 0.0, 1.0)
+    view = np.array([0.0, 0.0, -1.0], np.float32)
+    hv = light + view
+    hv = hv / max(np.linalg.norm(hv), 1e-6)
+    sp = np.clip((n * hv).sum(-1), 0.0, 1.0) ** SHININESS * spec * 255.0
+    lit = base * (AMBIENT + DIFFUSE * lam)[..., None] + sp[..., None]
+    if emit:
+        lit = lit * (1.0 - emit) + base * emit
+    return lit
+
+
+def _clip_segment(a, b, w: int, h: int):
+    """(x, y, z) segment cut to the box [-1, w] x [-1, h] (Liang-Barsky), so a
+    line ending far off screen near the camera costs only its visible part."""
+    t0, t1 = 0.0, 1.0
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    for p, q in ((-dx, a[0] + 1), (dx, w - a[0]), (-dy, a[1] + 1), (dy, h - a[1])):
+        if p == 0:
+            if q < 0:
+                return None
+            continue
+        r = q / p
+        if p < 0:
+            t0 = max(t0, r)
+        else:
+            t1 = min(t1, r)
+        if t0 > t1:
+            return None
+
+    def at(t):
+        return tuple(a[i] + (b[i] - a[i]) * t for i in range(3))
+    return at(t0), at(t1)
+
+
+def mesh_rgba(tris: list, lines: list, light: np.ndarray, view_w: int, view_h: int,
+              target: int) -> RGBA | None:
+    """Rasterise projected triangles with a z-buffer, 2x2 supersampled,
+    lighting every sample from its interpolated normal (smooth shading
+    within creases, flat across them).
+
+    tris:  ((x, y, z) x 3 screen pixels + depth, (n) x 3 camera-space unit
+            normals, Material)
+    lines: ((x, y, z) x 2, rgb), drawn over the faces they lie on
+    """
+    pts = [p for t in tris for p in t[0]] + [p for ln in lines for p in ln[0]]
+    if not pts:
+        return None
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+    k = pick_scale(clipped_extent(x0, y0, x1, y1, view_w, view_h), target)
+    s = 1 << k
+    gx0, gy0, gw, gh = visible_window(x0, y0, x1 + 1, y1 + 1, s, view_w, view_h)
+    if gw <= 0 or gh <= 0:
+        return None
+    W, H = gw * SS, gh * SS
+    rgb = np.zeros((H, W, 3), np.float32)
+    zb = np.full((H, W), np.inf, np.float32)
+    f = SS / s
+
+    def grid(p):
+        return ((p[0] - gx0) * f, (p[1] - gy0) * f, p[2])
+
+    for (pa, pb, pc), (na, nb, nc), mat in tris:
+        a, b, c = grid(pa), grid(pb), grid(pc)
+        area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+        if abs(area) < 1e-9:
+            continue
+        bx0 = max(0, int(math.floor(min(a[0], b[0], c[0]))))
+        bx1 = min(W - 1, int(math.ceil(max(a[0], b[0], c[0]))))
+        by0 = max(0, int(math.floor(min(a[1], b[1], c[1]))))
+        by1 = min(H - 1, int(math.ceil(max(a[1], b[1], c[1]))))
+        if bx0 > bx1 or by0 > by1:
+            continue
+        gx = np.arange(bx0, bx1 + 1, dtype=np.float32) + 0.5
+        gy = np.arange(by0, by1 + 1, dtype=np.float32)[:, None] + 0.5
+        w0 = ((b[0] - gx) * (c[1] - gy) - (b[1] - gy) * (c[0] - gx)) / area
+        w1 = ((c[0] - gx) * (a[1] - gy) - (c[1] - gy) * (a[0] - gx)) / area
+        w2 = 1.0 - w0 - w1
+        inside = (w0 >= -1e-4) & (w1 >= -1e-4) & (w2 >= -1e-4)
+        if not inside.any():
+            continue
+        z = w0 * a[2] + w1 * b[2] + w2 * c[2]
+        sub = zb[by0:by1 + 1, bx0:bx1 + 1]
+        sel = inside & (z < sub)
+        if not sel.any():
+            continue
+        sub[sel] = z[sel]
+        n = (w0[sel, None] * np.asarray(na, np.float32) + w1[sel, None] * np.asarray(nb, np.float32)
+             + w2[sel, None] * np.asarray(nc, np.float32))
+        n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-6)
+        base = np.asarray(mat.rgb, np.float32)
+        rgb[by0:by1 + 1, bx0:bx1 + 1][sel] = shade(base, n, light, mat.spec, mat.emit)
+
+    for (pa, pb), col in lines:
+        a, b = grid(pa), grid(pb)
+        seg = _clip_segment(a, b, W, H)
+        if seg is None:
+            continue
+        a, b = seg
+        n = int(max(abs(b[0] - a[0]), abs(b[1] - a[1]))) + 1
+        t = np.linspace(0.0, 1.0, n + 1)
+        lx = (a[0] + (b[0] - a[0]) * t).astype(np.int32)
+        ly = (a[1] + (b[1] - a[1]) * t).astype(np.int32)
+        lz = a[2] + (b[2] - a[2]) * t
+        for ox, oy in ((0, 0), (1, 0), (0, 1), (1, 1)):     # ~1 screen px wide
+            x_, y_ = lx + ox, ly + oy
+            ok = (x_ >= 0) & (x_ < W) & (y_ >= 0) & (y_ < H)
+            x_, y_, z_ = x_[ok], y_[ok], lz[ok]
+            vis = z_ <= zb[y_, x_] * 1.02 + 0.5
+            rgb[y_[vis], x_[vis]] = col
+            zb[y_[vis], x_[vis]] = np.minimum(zb[y_[vis], x_[vis]], z_[vis])
+
+    out, alpha = _downsample(rgb, np.isfinite(zb), SS)
+    return RGBA(out, alpha, gx0, gy0, k)
+
+
+# --------------------------------------------------------------------------
+# spheres (planets, stars, rocks) and billboards
+# --------------------------------------------------------------------------
+def sample_equirect(tex: np.ndarray, lon: np.ndarray, lat: np.ndarray) -> np.ndarray:
+    """Bilinear lookup in an equirectangular (h, w, 3) texture; lon in
+    radians (wraps), lat -pi/2 (south) .. pi/2."""
+    h, w = tex.shape[:2]
+    u = (lon / (2 * math.pi)) % 1.0 * w - 0.5
+    v = (0.5 - lat / math.pi) * h - 0.5
+    u0 = np.floor(u).astype(np.int32)
+    v0 = np.clip(np.floor(v).astype(np.int32), 0, h - 1)
+    fu = (u - u0)[..., None]
+    fv = np.clip(v - v0, 0, 1)[..., None]
+    u0 %= w
+    u1 = (u0 + 1) % w
+    v1 = np.clip(v0 + 1, 0, h - 1)
+    top = tex[v0, u0] * (1 - fu) + tex[v0, u1] * fu
+    bot = tex[v1, u0] * (1 - fu) + tex[v1, u1] * fu
+    return top * (1 - fv) + bot * fv
+
+
+def sphere_rgba(cx: float, cy: float, r: float, tex: np.ndarray, to_world: np.ndarray,
+                light: np.ndarray | None, view_w: int, view_h: int, target: int = 128,
+                atmosphere: tuple[int, int, int] | None = None, glow: float = 0.0,
+                lumpy: np.ndarray | None = None) -> RGBA | None:
+    """A textured sphere of screen radius r centred on (cx, cy).
+
+    tex: equirectangular RGB texture in the body's own frame; to_world:
+    3x3 matrix taking camera-space directions into that frame; light: unit
+    vector (camera space) toward the light, None = self-lit (a star);
+    glow: corona out to (1 + glow) r; lumpy: per-angle radius factors (a
+    rock's outline)."""
+    ext = r * (1.0 + glow) * (1.25 if lumpy is not None else 1.0)
+    k = pick_scale(2 * ext, target)
+    s = 1 << k
+    gx0, gy0, gw, gh = visible_window(cx - ext, cy - ext, cx + ext, cy + ext, s, view_w, view_h)
+    if gw <= 0 or gh <= 0:
+        return None
+    f = 2                                       # supersample the silhouette
+    X = (gx0 + (np.arange(gw * f) + 0.5) * s / f - cx) / r
+    Y = (gy0 + (np.arange(gh * f)[:, None] + 0.5) * s / f - cy) / r
+    X, Y = np.broadcast_to(X, (gh * f, gw * f)), np.broadcast_to(Y, (gh * f, gw * f))
+    d2 = X * X + Y * Y
+    rad = np.ones_like(d2)
+    if lumpy is not None:
+        ang = (np.arctan2(Y, X) / (2 * math.pi) % 1.0) * len(lumpy)
+        i0 = np.floor(ang).astype(np.int32) % len(lumpy)
+        fr = ang - np.floor(ang)
+        rad = lumpy[i0] * (1 - fr) + lumpy[(i0 + 1) % len(lumpy)] * fr
+    q2 = d2 / (rad * rad)
+    disc = q2 < 1.0
+    z = -np.sqrt(np.clip(1.0 - q2, 0.0, 1.0))  # toward the viewer
+    n = np.stack([X / rad, -Y / rad, z], -1)
+    n /= np.maximum(np.linalg.norm(n, axis=-1, keepdims=True), 1e-6)
+    w_ = n @ to_world.T
+    lon = np.arctan2(w_[..., 1], w_[..., 0])
+    lat = np.arcsin(np.clip(w_[..., 2], -1, 1))
+    col = sample_equirect(tex, lon, lat)
+    mu = -n[..., 2]                              # cos of the view angle
+    if light is None:
+        rgb = col * (0.55 + 0.45 * mu[..., None])         # limb darkening
+    else:
+        lam = (n * light).sum(-1)
+        lit = np.clip(lam * 1.15 + 0.08, 0.0, 1.0)        # soft terminator
+        rgb = col * (0.06 + 0.94 * lit[..., None])
+        if atmosphere is not None:
+            rim = np.clip(1.0 - mu, 0, 1) ** 3 * np.clip(lam + 0.35, 0, 1)
+            rgb = rgb + np.asarray(atmosphere, np.float32) * rim[..., None] * 0.9
+    alpha = disc.astype(np.float32)
+    if glow > 0:
+        dd = np.sqrt(d2)
+        halo = np.clip(1.0 - (dd - 1.0) / glow, 0.0, 1.0) ** 2 * (~disc)
+        hc = sample_equirect(tex, np.zeros(1), np.zeros(1))[0]
+        rgb = np.where(disc[..., None], rgb, hc * halo[..., None] * 0.9)
+        alpha = np.maximum(alpha, (halo > 0.12).astype(np.float32))
+    cov = alpha >= 0.5
+    out, a = _downsample(np.clip(rgb, 0, 255), cov, f)
+    return RGBA(out, a, gx0, gy0, k)
+
+
+def billboard_rgba(tex_rgb: np.ndarray, tex_alpha: np.ndarray, cx: float, cy: float,
+                   radius: float, view_w: int, view_h: int, target: int = 128) -> RGBA | None:
+    """A flat picture scaled (bilinear) to a 2r x 2r square on (cx, cy)."""
+    d = 2.0 * radius
+    if d < 1.0:
+        return None
+    k = pick_scale(d, target)
+    s = 1 << k
+    gx0, gy0, gw, gh = visible_window(cx - radius, cy - radius, cx + radius, cy + radius,
+                                      s, view_w, view_h)
+    if gw <= 0 or gh <= 0:
+        return None
+    th, tw = tex_alpha.shape
+    u = ((gx0 + (np.arange(gw) + 0.5) * s) - (cx - radius)) / d * tw - 0.5
+    v = ((gy0 + (np.arange(gh) + 0.5) * s) - (cy - radius)) / d * th - 0.5
+    inside = ((u >= -0.5) & (u <= tw - 0.5))[None, :] & ((v >= -0.5) & (v <= th - 0.5))[:, None]
+    u = np.clip(u, 0, tw - 1)
+    v = np.clip(v, 0, th - 1)
+    u0 = np.minimum(np.floor(u).astype(np.int32), tw - 2) if tw > 1 else np.zeros(gw, np.int32)
+    v0 = np.minimum(np.floor(v).astype(np.int32), th - 2) if th > 1 else np.zeros(gh, np.int32)
+    fu = (u - u0)[None, :, None] if tw > 1 else np.zeros((1, gw, 1))
+    fv = (v - v0)[:, None, None] if th > 1 else np.zeros((gh, 1, 1))
+    u1 = np.minimum(u0 + 1, tw - 1)
+    v1 = np.minimum(v0 + 1, th - 1)
+    pre = tex_rgb * tex_alpha[..., None]                 # premultiplied
+    full = np.concatenate([pre, tex_alpha[..., None]], -1)
+    top = full[v0][:, u0] * (1 - fu) + full[v0][:, u1] * fu
+    bot = full[v1][:, u0] * (1 - fu) + full[v1][:, u1] * fu
+    px = top * (1 - fv) + bot * fv
+    a = px[..., 3] * inside
+    rgb = np.where(a[..., None] > 1e-6, px[..., :3] / np.maximum(px[..., 3:], 1e-6), 0)
+    return RGBA(rgb, a, gx0, gy0, k)

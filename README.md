@@ -1,1 +1,147 @@
 # expance-server
+
+Authoritative game server for **ExpanCE**, a multiplayer space combat /
+exploration game for the TI-84 Plus CE. The calculator client lives in
+`~/CEdev/source/expance-client`.
+
+- `PROTOCOL.md` — wire protocol 1.3 (X.Y: X = release, Y = private revision;
+  TCP 7470, little-endian framing). Source of truth; the client repo carries a
+  byte-identical copy (checked by tests).
+- `DESIGN.md` — game design: continuous space, flight and warp, power,
+  sensors, combat, credits, client assets, roadmap.
+- `SHIPS.md` — ship design system (templates + slot refit, prices), power,
+  damage model, balance numbers.
+
+Python 3.12+ with numpy and Pillow (the sprite renderer, `expance_server/raster.py`); tests also need pytest.
+
+## Layout
+
+```
+expance_server/
+  protocol.py   framing + encode/decode for every message
+  galaxy.py     lazy, deterministic 256x256 galaxy of continuous sectors
+  vec.py        3-D vectors and ship orientation frames
+  ships.py      sections, parts, frames, templates, design validation, derived stats
+  combat.py     section damage model: heat, armor, blast, modules, keel
+  view.py       server-side renderer: camera, projection, clipping, VIEW lists
+  raster.py     sprite rendering: meshes, lit spheres, billboards -> 4-bit RLE
+  sprites.py    per-client mirror of the calculator's sprite pool
+  defaults.py   the default art set (palette, ships, station, planets...), CC0
+  sim.py        10 Hz simulation: flight, warp, autopilot, power, weapons, docking, orbit,
+                Vex AI, missions, credits, client assets
+  store.py      per-pilot records: saved design + credits (JSON file)
+  policy.py     takedown strikes / repeat-infringer records + operator CLI
+  web.py        website on HTTP: home, content & IP policy, contact form
+  session.py    per-connection state machine, shipyard, VIEW flow control, rate limit,
+                idle drop; GameServer + tick loop
+  __main__.py   CLI
+tools/fakeclient.py   debugging client (protocol 1.3)
+tools/balance.py      headless duels for combat balance
+tools/dogfight.py     headless dogfight vs one Vex: AI modes, hits, track plot
+tools/viewpreview.py  render VIEW lists to PNG (dev only)
+tests/                pytest suite
+```
+
+## Run
+
+```sh
+python3 -m expance_server --host 0.0.0.0 --port 7470 --seed 7470 --max-players 16 \
+    --data-dir ./data --world alpha
+```
+
+`--data-dir` keeps pilot records, saved design and credits (`designs.json`;
+records from 1.2 that hold only a design still load). Without it, records live
+in memory only. `--world alpha` (the default) is the one-sector alpha test
+world: Earth and the Waypoint station at the centre, Vex out at the Moon and
+the L4/L5 points, PvP on (no PvP within 20 km of the station); `--world
+galaxy` is the full generated galaxy. `--training-drones 1` gives each newly
+launched ship a weak Vex drone to practise on (dev only; compose reads
+`EXPANCE_TRAINING_DRONES`, default 0, and `EXPANCE_WORLD`, default alpha;
+the client's `tools/emu.sh` turns drones on for its captures).
+
+Docker:
+
+```sh
+docker build -t expance-server:dev .
+docker run --rm -p 7470:7470 -p 80:8080 expance-server:dev
+# or
+docker compose up --build server
+```
+
+## Website, custom assets and takedowns
+
+The server also serves a small website (`--http-port`, default 8080; compose
+publishes it on host port 80, or `EXPANCE_HTTP_PORT`; `--no-http` turns it
+off):
+
+- `/`: what ExpanCE is, how the split rendering works, how to connect.
+- `/assets`: the "User-Generated Content and Intellectual Property" policy.
+- `/contact`: a form for copyright notices (the 17 U.S.C. §512(c)(3)
+  elements), counter-notices and questions. Submissions go to
+  `{data-dir}/notices.jsonl`.
+
+Operator details shown on the site: `--site-operator`, `--contact-email`,
+`--dmca-agent "Name|Address|Phone|Email"` (compose: `EXPANCE_SITE_OPERATOR`,
+`EXPANCE_CONTACT_EMAIL`, `EXPANCE_DMCA_AGENT`). `--site-url` (compose:
+`EXPANCE_SITE_URL`) is quoted in the in-game asset notice. US safe-harbor
+protection under §512(c) also requires registering a designated agent with
+the US Copyright Office (dmca.copyright.gov); put the same details in
+`--dmca-agent`.
+
+Players customise only their own ship (and their colours, which change only
+their own view). The scenery and the Vex are always the default art. A
+player's custom ship is shown to the other players near them, and uploads are
+never written to disk. Use
+`--stock-only` while recording or streaming: other players' custom ships then
+appear as default art. To act on a notice:
+
+```sh
+docker compose exec server python -m expance_server.policy strike ACE --note "N20261220-..."
+docker compose exec server python -m expance_server.policy list
+docker compose exec server python -m expance_server.policy clear ACE   # after a counter-notice
+```
+
+One strike hides that callsign's ship from everyone else, effective within a
+second. Three strikes, or `suspend`, refuse the callsign's pack outright
+(repeat infringer). Callsigns are not authenticated yet, so a strike follows the
+name.
+
+## Fake client
+
+```sh
+python3 tools/fakeclient.py --duration 5
+python3 tools/fakeclient.py --template 3 --quiet-view --script "target; weapon; fire; wait 3; stop; bye"
+python3 tools/fakeclient.py --template 2 --quiet-view --script "course 128 128 3; wait 60; bye"
+python3 tools/fakeclient.py --interactive --quiet-view   # type: +, fire+left, warp, power sensors 4, bye
+python3 tools/fakeclient.py --assets                     # upload a test ship model
+python3 tools/fakeclient.py --no-ack --duration 3        # watch VIEW flow control (~1 VIEW/s)
+```
+
+## Tests
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install pytest
+.venv/bin/python -m pytest -q
+```
+
+## Behaviour notes (choices within the protocol)
+
+- Before WELCOME only HELLO, PING and BYE are acted on; other known client
+  types are ignored, unknown/server-direction types close the connection.
+- Trailing bytes after a message's defined fields are ignored.
+- HELLO checks in order: version → name (1–16 printable ASCII, no leading or
+  trailing space) → name in use (case-insensitive) → server full.
+- A truncated payload of a known type closes the connection (no REJECT).
+- Before launch (in the shipyard) flight messages are ignored; DESIGN after
+  launch is refused with a DESIGN_RESULT.
+- A pilot's training drone is removed when the pilot disconnects.
+- WARP, COURSE and design refusals are reported as MESSAGE channel 0 /
+  DESIGN_RESULT text. POWER_SET for life support or an unknown system is
+  ignored.
+- ASSET and ASSET_MANIFEST are accepted any time after WELCOME (normally right
+  after it, before DESIGN). A model with an out-of-range edge gets ASSET_RESULT
+  ok=0; one over the size limits is malformed and closes the connection.
+- EVENT docked `a` is the station's index in the current SECTOR body list.
+- LONGSCAN covers a (2r+1)² block around the ship (clipped at the galaxy
+  edge, own sector included); r = 1, 2 with sensors at ≥ 50 %, 3 with a sensor
+  array; 1 s cooldown.

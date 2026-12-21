@@ -1,0 +1,266 @@
+"""The alpha world (one sector, Earth + Waypoint station, PvP), the weapon
+and shield line-up, credit caches and refitting while docked."""
+import pytest
+
+from expance_server import protocol as P
+from expance_server import ships as SH
+from expance_server import sim as S
+from expance_server import vec as V
+from expance_server.combat import Damage
+from expance_server.galaxy import EARTH_R, HOME, MOON_DIST, Galaxy
+from expance_server.protocol import Action, BodyKind, ContactKind, CreditReason, EventKind
+from expance_server.ships import PartId
+
+from tests.test_sim import PATROL, ahead, clear_vex, dock, events, kill, pilot, run, texts
+
+
+@pytest.fixture
+def alpha():
+    return S.Sim(Galaxy(7470, "alpha"))
+
+
+def undock_to(sim, s, pos):
+    s.docked, s.orbit, s.course = None, None, None
+    s.pos, s.vel, s.set_speed = pos, V.ZERO, 0.0
+
+
+# ---- the world ------------------------------------------------------------
+
+def test_alpha_is_one_sector_with_earth_at_the_centre(alpha):
+    g = alpha.galaxy
+    assert g.single and g.valid(*HOME)
+    assert not g.valid(HOME[0] + 1, HOME[1]) and not g.valid(HOME[0], HOME[1] - 1)
+    info = g.sector(*HOME)
+    names = {b.name: b for b in info.bodies}
+    earth, station = names["Earth"], names["Waypoint"]
+    assert earth.kind == BodyKind.PLANET and earth.pos == (0.0, 0.0, 0.0)
+    assert earth.radius == EARTH_R
+    assert station.kind == BodyKind.STATION
+    assert V.length(station.pos) == pytest.approx(3 * EARTH_R)      # high orbit
+    assert names["Moon"].kind == BodyKind.PLANET
+    assert V.length(names["Moon"].pos) == pytest.approx(MOON_DIST, rel=0.01)
+    assert g.nearest_station(*HOME)[2] is station
+
+
+def test_vex_garrisons_are_far_from_the_station(alpha):
+    info = alpha.galaxy.sector(*HOME)
+    _, station = info.stations()[0]
+    assert info.garrisons
+    for gar in info.garrisons:
+        assert V.dist(gar.pos, station.pos) > 300_000_000.0         # > 300,000 km
+    pid, s = pilot(alpha)
+    vex = [o for o in alpha.ships.values() if o.kind == ContactKind.HOSTILE]
+    assert len(vex) == sum(g.count for g in info.garrisons)
+    assert min(V.dist(v.pos, station.pos) for v in vex) > 300_000_000.0
+
+
+def test_course_names_the_body(alpha):
+    pid, s = pilot(alpha)
+    info = alpha.galaxy.sector(*HOME)
+    moon = next(i for i, b in enumerate(info.bodies) if b.name == "Moon")
+    assert S.body_name(info, moon) == "Moon"
+
+
+def test_alpha_garrison_respawns_only_when_nobody_is_near(alpha):
+    pid, s = pilot(alpha)
+    info = alpha.galaxy.sector(*HOME)
+    g = info.garrisons[0]
+    mine = [o for o in alpha.ships.values() if o.garrison == (HOME[0], HOME[1], g.body)]
+    undock_to(alpha, s, V.add(g.pos, (20_000.0, 0.0, 0.0)))    # parked at the garrison
+    for v in mine:
+        del alpha.ships[v.id]
+    alpha.vex_timers[HOME] = 1
+    run(alpha, 3)
+    assert not [o for o in alpha.ships.values() if o.garrison == (HOME[0], HOME[1], g.body)]
+    undock_to(alpha, s, info.stations()[0][1].pos)                 # gone home
+    for _ in range(g.count):                                       # one per timer
+        alpha.vex_timers[HOME] = 1
+        run(alpha, 1)
+    assert len([o for o in alpha.ships.values()
+                if o.garrison == (HOME[0], HOME[1], g.body)]) == g.count
+
+
+def test_galaxy_world_is_pve():
+    sim = S.Sim(Galaxy(7470))
+    assert not sim.pvp
+
+
+# ---- PvP --------------------------------------------------------------------
+
+def duel(alpha, gap=2000.0):
+    """Two pilots well clear of the station, A looking at B."""
+    clear_vex(alpha)
+    a, sa = pilot(alpha, name="A")
+    b, sb = pilot(alpha, name="B")
+    far = (MOON_DIST * 0.5, -MOON_DIST * 0.5, 0.0)
+    undock_to(alpha, sa, far)
+    sa.frame = V.Frame((1.0, 0.0, 0.0))
+    undock_to(alpha, sb, V.add(far, (gap, 0.0, 0.0)))
+    sa.target = b
+    return a, sa, b, sb
+
+
+def test_players_can_damage_each_other_in_alpha(alpha):
+    a, sa, b, sb = duel(alpha)
+    assert alpha.pvp and alpha._hostile_to(sa, sb) and alpha._hostile_to(sb, sa)
+    sb.shield = 0.0
+    rep = alpha.damage(sb, alpha.rel(sb, sa), Damage(kinetic=10), a)
+    assert rep is not None and sb.last_hit == alpha.ticks
+
+
+def test_lasers_hit_another_player(alpha):
+    a, sa, b, sb = duel(alpha)
+    s0 = sb.shield
+    laser = next(w for w in sa.weapons if w.part in SH.LASERS)
+    sa.capacitor = sa.hull.stats.capacitor
+    assert alpha._fire(sa, laser)
+    run(alpha, 25)
+    assert sb.shield < s0 or sb.last_hit > 0
+
+
+def test_rockets_lock_and_hit_another_player(alpha):
+    a, sa, b, sb = duel(alpha, gap=3000.0)
+    pod = next(w for w in sa.weapons if w.part == PartId.ROCKET_POD)
+    pod.mag = 1
+    assert alpha._fire(sa, pod)
+    (r,) = alpha.rockets.values()
+    assert r.target == b
+    for _ in range(80):
+        alpha.step()
+        if not alpha.rockets:
+            break
+    assert not alpha.rockets and sb.last_hit > 0
+
+
+def test_no_pvp_damage_near_the_station(alpha):
+    clear_vex(alpha)
+    a, sa = pilot(alpha, name="A")
+    b, sb = pilot(alpha, name="B")
+    alpha.drain(a)
+    assert alpha.in_safe_zone(sb)
+    assert alpha.damage(sb, alpha.rel(sb, sa), Damage(kinetic=50), a) is None
+    assert any("no fighting" in t for t in texts(alpha.drain(a)))
+    v = alpha.spawn_vex(sb.sx, sb.sy, ahead(sb, 3000))
+    assert alpha.damage(sb, alpha.rel(sb, v), Damage(kinetic=5), v.id) is not None
+
+
+# ---- weapons and shields ----------------------------------------------------
+
+def test_eight_weapon_and_defence_types():
+    kinds = list(SH.LASERS) + list(SH.LAUNCHERS) + list(SH.SHIELDS)
+    assert len(kinds) == 8 and len(set(kinds)) == 8
+    for pid in kinds:
+        part = SH.PARTS[pid]
+        assert part.cost > 0 and part.mass > 0 and part.power < 0      # bought, weighed, powered
+    for spec in SH.LASERS.values():
+        assert spec.energy > 0 and spec.thermal >= spec.thermal_far > 0 and spec.range > spec.full
+    for pid, spec in SH.LAUNCHERS.items():
+        assert spec.item in SH.ITEMS and SH.AMMO[pid] == spec.item
+        assert spec.mag > 0 and spec.kinetic + spec.explosive > 0
+    for spec in SH.SHIELDS.values():
+        assert spec.pool > 0 and spec.recharge > 0 and spec.draw > 0
+
+
+def test_every_new_part_fits_a_ship():
+    for pid in (PartId.BURST_LASER, PartId.BEAM_LASER, PartId.TORPEDO_TUBE,
+                PartId.DART_RACK, PartId.HEAVY_SHIELD):
+        part = SH.PARTS[pid]
+        assert part.sections                       # mountable somewhere
+
+
+def test_parts_message_fits_one_frame():
+    from expance_server.session import catalog_msgs
+    for m in catalog_msgs(None, 0):
+        assert len(P.encode(m)) <= P.MAX_FRAME + 2
+
+
+@pytest.mark.parametrize("part", list(SH.LAUNCHERS))
+def test_each_launcher_fires_its_own_round(alpha, part):
+    a, sa, b, sb = duel(alpha, gap=3000.0)
+    w = S.Weapon(part, 0, mag=1)
+    spec = SH.LAUNCHERS[part]
+    assert alpha._fire(sa, w) and w.mag == 0 and w.cooldown >= spec.cooldown
+    (r,) = alpha.rockets.values()
+    assert r.spec is spec
+
+
+@pytest.mark.parametrize("part", list(SH.LASERS))
+def test_each_laser_spends_its_energy(alpha, part):
+    a, sa, b, sb = duel(alpha)
+    spec = SH.LASERS[part]
+    idx = next(i for i, m in enumerate(sa.hull.modules) if m.part in SH.LASERS)
+    w = S.Weapon(part, idx)
+    sa.capacitor = 1000.0
+    assert alpha._fire(sa, w)
+    assert sa.capacitor == pytest.approx(1000.0 - spec.energy)
+    (bolt,) = [x for x in alpha.bolts.values() if x.owner == a]
+    assert bolt.spec is spec
+
+
+def test_heavy_shield_holds_more():
+    light = SH._d(SH.FrameId.SKIFF, (PartId.LASER, PartId.SHIELD), (PartId.ION_DRIVE, PartId.RADIATOR),
+                  (PartId.RCS,), (PartId.ARMOR,), (PartId.BRIDGE,), (PartId.FISSION,))
+    heavy = SH._d(SH.FrameId.SKIFF, (PartId.LASER, PartId.HEAVY_SHIELD),
+                  (PartId.ION_DRIVE, PartId.RADIATOR), (PartId.RCS,), (PartId.ARMOR,),
+                  (PartId.BRIDGE,), (PartId.FISSION,))
+    assert SH.derive(heavy).shields > SH.derive(light).shields
+
+
+# ---- credit caches ----------------------------------------------------------
+
+def test_vex_kill_leaves_a_cache_any_player_can_take(alpha):
+    a, sa, b, sb = duel(alpha)
+    v = alpha.spawn_vex(sa.sx, sa.sy, ahead(sa, 4000))
+    kill(alpha, v, a, sa)
+    (c,) = alpha.caches.values()
+    st_b = alpha.players[b]
+    c0 = st_b.credits
+    sb.pos = c.pos                                  # B gets there first
+    alpha.step()
+    assert not alpha.caches and st_b.credits == c0 + c.credits
+    assert [e.b for e in events(alpha.drain(b), EventKind.CREDITS)] == [CreditReason.SALVAGE]
+
+
+# ---- refit while docked -----------------------------------------------------
+
+def test_refit_in_place_keeps_dock_and_cargo(alpha):
+    clear_vex(alpha)
+    pid, s = pilot(alpha)
+    idx = dock(alpha, s)
+    s.cargo[SH.ItemId.TORPEDO] = 2
+    pod = next(w for w in s.weapons if w.part == PartId.ROCKET_POD)
+    held = s.cargo.get(SH.ItemId.ROCKET, 0) + pod.mag
+    slots = [list(x) for x in PATROL.slots]
+    fore = next(i for i, sec in enumerate(slots) if PartId.ROCKET_POD in sec)
+    slots[fore][slots[fore].index(PartId.ROCKET_POD)] = PartId.TORPEDO_TUBE
+    d = SH.Design(PATROL.frame, tuple(tuple(x) for x in slots))
+    SH.validate(d)
+    pos = s.pos
+    new = alpha.refit(pid, d)
+    assert alpha.ships[pid] is new and new.docked == idx and new.pos == pos
+    assert new.cargo is alpha.players[pid].cargo
+    assert new.cargo.get(SH.ItemId.ROCKET, 0) == held          # old magazine unloaded
+    tube = next(w for w in new.weapons if w.part == PartId.TORPEDO_TUBE)
+    assert tube.mag == 0
+    run(alpha, SH.LAUNCHERS[PartId.TORPEDO_TUBE].reload + 1)
+    assert tube.mag == 1 and new.cargo[SH.ItemId.TORPEDO] == 1
+
+
+def test_market_sells_every_round(alpha):
+    clear_vex(alpha)
+    pid, s = pilot(alpha)
+    dock(alpha, s)
+    m = alpha.trade(pid, 0, 0)
+    assert {r.item for r in m.items} == set(SH.ITEMS)
+    assert alpha.trade(pid, SH.ItemId.TORPEDO, 1).text.startswith("Bought 1")
+
+
+def test_a_cache_is_drawn_as_a_gold_chip(alpha):
+    from tests.test_sim import sprite_keys
+    a, sa, b, sb = duel(alpha)
+    v = alpha.spawn_vex(sa.sx, sa.sy, ahead(sa, 400))
+    kill(alpha, v, a, sa)
+    (c,) = alpha.caches.values()
+    c.vel = V.ZERO
+    keys = [k[0] for k in sprite_keys(alpha, a, alpha.view_msg(a))]
+    assert "cache" in keys

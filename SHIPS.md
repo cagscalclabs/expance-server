@@ -1,0 +1,314 @@
+# ExpanCE — ship design, power and damage model
+
+Status: **for review** (protocol 1.3). All numbers live in
+`expance_server/ships.py` (parts, frames, engines, templates, prices),
+`expance_server/sim.py` (power draw, flight, weapons) and
+`expance_server/combat.py` (damage). This file describes them, and
+`tests/test_ships.py`, `tests/test_sim.py` and `tests/test_combat.py` pin the
+important ones.
+
+## 1. Design system: templates + slot refit
+
+A ship is a **hull frame** with six **sections**: fore, aft, port, starboard,
+dorsal, ventral. Each section has a fixed number of slots. Every slot holds one
+**part** (or is empty). The frame sets each section's structure and base armor,
+the keel, the empty mass and the built-in capacitor.
+
+New pilots start from a **template** and may refit any slot in the shipyard.
+Everything costs **credits (cr)**. Pilots start with 15,000 cr. Commissioning
+charges the difference from the pilot's saved design: added parts (and a new
+frame) at full price, removed parts (and the old frame) refunded at 50 %.
+Relaunching the same design is free, and so is respawning (insurance).
+
+Placement rules: exactly one bridge, at least one **generator**, at least one
+**engine**. Engines go aft only. Weapons go anywhere except aft (no rear guns
+yet). The server validates everything; the client only offers parts allowed in
+the selected section. Each check returns a DESIGN_RESULT with full stats,
+price, the charge and the pilot's balance, so the calculator shows live
+numbers while you edit. A design whose nameplate draw exceeds its generators
+is allowed ("power short at full load"). Running it means managing power in
+flight.
+
+Why not a free grid? A grid needs a 2-D editor on a 320×240 screen and makes
+damage mapping fuzzy. Slots per section keep the UI one list, keep
+"damage to a section hits the modules there" exact, and still allow
+meaningful trade-offs (armor vs. guns vs. agility vs. power).
+
+Pilot records (saved design + credits) persist per pilot (JSON, keyed by
+callsign; later the OIDC subject). A saved design that no longer validates
+(catalog change) is dropped, and the pilot goes back to the templates.
+
+### Frames
+
+| Frame | Slots F/A/P/S/D/V | Structure / section | Keel | Mass | Capacitor | Price | Base armor |
+|---|---|---|---|---|---|---|---|
+| Skiff | 2/2/2/2/1/1 | 40 | 70 | 60 t | 40 PU | 1,000 cr | 8 |
+| Corvette | 3/3/2/2/2/2 | 60 | 110 | 140 t | 60 PU | 2,500 cr | 8 |
+| Vex raider (AI only) | 2/2/1/1/1/1 | 45 | 60 | 70 t | 40 PU | — | 5 |
+
+### Parts
+
+Power is the nameplate figure in PU/s: + for generators, − for the most a part
+draws.
+
+| Part | Price | Mass | Power | Where | Module HP | Effect |
+|---|---|---|---|---|---|---|
+| Bridge | 0 | 10 t | −1 | any | 30 | command + life support; lose it, lose the ship |
+| Fission reactor | 900 | 20 t | +12 | any | 30 | generator |
+| Fusion reactor | 1,500 | 25 t | +20 | any | 30 | generator |
+| Ion drive | 600 | 14 t | −4 | aft | 25 | 3.0 MN; **0.1c sublight, no warp** |
+| Fusion drive | 1,200 | 18 t | −8 | aft | 25 | 4.5 MN; **0.3c sublight, warp 2** |
+| Warp drive | 2,600 | 22 t | −12 | aft | 25 | 3.5 MN; **0.2c sublight, warp 6** |
+| RCS cluster | 400 | 4 t | −1 | any | 15 | turn rate |
+| Pulse laser | 1,400 | 6 t | −0.5 | not aft | 20 | thermal beam; 4 PU from the capacitor per shot |
+| Burst laser | 1,100 | 5 t | −0.4 | not aft | 18 | rapid light thermal bolts; 1.5 PU per shot |
+| Beam laser | 2,600 | 11 t | −1 | not aft | 24 | slow heavy thermal bolt, long reach; 12 PU per shot |
+| Rocket pod | 1,000 | 8 t | −0.5 | not aft | 20 | 4-round magazine; reloads 1 round per 3 s from the cargo hold |
+| Torpedo tube | 2,400 | 14 t | −0.5 | not aft | 24 | one heavy torpedo; reloads in 10 s |
+| Dart rack | 1,200 | 6 t | −0.5 | not aft | 18 | 8 small agile darts; 1 s per round |
+| Armor plate | 300 | 15 t | 0 | any | — | +20 armor on its section |
+| Radiator | 400 | 4 t | −0.5 | any | 12 | removes 8 heat/s from the hottest section |
+| Cargo hold | 400 | 6 t | 0 | any | 15 | carries 10 t of cargo; detonates when destroyed while it carries ammo |
+| Shield emitter | 1,800 | 8 t | −3 | any | 15 | 40-point shield that absorbs damage first |
+| Heavy shield | 4,200 | 16 t | −7 | any | 20 | 100-point shield, faster recharge |
+| Sensor array | 700 | 5 t | −2 | any | 12 | +1 ls contact range, +1 LONGSCAN radius |
+| Capacitor bank | 600 | 8 t | 0 | any | 15 | +60 PU stored power |
+
+Derived performance:
+
+- acceleration = Σ engine thrust / mass
+- sublight rating = best working engine's rating (× 0.5 if that engine is
+  below half HP) × engine power level
+- warp rating = best working warp-capable engine's factor, likewise
+- turn = min(120, 25 + 6000 × RCS / mass) °/s (25 °/s with no working RCS),
+  scaled by the RCS power level
+- cargo adds its mass: acceleration and the turn bonus above 25 °/s scale
+  by design mass / (design mass + cargo)
+
+### Weapons and shields
+
+Eight types (`ships.py LASERS / LAUNCHERS / SHIELDS`), all for sale in the
+shipyard and refittable at a docked Waypoint station. Ticks are 0.1 s.
+
+| Laser | Cooldown | PU/shot | Thermal (≤ full → at range) | Full / range | Heat/shot | Bolt speed |
+|---|---|---|---|---|---|---|
+| Pulse laser | 0.5 s | 4 | 20 → 8 | 1.0 / 3.0 km | 3 | 1.5 km/s |
+| Burst laser | 0.2 s | 1.5 | 8 → 3 | 0.7 / 2.0 km | 1.5 | 1.8 km/s |
+| Beam laser | 1.2 s | 12 | 60 → 30 | 2.0 / 4.5 km | 8 | 2.5 km/s |
+
+| Launcher | Round | Magazine | Reload/round | Cooldown | Kinetic + explosive | Top speed | Turn | Lock range / cone |
+|---|---|---|---|---|---|---|---|---|
+| Rocket pod | Homing rocket | 4 | 3 s | 1.5 s | 8 + 32 | 600 m/s | 90 °/s | 8 km / 30° |
+| Torpedo tube | Torpedo | 1 | 10 s | 3 s | 30 + 140 | 350 m/s | 25 °/s | 12 km / 20° |
+| Dart rack | Dart | 8 | 1 s | 0.3 s | 3 + 9 | 900 m/s | 180 °/s | 5 km / 40° |
+
+| Shield | Pool | Recharge | Draw while recharging |
+|---|---|---|---|
+| Shield emitter | 40 | 4 /s | 3 PU/s |
+| Heavy shield | 100 | 6 /s | 7 PU/s |
+
+Torpedoes are slow and turn badly but break a ship; darts are cheap and
+agile but need many hits; burst lasers trade reach for rate; the beam laser
+outranges everything but drains the capacitor in a few shots.
+
+### Items and cargo
+
+**Rule: everything with mass gets a realistic mass when it is added**
+(parts above in tonnes, items here in kg). `ships.py ITEMS`; a test checks
+every part, frame and item has one.
+
+| Item | Mass | Price | Station pays | Used by | Reference |
+|---|---|---|---|---|---|
+| Homing rocket | 60 kg | 50 cr | 25 cr | Rocket pod | between a 15 kg unguided 70 mm rocket and an 85 kg short-range air-to-air missile |
+| Torpedo | 500 kg | 400 cr | 200 cr | Torpedo tube | between a 150 kg medium-range air-to-air missile and a 690 kg anti-ship missile |
+| Dart | 15 kg | 15 cr | 7 cr | Dart rack | a laser-guided 70 mm rocket (about 15 kg) |
+
+- Cargo lives in **Cargo holds** (10 t each, any section). Capacity counts
+  only working holds; when a hold is knocked out, cargo beyond what the rest
+  carry is lost (heaviest items first).
+- Cargo is bought and sold at a docked Waypoint station (TRADE / MARKET;
+  the client's [y=] Supplies screen). Stations pay back half the price.
+- Cargo is saved with the pilot (`designs.json`) and lost with the ship.
+  Commissioning a design with less hold space sells the excess at half
+  price.
+- A launcher fires from its own magazine (a pod: 4 rounds) until it is
+  empty, and pulls one round per 3 s from the hold while the hold has its
+  ammo. New ships, respawns and completed patrols come with full magazines;
+  the hold is restocked only by buying (later: a synthesizer module).
+
+### Templates
+
+| Template | Layout (F / A / P / S / D / V) | Price | Mass | Gen / draw | Sublight / warp | Turn | Rockets | Armor F/A/P/S/D/V |
+|---|---|---|---|---|---|---|---|---|
+| **Skiff Patrol** (default) | LASR ARMR / FDRV COOL / RCKT RCS / HOLD ARMR / BRDG / FISN | 7,300 | 166 t | 12 / 11.5 | 0.3c / W2 | 61 | 4 + hold | 28/8/8/28/8/8 |
+| Skiff Lancer | LASR ARMR / FDRV COOL / LASR RCS / COOL ARMR / BRDG / FUSN | 8,300 | 167 t | 20 / 12 | 0.3c / W2 | 61 | 0 | 28/8/8/28/8/8 |
+| Skiff Courier | SENS ARMR / WARP COOL / LASR RCS / BATT ARMR / BRDG / FUSN | 9,200 | 174 t | 20 / 17 | 0.2c / W6 | 59 | 0 | 28/8/8/28/8/8 |
+| Corvette Warden | LASR ARMR SHLD / FDRV FDRV COOL / RCKT ARMR / RCKT ARMR / BRDG RCS / FUSN HOLD | 13,700 | 300 t | 20 / 23 | 0.3c / W2 | 45 | 8 + hold | 28/8/28/28/8/8, 40 shield |
+| Vex raider (AI) | LASR ARMR / FDRV COOL / RCKT / RCS / BRDG / FISN | — | 155 t | 12 / 11.5 | 0.3c / W2 | 64 | 4 | 25/5/5/5/5/5 |
+
+Patrol is the all-rounder and fits a new pilot's budget with room for a
+refit. Lancer trades rockets for a second laser, a second radiator and a big
+reactor. Courier is the explorer: warp 6, long sensors and a deep capacitor,
+but one gun and a light frame. Warden is the brick: slow to turn, heavy armor,
+a shield, two pods (8 rounds ready) fed from a hold, and more draw than its
+reactor at full load. "Rockets" is the rounds ready in the magazines; the
+hold starts empty (buy rockets at a station).
+
+## 2. Power
+
+Each tick the server works out what every system asks for (PU/s), at its
+power level 0–10:
+
+| System | Draw at level 10 |
+|---|---|
+| Engines | Σ drive nameplate × (0.1 + 0.9 × set speed / sublight rating) while moving, 0 at rest. In warp: × 1.5 × 2^N / 2^max. |
+| Shields | 3 per emitter while recharging, 10 % of that while full |
+| Sensors | 0.5 (bridge) + 2 per sensor array |
+| Weapons | 0.5 per online weapon (standby); lasers also take 4 PU from the capacitor per shot |
+| Cooling | 0.5 per radiator |
+| RCS | 1 per cluster |
+| Life support | 1 (always level 10) |
+
+Supply = Σ generators × (0.25 + 0.75 × health), or 0 while the generator's
+section is ≥ 150 heat (scram). Surplus charges the capacitor. A deficit drains
+it. With the capacitor empty, every system gets **ratio = supply / demand**
+(brownout, STATUS flag 0x20). A system's effect is level × ratio:
+
+- engines: sublight speed × ratio; warp factor N × ratio (drop out below 1)
+- shields: recharge rate; sensors: contact range and LONGSCAN radius
+- weapons: rate of fire (no fire below 5 %); cooling: radiator capacity
+- RCS: turn rate above the 25 °/s base
+
+Examples at level 10: a Patrol cruising at 0.3c draws ~12 PU/s against
+12. At warp 2 the fusion drive alone wants 12, so the capacitor runs dry in
+about 10 s and the ship browns out to roughly warp 1.5. Turning sensors,
+weapons, RCS and cooling down and easing the factor to 1.5 clears it. A
+generator at half HP gives 62.5 % output, which is how battle damage makes
+pilots pull power back.
+
+## 3. Damage model
+
+Every weapon deals a **damage packet** with three parts. Each interacts with
+armor, structure, heat and modules differently. **Shields** come first: a ship
+with shield points soaks the whole packet from the pool until it is empty
+(HIT flag 0x08). Shields recharge 2 s after the last hit at 4 points/s per
+emitter (× shield power).
+
+**Which section is hit?** The direction from the target toward the shooter, in
+the target's body frame. The dominant axis picks the section; port/starboard
+are weighted ×1.15 because the flanks are the largest silhouette. So which
+way you face matters: turn your armored bow to the enemy.
+
+### Thermal (lasers): heat first
+
+- Armor reflects 0.5 % per armor point (max 50 %). The rest becomes **heat**
+  in that section.
+- Armor ablates 0.25 per thermal point.
+- Below 5 armor the beam **burns through**: 0.25 structure per thermal point.
+- A section above **100 heat** is *overheated*. Its modules stop working
+  (guns, drives, RCS there go dark) and it loses 0.2 structure per second per
+  heat point over 100. Heat caps at 250.
+- Cooling: 3 heat/s passive per section, 15 %/s conduction to the four
+  adjacent sections (never to the opposite one), and radiators drain the
+  hottest section first (× cooling power).
+- Firing your own laser adds 3 heat to its section.
+
+### Explosive (rockets): blast first
+
+- Armor soaks up to 60 % of the blast and loses half of what it soaked.
+- The rest is structure damage.
+- 20 % of the blast **splashes** onto each of the four adjacent sections
+  (same armor rules).
+- 0.2 heat per blast point.
+
+### Kinetic (rocket casings now; slugs and rams later)
+
+- Armor stops at most 30 % and loses 0.2 per point. Most of it goes straight
+  to structure.
+
+### Structure, modules, keel
+
+- Structure damage in a section also damages the modules there. One random
+  module takes 70 % of it and each of the others 17.5 %. Below half HP a
+  module works at half efficiency (half fire rate, half turn contribution,
+  half engine rating); at 0 it is offline. Generators lose output smoothly
+  with HP. The player gets a message for every lost module.
+- A section at 0 structure is **breached**: everything in it is lost, and
+  further damage there overflows into the **keel**.
+- The ship is destroyed when the keel reaches 0 or the bridge is lost.
+- A destroyed Cargo hold carrying ammo detonates (30 blast in its section,
+  with splash).
+- HUD "hull %" = (keel + Σ section structure) / max, so every structural hit
+  shows. It reads 0 once the ship is destroyed.
+
+Current weapons:
+
+| Weapon | Packet | Range | Rate | Cost |
+|---|---|---|---|---|
+| Pulse laser | thermal 20 (≤1 km) → 8 (3 km) | 3 km; mounts swivel up to 12° (+ target size) onto the selected target, else aim assist 2.5°; bolt flies 1.5 km/s | 2/s (÷ weapons power) | 4 PU capacitor, +3 self-heat |
+| Rocket | kinetic 8 + explosive 32 | lock 8 km within 30°; 12 s burn, 600 m/s, 90 °/s homing | 1 per pod per 1.5 s; magazine 4, reload 1 per 3 s from the hold | 1 homing rocket (50 cr) |
+
+No weapon fires in warp, and warp needs 1 s after the last shot.
+
+### Repair
+
+Docked at a Waypoint station ([y=] within the ring + 600 m; the ship slows
+to 30 m/s first): 2 % of everything per tick, capacitor and shields refilled. Ammo is
+bought, not refilled.
+Respawn after 3 s at the nearest station with a fully repaired ship, free.
+
+## 4. Balance (headless, `tools/balance.py --seeds 10`)
+
+A scripted pilot that keeps its nose on the nearest Vex, holds 150 m/s beyond
+1.2 km and 60 m/s inside, and fires when aligned (rockets beyond 2.5 km,
+lasers inside), against the Vex AI. Skill 0.6 means the pilot steers on only
+60 % of ticks.
+
+| Matchup (skill 1.0) | Patrol | Lancer | Courier | Warden |
+|---|---|---|---|---|
+| 1 v 1, win rate | 9/10 | 10/10 | 9/10 | 10/10 |
+| 1 v 1, time to kill | ~15 s | ~19 s | ~40 s | ~11 s |
+| 1 v 1, structure left | 87 % | 82 % | 70 % | 96 % |
+| 1 v 2, wins / losses / draws | 0 / 9 / 1 | 3 / 7 / 0 | 0 / 10 / 0 | 4 / 5 / 1 |
+
+(Re-run after the dogfighting Vex AI and leading, dodgeable bolts.)
+
+Reading it:
+
+- 1 v 1 is comfortably won by every template; the Vex are a skirmish threat,
+  not a duel threat. That's intended for the first sectors.
+- Two Vex now beat a lone Skiff most of the time, and the Warden only breaks
+  even: they circle and take turns, so one is usually on the pilot's tail
+  while the other is in front. Damage taken grows
+  roughly with the square of the enemy count, and the scripted pilot never
+  evades, never manages power and never uses terrain. Real pilots should do
+  better. Groups of two or more are meant for wingmen.
+- Lasers are capacitor-bound (4 PU a shot against a 40 PU Skiff capacitor)
+  and a turning target spreads heat over several sections, so the
+  laser-only Lancer and Courier win slowly. The knobs are `LASER_ENERGY`,
+  frame capacitors, and `HEAT_BASE_DISSIPATION`.
+- Training drones (`--training-drones`) are Vex raiders that fire lasers at
+  half rate, fly at 75 % speed, evade half as often and never fire rockets.
+- `tools/dogfight.py --human` (a bot pilot with a laggy screen and a coarse
+  deadband, flying a Skiff Patrol at 150 m/s) against one full Vex: pilot 4,
+  Vex 2, time 2 over 8 seeds. Fights last 80–115 s, with the Vex circling the
+  pilot 1000–3000°. Against a training drone the bot wins in 30–42 s.
+
+Tuning knobs, all in one place each: part table (`ships.py PARTS`), engines
+(`ENGINES`), frames (`FRAMES`), economy (`START_CREDITS`, `REFUND_RATE`,
+`sim.py BOUNTY`, `MISSION_PAY`), power draw (`sim.py *_DRAW`, `GEN_FLOOR`),
+weapon constants (`sim.py LASER_*`, `ROCKET_*`, `VEX_*`), damage constants
+(`combat.py` top).
+
+## 5. Open questions for review
+
+1. **Refit location**: today only in the pre-launch shipyard. Should docking
+   at any Waypoint station open the shipyard (and spend credits there)?
+2. **Credit sinks**: ammo now costs credits; repairs are still free. Charge
+   for repairs too, or keep insurance generous while the game is small?
+3. **Firing arcs**: weapons fire along the nose only. Should port/starboard
+   mounts get side arcs (turrets later), giving a reason to place guns there?
+4. **Aft weapons**: forbidden now, for simplicity. Allow rear-facing mines or
+   rockets later?
+5. **Generator crits**: should a reactor breach have its own effect
+   (explosion), like a cargo hold full of rockets?

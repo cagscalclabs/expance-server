@@ -1,0 +1,23 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "expance-server"
+version = "0.1.0"
+description = "Authoritative game server for ExpanCE, a TI-84 Plus CE space game"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = ["numpy>=2.0", "pillow>=10"]
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+
+[project.scripts]
+expance-server = "expance_server.__main__:main"
+
+[tool.setuptools]
+packages = ["expance_server"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

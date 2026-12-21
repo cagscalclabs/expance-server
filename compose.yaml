@@ -1,0 +1,60 @@
+# ExpanCE local stack.
+#   docker compose up --build server
+# The emulated calculator (CEbox) joins the server's network namespace so the
+# calc's NAT gateway 10.0.2.2 is this container: the client connects to
+# 10.0.2.2:7470.
+name: expance
+
+services:
+  server:
+    build: .
+    image: expance-server:dev
+    # --world alpha: one sector, Earth + Waypoint station at the centre, PvP.
+    # --training-drones 1 spawns a hostile Vex drone near each newly launched
+    # ship (the emulator harness sets EXPANCE_TRAINING_DRONES=1; leave it 0 for
+    # a real deployment). Ship designs, takedown
+    # strikes (asset_policy.json) and contact-form submissions (notices.jsonl)
+    # persist in /data.
+    command: ["--host", "0.0.0.0", "--port", "7470", "--seed", "${EXPANCE_SEED:-7470}",
+              "--max-players", "${EXPANCE_MAX_PLAYERS:-16}", "--data-dir", "/data",
+              "--world", "${EXPANCE_WORLD:-alpha}",
+              "--training-drones", "${EXPANCE_TRAINING_DRONES:-0}", "--http-port", "8080",
+              "--log-level", "${EXPANCE_LOG_LEVEL:-INFO}",
+              "--site-url", "${EXPANCE_SITE_URL:-}",
+              "--site-operator", "${EXPANCE_SITE_OPERATOR:-CagsCalcLabs}",
+              "--contact-email", "${EXPANCE_CONTACT_EMAIL:-}",
+              "--dmca-agent", "${EXPANCE_DMCA_AGENT:-}"]
+    volumes:
+      - expance-data:/data
+    ports:
+      - "7470:7470"
+      # website (game info, content & IP policy, contact form); the container
+      # runs unprivileged, so it listens on 8080
+      - "${EXPANCE_HTTP_PORT:-80}:8080"
+    restart: unless-stopped
+
+  # ---------------------------------------------------------------------------
+  # Emulator harness (profile "emu", so plain `docker compose up` runs only the
+  # server). CEbox shares the server's netns: the calc's NAT maps 10.0.2.2 to
+  # 127.0.0.1 here, i.e. the server. Image/driver live in the client repo:
+  # expance-client/harness (see its README). Usually driven via
+  # expance-client/tools/emu.sh or .mcp.json:
+  #   docker compose -f compose.yaml --profile emu run --rm -i -T cebox cebox mcp
+  # ---------------------------------------------------------------------------
+  cebox:
+    profiles: ["emu"]
+    build: ${EXPANCE_CLIENT_DIR:-/Users/acagliano/CEdev/source/expance-client}/harness
+    image: expance-cebox:dev
+    network_mode: "service:server"
+    depends_on:
+      - server
+    stdin_open: true
+    working_dir: /client
+    volumes:
+      - ${EXPANCE_ROM:-/Users/acagliano/Tools/tistuff/ti84pce_5.4.0.0034.rom}:/rom/ce.rom:ro
+      - ${EXPANCE_LWIP_DIR:-/Users/acagliano/CEdev/source/lwip-ce/tests/common}:/lwip:ro
+      - ${EXPANCE_CLIENT_DIR:-/Users/acagliano/CEdev/source/expance-client}:/client
+      - ${EXPANCE_OUT_DIR:-/Users/acagliano/Desktop/expance-stuff}:/out
+
+volumes:
+  expance-data:

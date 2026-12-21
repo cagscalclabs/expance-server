@@ -1,0 +1,24 @@
+# ExpanCE game server
+FROM python:3.12-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+RUN useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin expance \
+    && mkdir -p /data && chown expance:expance /data
+WORKDIR /app
+# numpy renders the sprites, Pillow picks their colours (expance_server/raster.py)
+RUN pip install --no-cache-dir "numpy>=2.0,<3" "pillow>=10,<13"
+COPY --chown=expance:expance expance_server/ ./expance_server/
+COPY --chown=expance:expance tools/ ./tools/
+COPY --chown=expance:expance PROTOCOL.md pyproject.toml README.md ./
+
+USER expance
+EXPOSE 7470 8080
+
+# A bare TCP connect; the server drops it silently (no HELLO).
+HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
+  CMD ["python", "-c", "import socket; socket.create_connection(('127.0.0.1', 7470), 2).close()"]
+
+ENTRYPOINT ["python", "-m", "expance_server"]
+CMD ["--host", "0.0.0.0", "--port", "7470", "--data-dir", "/data"]
