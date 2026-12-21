@@ -12,6 +12,8 @@ dependencies = ["numpy>=2.0", "pillow>=10"]
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
+# faster sprites: numba-compiled rasteriser, OpenGL on the GPU (raster.py)
+fast = ["numba>=0.60", "moderngl>=5.10"]
 
 [project.scripts]
 expance-server = "expance_server.__main__:main"

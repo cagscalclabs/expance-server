@@ -1,0 +1,138 @@
+"""16 VIEWs a second: view slots on a 1/16 s grid, the ones between ticks
+looking ahead; the VIEW header's turn rate and own-ship range (client turn
+prediction)."""
+
+import asyncio
+
+from expance_server import protocol as P
+from expance_server import ships as SH
+from expance_server import sim as S
+from expance_server import vec as V
+from expance_server.galaxy import Galaxy
+from expance_server.protocol import Controls
+
+from expance_server.session import GameServer
+from tests.test_session import Client
+
+PATROL = SH.TEMPLATES[0].design
+
+
+def flying():
+    sim = S.Sim(Galaxy(7470))
+    pid = sim.add_player("Ahead")
+    s = sim.launch(pid, PATROL)
+    for _ in range(40):                     # clear of the dock, some speed
+        sim.step()
+    return sim, pid, s
+
+
+def snapshot(sim):
+    return ([(o.id, o.pos, o.frame.fwd, o.frame.up) for o in sim.ships.values()],
+            [(b.id, b.pos, b.travelled) for b in sim.bolts.values()],
+            [(r.id, r.pos) for r in sim.rockets.values()],
+            [(e.id, e.pos) for e in sim.effects])
+
+
+def test_a_look_ahead_view_leaves_the_world_as_it_was():
+    sim, pid, s = flying()
+    s.controls = Controls.YAW_LEFT | Controls.PITCH_UP | Controls.FIRE
+    for _ in range(3):
+        sim.step()                          # bolts in flight too
+    before = snapshot(sim)
+    sim.view_msg(pid, 0.05)
+    assert snapshot(sim) == before
+
+
+def test_views_carry_the_slot_number():
+    sim, pid, s = flying()
+    assert sim.view_msg(pid).tick == sim.ticks & 0xFFFF
+    assert sim.view_msg(pid, 0.05, 0x1_0005).tick == 5
+
+
+def test_the_look_ahead_view_turns_with_the_controls_held():
+    sim, pid, s = flying()
+    still, tick_view = sim.view_msg(pid, 0.05).prims, sim.view_msg(pid).prims
+    s.controls = Controls.YAW_RIGHT
+    turned = sim.view_msg(pid, 0.05).prims
+    assert sim.view_msg(pid).prims == tick_view      # the tick view: not turned yet
+    assert turned != still
+
+
+def test_moving_things_move_on_in_the_look_ahead_view():
+    sim, pid, s = flying()
+    seen = []
+    real_rel = sim.rel
+
+    def rel(a, b):
+        if b is not s and getattr(b, "id", None) in sim.ships:
+            seen.append((b.id, b.pos))
+        return real_rel(a, b)
+    others = [o for o in sim.ships.values() if o is not s and o.in_space]
+    assert others                                    # the alpha world has Vex out
+    for o in others:
+        o.vel = (1000.0, 0.0, 0.0)
+    start = {o.id: o.pos for o in others}
+    sim.rel = rel
+    sim.view_msg(pid, 0.05)
+    sim.rel = real_rel
+    moved = [V.length(V.sub(p, start[i])) for i, p in seen if i in start]
+    assert moved and all(abs(d - 50.0) < 1e-6 for d in moved)
+
+
+def test_turn_rate_in_the_view_only_when_the_pilot_steers():
+    sim, pid, s = flying()
+    v = sim.view_msg(pid)
+    assert v.turn == round(sim._turn_rate(s)) > 0
+    s.course = S.Course(s.sx, s.sy, 0xFF, (0.0, 0.0, 0.0), 0.0)
+    assert sim.view_msg(pid).turn == 0
+    s.course = None
+    assert sim.view_msg(pid).turn > 0
+
+
+def test_own_ship_range_is_the_own_ship_in_third_person_only():
+    sim, pid, s = flying()
+    s.third_person = True
+    v = sim.view_msg(pid)
+    assert v.own_n > 0 and v.own_at + v.own_n <= len(v.prims)
+    assert all(p.op == P.Op.SPRITE for p in v.prims[v.own_at:v.own_at + v.own_n])
+    # firing puts bolts in front of it: the range still covers the ship
+    s.controls = Controls.FIRE
+    for _ in range(3):
+        sim.step()
+    v2 = sim.view_msg(pid)
+    assert v2.own_n == v.own_n
+    assert v2.prims[v2.own_at].args[1:] == v.prims[v.own_at].args[1:]  # same place
+    s.third_person = False
+    assert sim.view_msg(pid).own_n == 0
+
+
+def test_the_view_header_round_trips():
+    v = P.View(7, 1, [P.Prim(P.Op.DOT, (1, 2, 3, 1)), P.Prim(P.Op.SPRITE, (2, 4, 5))], 90, 1, 1)
+    (t, payload), = P.FrameDecoder().feed(P.encode(v))
+    assert P.decode(t, payload) == v
+
+
+def test_the_server_sends_16_views_per_second():
+    async def main():
+        # 20 ticks/s (twice real time): 32 view slots a second
+        server = GameServer(seed=7470, tick_interval=0.05)
+        port = await server.start("127.0.0.1", 0)
+        try:
+            c = await Client.connect(port)
+            await c.play()
+            loop = asyncio.get_running_loop()
+            t0, n = server.sim.ticks, 0
+            end = loop.time() + 1.0
+            while loop.time() < end:
+                try:
+                    m = await c.recv(0.05)
+                except asyncio.TimeoutError:
+                    continue
+                n += isinstance(m, P.View)
+            ticks = server.sim.ticks - t0
+            assert not server.views_shed
+            assert n >= 1.6 * ticks * 0.9      # 1.6 views per tick, less a slot or two
+            assert n <= 1.6 * ticks + 2
+        finally:
+            await server.stop()
+    asyncio.run(main())

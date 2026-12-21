@@ -1002,6 +1002,7 @@ def test_vex_pursues_and_fires(world):
     clear_vex(world)
     pid, s = pilot(world)
     v = world.spawn_vex(s.sx, s.sy, ahead(s, -6000))
+    v.hostile.add(pid)                       # (it has already made up its mind)
     d0 = world.dist(v, s)
     msgs = []
     for _ in range(300):
@@ -1413,12 +1414,14 @@ def test_view_and_contacts_fit_and_encode(world):
 def test_sensor_level_limits_contacts(world):
     clear_vex(world)
     pid, s = pilot(world)
-    world.spawn_vex(s.sx, s.sy, ahead(s, 40_000))
+    full = world.detect_range(s)
+    assert full == S.SENSOR_BASE * S.SHIP_DETECT          # bridge sensors: 1000 km
+    v = world.spawn_vex(s.sx, s.sy, ahead(s, full * 0.8))
     world.step()
-    assert any(c.kind == ContactKind.HOSTILE for c in world.contacts_msg(pid).contacts)
+    assert any(c.id == v.id for c in world.contacts_msg(pid).contacts)
     world.set_power(pid, System.SENSORS, 5)
     world.step()
-    assert not any(c.kind == ContactKind.HOSTILE for c in world.contacts_msg(pid).contacts)
+    assert not any(c.id == v.id for c in world.contacts_msg(pid).contacts)
 
 
 def test_view_renders_neighbour_stars(world):
@@ -1529,7 +1532,9 @@ def test_buy_and_sell_rockets_when_docked(world):
     assert st.credits == c0 - 5 * 50 and m.credits == st.credits
     assert (m.hold_kg, m.cargo_kg) == (SH.HOLD_KG, 300)
     row = m.items[0]
-    assert [r.item for r in m.items] == list(SH.ITEMS)     # every item is for sale
+    assert [r.item for r in m.items] == list(SH.ITEMS) + [     # every item is for sale,
+        SH.MODULE_ITEM | p for p in SH.STATION_MODULES] + [      # then the modules,
+        SH.PRACTICE_ITEM]                                         # then practice
     assert (row.have, row.mass_kg, row.price, row.sell) == (5, 60, 50, 25)
     assert row.max_buy == (SH.HOLD_KG - 300) // 60
     m = world.trade(pid, SH.ItemId.ROCKET, -2)

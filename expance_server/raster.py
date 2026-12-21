@@ -1,4 +1,4 @@
-"""Server-side sprite rendering (numpy, Pillow).
+"""Server-side sprite rendering (numpy, Pillow; the GPU or numba if there).
 
 The calculator only blits. The server renders models and textures here in
 full colour, picks the best 16 colours of the client's palette for each
@@ -7,6 +7,12 @@ sprite and encodes it at 4 bits per pixel (PROTOCOL.md "SPRITE").
 Palette indices: 0-19 are the UI colours, 20-255 the art palette, which
 the active asset set defines (``defaults.ART_PALETTE`` unless the player's
 asset pack brings its own; PALETTE tells the client).
+
+Backends (`use`): "gpu" rasterises mesh and sphere sprites in OpenGL
+shaders (gpu.py), "numba" runs compiled loops for meshes and the encoder
+(accel.py), "numpy" is the reference. "auto" takes the first that works,
+in that order; the colour quantising and the box filter stay in numpy and
+Pillow. Each process opens its own GPU context on first use.
 """
 from __future__ import annotations
 
@@ -17,7 +23,51 @@ from functools import lru_cache
 import numpy as np
 from PIL import Image
 
+from . import accel
 from .protocol import ART_BASE, MAX_SPRITE_DIM, NUM_COLORS, SPRITE_COLORS
+
+BACKENDS = ("auto", "gpu", "numba", "numpy")
+_want = "numpy"            # what use() asked for
+_gpu = None                # gpu.Gpu once opened
+_gpu_tried = False
+
+
+def use(backend: str) -> None:
+    """Pick the rasteriser (BACKENDS). The GPU is opened lazily, in the
+    process that renders; "gpu" without one falls back like "auto"."""
+    global _want, _gpu_tried
+    if backend not in BACKENDS:
+        raise ValueError(f"raster backend must be one of {', '.join(BACKENDS)}")
+    _want = backend
+    _gpu_tried = False
+    if backend in ("auto", "numba") and accel.AVAILABLE:
+        accel.warm_up()
+
+
+def _gpu_ctx():
+    global _gpu, _gpu_tried
+    if _want not in ("auto", "gpu"):
+        return None
+    if not _gpu_tried:
+        _gpu_tried = True
+        import os
+        from .gpu import open_gpu
+        # testing only: accept a software OpenGL (it runs on the CPU)
+        _gpu = open_gpu(allow_software=os.environ.get("EXPANCE_GPU_ALLOW_SOFTWARE") == "1")
+        if _gpu is not None:
+            import logging
+            logging.getLogger("expance.gpu").info("sprites rasterised on the GPU: %s",
+                                                  _gpu.renderer)
+    return _gpu
+
+
+def _numba() -> bool:
+    return _want != "numpy" and accel.AVAILABLE
+
+
+def active() -> str:
+    """The backend sprites are rasterised with now."""
+    return "gpu" if _gpu_ctx() is not None else "numba" if _numba() else "numpy"
 
 # UI palette (indices 0-19), as in the client's render.c
 UI_RGB = (
@@ -142,6 +192,13 @@ def encode_rle4(colors: list[int], nib: np.ndarray, mask: np.ndarray) -> bytes:
         raise ValueError("1-16 colours")
     h, w = nib.shape
     out = bytearray([len(colors)]) + bytes(colors)
+    if _numba():
+        buf = np.empty(h * (1 + 3 * w) + 1, np.uint8)
+        n = accel.rle4_rows(np.ascontiguousarray(nib, np.uint8),
+                            np.ascontiguousarray(mask, np.bool_), buf)
+        if n < 0:
+            raise ValueError("too many segments in a row")
+        return bytes(out) + buf[:n].tobytes()
     for y in range(h):
         row, m = nib[y], mask[y]
         segs = bytearray()
@@ -360,12 +417,32 @@ def mesh_rgba(tris: list, lines: list, light: np.ndarray, view_w: int, view_h: i
     if gw <= 0 or gh <= 0:
         return None
     W, H = gw * SS, gh * SS
-    rgb = np.zeros((H, W, 3), np.float32)
-    zb = np.full((H, W), np.inf, np.float32)
     f = SS / s
 
     def grid(p):
         return ((p[0] - gx0) * f, (p[1] - gy0) * f, p[2])
+
+    gpu = _gpu_ctx()
+    if gpu is not None or _numba():
+        T = len(tris)
+        tv = np.array([[grid(p) for p in t[0]] for t in tris], np.float64).reshape(T, 3, 3)
+        tn = np.array([t[1] for t in tris], np.float64).reshape(T, 3, 3)
+        tm = np.array([(*t[2].rgb, t[2].spec, t[2].emit) for t in tris],
+                      np.float64).reshape(T, 5)
+        lv = np.asarray(light, np.float64)
+        hv = lv + np.array([0.0, 0.0, -1.0])
+        hv = hv / max(float(np.linalg.norm(hv)), 1e-6)
+        if gpu is not None:
+            pts, pcol = _line_samples(lines, grid, W, H)
+            out, alpha = gpu.mesh(tv, tn, tm, pts, pcol, lv, hv, W, H, SS)
+            return RGBA(out, alpha, gx0, gy0, k)
+        rgb = np.zeros((H, W, 3), np.float32)
+        zb = np.full((H, W), np.inf, np.float32)
+        accel.mesh_tris(tv, tn, tm, lv, hv, rgb, zb)
+        tris = []                                # done: on to the lines
+    else:
+        rgb = np.zeros((H, W, 3), np.float32)
+        zb = np.full((H, W), np.inf, np.float32)
 
     for (pa, pb, pc), (na, nb, nc), mat in tris:
         a, b, c = grid(pa), grid(pb), grid(pc)
@@ -421,6 +498,28 @@ def mesh_rgba(tris: list, lines: list, light: np.ndarray, view_w: int, view_h: i
     return RGBA(out, alpha, gx0, gy0, k)
 
 
+def _line_samples(lines: list, grid, W: int, H: int) -> tuple[np.ndarray, np.ndarray]:
+    """The points mesh_rgba stamps 2 x 2 for each detail line, all lines at
+    once: (n, 3) x, y, depth and (n, 3) colours (for the GPU)."""
+    pts, cols = [], []
+    for (pa, pb), col in lines:
+        seg = _clip_segment(grid(pa), grid(pb), W, H)
+        if seg is None:
+            continue
+        a, b = seg
+        n = int(max(abs(b[0] - a[0]), abs(b[1] - a[1]))) + 1
+        t = np.linspace(0.0, 1.0, n + 1)
+        p = np.empty((n + 1, 3), np.float64)
+        p[:, 0] = (a[0] + (b[0] - a[0]) * t).astype(np.int32)
+        p[:, 1] = (a[1] + (b[1] - a[1]) * t).astype(np.int32)
+        p[:, 2] = a[2] + (b[2] - a[2]) * t
+        pts.append(p)
+        cols.append(np.broadcast_to(np.asarray(col, np.float64), (n + 1, 3)))
+    if not pts:
+        return np.zeros((0, 3)), np.zeros((0, 3))
+    return np.concatenate(pts), np.concatenate(cols)
+
+
 # --------------------------------------------------------------------------
 # spheres (planets, stars, rocks) and billboards
 # --------------------------------------------------------------------------
@@ -460,6 +559,12 @@ def sphere_rgba(cx: float, cy: float, r: float, tex: np.ndarray, to_world: np.nd
     if gw <= 0 or gh <= 0:
         return None
     f = 2                                       # supersample the silhouette
+    gpu = _gpu_ctx()
+    if gpu is not None:
+        hc = sample_equirect(tex, np.zeros(1), np.zeros(1))[0]
+        out, a = gpu.sphere(gx0, gy0, s / f, cx, cy, r, tex, np.asarray(to_world),
+                            light, atmosphere, glow, hc, lumpy, gw * f, gh * f, f)
+        return RGBA(out, a, gx0, gy0, k)
     X = (gx0 + (np.arange(gw * f) + 0.5) * s / f - cx) / r
     Y = (gy0 + (np.arange(gh * f)[:, None] + 0.5) * s / f - cy) / r
     X, Y = np.broadcast_to(X, (gh * f, gw * f)), np.broadcast_to(Y, (gh * f, gw * f))

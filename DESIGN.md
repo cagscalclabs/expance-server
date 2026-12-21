@@ -73,7 +73,7 @@ change: `galaxy.LS` / `galaxy.SECTOR_HALF_LS` (unit and sector size) and
   Flight assist pushes the velocity toward set speed × nose. The approach is
   the drives' acceleration plus an exponential term, so dogfight speeds feel
   like thrust and 0.3c is reached in about ten seconds. [del] is all stop.
-- **Warp**: [window] engages or drops warp. While in warp, [+]/[−] change the
+- **Warp**: [×] engages or drops warp. While in warp, [+]/[−] change the
   factor N in 0.1 steps (1.0 to the engine's rating). Speed is **2^N c**.
   That is all warp is: faster travel through the same continuous space, not a
   jump. You can cruise for days at sublight, or warp and get there sooner.
@@ -115,6 +115,12 @@ capacitor per shot. A capacitor buffers the difference.
   course to a sector centre;
 - the current sector chart (SECTOR bodies, your position and heading, contacts
   by range and bearing) with a body list; [enter] sets a course to a body;
+- **Tactical** mode ([←]/[→] switch it with the celestial chart): ships
+  within 20 × sensor range (minimum 30 km), labelled ally (players),
+  enemy (a Vex hostile to you, or a player who hit you in the last 60 s) or
+  neutral. [alpha] locks the selected ship (TARGET); [enter] sets an
+  **intercept**: the autopilot chases it and stops 2.5 km off, matching its
+  speed;
 - the sensor power level, and [2nd] for a LONGSCAN. Its radius is 1 sector,
   2 with sensors at ≥ 50 % power, and 3 with a sensor array fitted.
 
@@ -141,8 +147,13 @@ first and recharge 2 s after the last hit. Details and numbers are in
 SHIPS.md.
 
 - Vex garrisons spawn when a player first comes within one sector. Each Vex
-  idles near its post, engages players within 15 km, and drifts back to its
-  post when nobody is near.
+  roams waypoints within 40 km of its post (60 km leash). A ship that comes
+  within 60 km draws one Vex in to **inspect** it: it closes to ~3 km and
+  shadows the ship for 5–11 s, then either turns hostile (55 %) or withdraws
+  at speed and leaves that ship alone for 90 s. Hostility is per ship and
+  ends when the ship is beyond 120 km, docks, warps away or leaves. Shooting
+  a Vex makes it, and every Vex within 15 km of it, hostile to the shooter.
+  A Vex turning hostile sends the pilot an alert (MESSAGE channel 3).
 - **Vex dogfighting.** A Vex flies with the same turn rate and drive as a
   player ship, banking into its turns, in one of four modes:
   - *attack*: lead pursuit, firing lasers within 12° of the nose (rockets at
@@ -159,6 +170,24 @@ SHIPS.md.
   at the speed it had: no drive, no change of velocity.
 - Each player's combat (shots, shots with a target in reach, hits each way,
   kills, deaths) is logged when they leave.
+- **Fights** (`fights.py`): from a pilot's first shot fired or taken until
+  10 s pass without either. At the end the pilot gets a summary ("Fight
+  over, 42s: 31 shots, 12 hits (38%), dealt 240, took 85, 1 kill.") and
+  the log a `fight ...` line: design, shots and hits per weapon, damage
+  each way, opponents, outcome. `tools/combat_report.py` totals those
+  lines for tuning.
+- **Practice drones**: free on a station's Supplies list. Booked, one
+  launches ahead of the pilot (locked as the target) once they are 3 km
+  clear of the station: a training-strength Vex that fights only them.
+  When it ends (drone destroyed, pilot beaten, docked, 30 km away, warp,
+  60 s quiet) the ship is restored exactly as it launched, so practice
+  damage is never permanent. Beaten by the drone, the pilot is not
+  destroyed; killed by anything else during practice, they are.
+- **Combat cues**: the crosshair turns red while the selected weapon has a
+  firing solution (lasers: the locked target inside the mounts' swivel cone
+  and range; launchers: a hostile inside lock range and cone). A round
+  homing on the pilot within 4 km sets off an alert ("Incoming torpedo,
+  3.2 km!"), at most one per 2 s.
 - Destroyed Vex respawn one at a time every 90 s back to garrison size, only
   while no player is near the sector (alpha world: near the garrison post).
 - Player destroyed: STATUS flag `0x80` for 3 s, then respawn at the nearest
@@ -185,8 +214,10 @@ SHIPS.md.
 - Stations sell supplies into the cargo hold: homing rockets (50 cr, 60 kg),
   torpedoes (400 cr, 500 kg) and darts (15 cr, 15 kg), bought back at half
   price.
-- **Refit at the station**: docked, [window] on the Supplies screen opens
-  the shipyard. Commissioning rebuilds the ship where it is docked at the
+- Stations also sell **modules**: a light shield (700 cr) fitted into the
+  first free slot on purchase.
+- **Refit at the station**: docked, [window] (in flight or on the Supplies
+  screen) opens the shipyard. Commissioning rebuilds the ship where it is docked at the
   usual refit price; cargo, position and dock carry over, the old magazines
   go back into the hold and the new launchers load from it.
 - Credits persist with the pilot record (`--data-dir`), keyed by callsign for
@@ -315,9 +346,33 @@ wireframes.)
 
 ## Network cadence
 
-10 ticks/s simulation. VIEW every tick, flow-controlled by VIEW_ACK (at most
-2 in flight), so the calculator gets as many frames as it can draw and the
-picture is never stale. A client on a menu screen may stop acking; it then
+10 ticks/s simulation. VIEW 16 times a second on an even 1/16 s grid,
+flow-controlled by VIEW_ACK (at most 3 in flight), so the calculator gets
+as many frames as it can draw and the picture is never stale. A view
+between ticks is the world moved on along its velocities, with the pilot's
+ship turned by the controls held then (fresher than the tick). The VIEW
+carries the turn rate and which primitives are the own ship, so the client
+can pan the last view while the pilot steers until the next one arrives
+(turn prediction). If ticks average over 40 % busy (the tick plus any views rendered in
+the main process), the server sends one VIEW per tick until the load falls
+(logged).
+
+Views are rendered on the other CPU cores (render_pool.py): worker
+processes each hold a copy of the world, replaced after every tick, and
+render the views of the players assigned to them, keeping those players'
+sprite caches. The main process keeps the simulation and the network and
+sends each worker only the view number, how far to look ahead and the
+viewer's controls; the worker returns the encoded frames. A player whose
+worker still has two of their views queued skips the next one. If a
+worker dies, views are rendered inline again (logged). The geometry
+(vertex and normal transforms, back-face tests, the starfield) is numpy
+throughout. New sprites are rasterised on the GPU where there is one
+(gpu.py: OpenGL 3.3 shaders over EGL, the mesh and sphere maths of
+raster.py plus the supersampling box filter; each worker opens its own
+context). Without a GPU, numba-compiled loops (accel.py) do the meshes and
+the 4-bit encoder, and failing that numpy. A software OpenGL driver is
+refused: it would be the CPU again. Picking each sprite's 16 colours
+(Pillow) and the scene walk stay on the CPU. A client on a menu screen may stop acking; it then
 gets one VIEW per second. STATUS is sent on change (at most every 2 ticks)
 and at least once a second. CONTACTS and POWER twice a second. The server
 drops clients that are silent for 10 s or exceed a 48-frame burst /

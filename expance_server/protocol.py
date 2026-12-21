@@ -1,4 +1,4 @@
-"""ExpanCE wire protocol 1.3 (X.Y = release.revision): framing plus encode/decode for every message.
+"""ExpanCE wire protocol 1.5 (X.Y = release.revision): framing plus encode/decode for every message.
 
 PROTOCOL.md (repo root) is the authoritative spec; this module mirrors it.
 All integers are little-endian. A frame is ``u16 length`` (type + payload,
@@ -14,7 +14,7 @@ from typing import ClassVar
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 4
+PROTO_MINOR = 5
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = 10
@@ -81,6 +81,7 @@ class MsgType(IntEnum):
     POWER_SET = 0x15
     COURSE = 0x16
     TRADE = 0x17
+    TARGET = 0x18
     DESIGN = 0x20
     ASSET = 0x21
     ASSET_MANIFEST = 0x22
@@ -210,6 +211,7 @@ class EventKind(IntEnum):
     WARP_DROPPED = 8
     COURSE_COMPLETE = 9
     CREDITS = 10
+    HIT_DEALT = 11       # to the attacker: its shot hit `a`
 
 
 class WarpDrop(IntEnum):
@@ -231,6 +233,7 @@ class Channel(IntEnum):
     SYSTEM = 0
     MISSION = 1
     HAIL = 2
+    ALERT = 3            # a contact turned hostile
 
 
 class WeaponState(IntEnum):
@@ -577,6 +580,25 @@ class Trade(Message):
     @classmethod
     def read(cls, r):
         return cls(r.u8(), r.i16())
+
+
+TARGET_INTERCEPT = 0x01   # TARGET flags: also set an intercept course
+
+
+@dataclass
+class Target(Message):
+    """TARGET (0x18): lock a sensor contact (0 clears the lock); flag 0x01
+    also sets the autopilot to intercept it."""
+    TYPE: ClassVar[int] = MsgType.TARGET
+    id: int = 0
+    flags: int = 0
+
+    def write(self, w):
+        w.u16(self.id).u8(self.flags)
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.u16(), r.u8())
 
 
 @dataclass
@@ -980,23 +1002,31 @@ _PRIM_FMT = {
 @dataclass
 class View(Message):
     TYPE: ClassVar[int] = MsgType.VIEW
-    tick: int = 0
+    tick: int = 0           # view number (two per sim tick), echoed by VIEW_ACK
     flags: int = 0
     prims: list[Prim] = field(default_factory=list)
+    turn: int = 0           # deg/s the ship turns at now; 0 = do not predict turns
+    own_at: int = 0         # prims own_at .. own_at+own_n-1: the own ship (third person)
+    own_n: int = 0
 
     def write(self, w):
         if len(self.prims) > MAX_PRIMS:
             raise ValueError("VIEW: too many primitives")
-        w.u16(self.tick).u8(self.flags).u8(len(self.prims))
+        if self.own_n and self.own_at + self.own_n > len(self.prims):
+            raise ValueError("VIEW: own-ship range past the primitives")
+        w.u16(self.tick).u8(self.flags).u8(self.turn).u8(self.own_at).u8(self.own_n)
+        w.u8(len(self.prims))
         for p in self.prims:
             w.u8(int(p.op))
             w.raw(struct.pack("<" + _PRIM_FMT[Op(p.op)], *p.args))
 
     @classmethod
     def read(cls, r):
-        tick, flags, n = r.u16(), r.u8(), r.u8()
+        tick, flags, turn, own_at, own_n, n = r.u16(), r.u8(), r.u8(), r.u8(), r.u8(), r.u8()
         if n > MAX_PRIMS:
             raise ProtocolError("VIEW: too many primitives")
+        if own_n and own_at + own_n > n:
+            raise ProtocolError("VIEW: bad own-ship range")
         prims = []
         for _ in range(n):
             op = r.u8()
@@ -1010,7 +1040,7 @@ class View(Message):
             elif args[0] >= NUM_COLORS:
                 raise ProtocolError("VIEW: bad colour")
             prims.append(Prim(op, tuple(args)))
-        return cls(tick, flags, prims)
+        return cls(tick, flags, prims, turn, own_at, own_n)
 
 
 @dataclass(frozen=True)

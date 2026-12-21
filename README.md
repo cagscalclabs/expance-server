@@ -26,6 +26,9 @@ expance_server/
   view.py       server-side renderer: camera, projection, clipping, VIEW lists
   raster.py     sprite rendering: meshes, lit spheres, billboards -> 4-bit RLE
   sprites.py    per-client mirror of the calculator's sprite pool
+  render_pool.py  worker processes that render views on the other CPU cores
+  gpu.py        sprite rasterising on the GPU (OpenGL 3.3 shaders, headless)
+  accel.py      numba-compiled rasteriser and encoder (no GPU)
   defaults.py   the default art set (palette, ships, station, planets...), CC0
   sim.py        10 Hz simulation: flight, warp, autopilot, power, weapons, docking, orbit,
                 Vex AI, missions, credits, client assets
@@ -38,6 +41,7 @@ expance_server/
 tools/fakeclient.py   debugging client (protocol 1.3)
 tools/balance.py      headless duels for combat balance
 tools/viewpreview.py  render VIEW lists to PNG (dev only)
+tools/combat_report.py  totals the log's per-fight lines (weapons, accuracy, outcomes)
 tests/                pytest suite
 ```
 
@@ -48,8 +52,11 @@ python3 -m expance_server --host 0.0.0.0 --port 7470 --seed 7470 --max-players 1
     --data-dir ./data --world alpha
 ```
 
-`--data-dir` keeps pilot records, saved design and credits (`designs.json`;
-records from 1.2 that hold only a design still load). Without it, records live
+`--data-dir` keeps pilot records, saved design and credits (`designs.json`,
+rewritten atomically on every change, so records survive restarts and
+redeploys as long as the directory is on a persistent volume; the startup log
+prints the path and pilot count; records from 1.2 that hold only a design
+still load). Without it, records live
 in memory only. `--world alpha` (the default) is the one-sector alpha test
 world: Earth and the Waypoint station at the centre, Vex out at the Moon and
 the L4/L5 points, PvP on (no PvP within 20 km of the station); `--world
@@ -68,6 +75,28 @@ listens on 7470 (game) and 8080 (website) and keeps data in
 `EXPANCE_DATA_DIR` (default `/data`). Behind a port mapping or proxy, set
 `EXPANCE_GAME_HOST` and `EXPANCE_GAME_PORT` to the public address so the site
 tells players where to connect.
+
+Views are rendered by worker processes on the spare CPU cores, one per
+core beyond the first (at most 8). `--render-workers N`
+(`EXPANCE_RENDER_WORKERS`) sets the count; 0 renders in the main process.
+Each worker uses roughly 100 MB of memory. On a 4-core box (ZimaBoard 2)
+the default is 3; a container limited to fewer CPUs (for example with
+`docker run --cpuset-cpus`) gets fewer.
+
+New sprites are rasterised on the GPU when there is one, else by
+numba-compiled code on the CPU (`--raster auto|gpu|numba|numpy`,
+`EXPANCE_RASTER`, default auto). The image carries the OpenGL (Mesa,
+Intel/AMD) and numba libraries; in Docker the GPU has to be passed in:
+
+```sh
+export EXPANCE_RENDER_GID=$(stat -c %g /dev/dri/renderD128)
+docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
+```
+
+The log says what each render worker uses ("rasterises sprites with the
+GPU (Mesa Intel(R) Graphics ...)" or "with numba"), and why when the GPU
+is not used. A software OpenGL driver (llvmpipe) is not used: it would
+run on the CPU. Outside Docker: `pip install .[fast]`.
 
 Docker:
 
@@ -115,6 +144,19 @@ One strike hides that callsign's ship from everyone else, effective within a
 second. Three strikes, or `suspend`, refuse the callsign's pack outright
 (repeat infringer). Callsigns are not authenticated yet, so a strike follows the
 name.
+
+## Combat report
+
+Every fight a pilot has ends with a `fight ...` line in the log (INFO).
+To see how weapons and the Vex are doing:
+
+```sh
+python3 tools/combat_report.py server.log
+docker compose logs expance | python3 tools/combat_report.py
+```
+
+Per weapon: rounds fired, hits, accuracy; per opponent; how fights end;
+damage dealt against taken. Practice fights are reported separately.
 
 ## Fake client
 

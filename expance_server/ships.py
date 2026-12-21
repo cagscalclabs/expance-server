@@ -94,6 +94,7 @@ class PartId(IntEnum):
     TORPEDO_TUBE = 18
     DART_RACK = 19
     HEAVY_SHIELD = 20
+    LIGHT_SHIELD = 21
 
 
 @dataclass(frozen=True)
@@ -119,7 +120,7 @@ class Engine:
 
 PARTS: dict[int, Part] = {p.id: p for p in (
     Part(PartId.BRIDGE, "Bridge", "BRDG", Cat.COMMAND, 0, 10, -1.0, ALL, 30,
-         "Command. Lose it, lose ship."),
+         "Lose it, lose the ship."),
     Part(PartId.FISSION, "Fission reactor", "FISN", Cat.POWER, 900, 20, 12.0, ALL, 30,
          "Generator: 12 PU/s."),
     Part(PartId.FUSION_REACTOR, "Fusion reactor", "FUSN", Cat.POWER, 1500, 25, 20.0, ALL, 30,
@@ -131,7 +132,7 @@ PARTS: dict[int, Part] = {p.id: p for p in (
     Part(PartId.WARP_DRIVE, "Warp drive", "WARP", Cat.ENGINE, 2600, 22, -12.0,
          mask(Section.AFT), 25, "0.2c sublight, warp 6."),
     Part(PartId.RCS, "RCS cluster", "RCS", Cat.MANEUVER, 400, 4, -1.0, ALL, 15,
-         "Thrusters: faster turning."),
+         "Faster turning."),
     Part(PartId.LASER, "Pulse laser", "LASR", Cat.WEAPON, 1400, 6, -0.5, NOT_AFT, 20,
          "20 dmg, 3 km. 4 PU a shot."),
     Part(PartId.BURST_LASER, "Burst laser", "BRST", Cat.WEAPON, 1100, 5, -0.4, NOT_AFT, 18,
@@ -139,21 +140,23 @@ PARTS: dict[int, Part] = {p.id: p for p in (
     Part(PartId.BEAM_LASER, "Beam laser", "BEAM", Cat.WEAPON, 2600, 11, -1.0, NOT_AFT, 24,
          "60 dmg, 4.5 km. 12 PU a shot."),
     Part(PartId.ROCKET_POD, "Rocket pod", "RCKT", Cat.WEAPON, 1000, 8, -0.5, NOT_AFT, 20,
-         "4-round mag, reloads 1 per 3s."),
+         "4 rounds, 1 reload per 3s."),
     Part(PartId.TORPEDO_TUBE, "Torpedo tube", "TORP", Cat.WEAPON, 2400, 14, -0.5, NOT_AFT, 24,
-         "Slow heavy hitter, 1 per 10s."),
+         "Slow, heavy, 1 per 10s."),
     Part(PartId.DART_RACK, "Dart rack", "DART", Cat.WEAPON, 1200, 6, -0.5, NOT_AFT, 18,
-         "8 fast darts, 1 per second."),
+         "8 fast darts, 1 per s."),
     Part(PartId.ARMOR, "Armor plate", "ARMR", Cat.ARMOR, 300, 15, 0.0, ALL, 0,
          "+20 armor on its section."),
     Part(PartId.RADIATOR, "Radiator", "COOL", Cat.THERMAL, 400, 4, -0.5, ALL, 12,
-         "Dumps 8 heat/s from hotspots."),
+         "Dumps 8 heat/s."),
     Part(PartId.CARGO_HOLD, "Cargo hold", "HOLD", Cat.UTILITY, 400, 6, 0.0, ALL, 15,
          "Holds 10 t. Ammo is volatile."),
     Part(PartId.SHIELD, "Shield emitter", "SHLD", Cat.SHIELD, 1800, 8, -3.0, ALL, 15,
-         "40 pt shield, absorbs first."),
+         "40 pt shield, 3 PU/s."),
     Part(PartId.HEAVY_SHIELD, "Heavy shield", "HSLD", Cat.SHIELD, 4200, 16, -7.0, ALL, 20,
          "100 pt shield, 7 PU/s."),
+    Part(PartId.LIGHT_SHIELD, "Light shield", "LSLD", Cat.SHIELD, 700, 4, -1.5, ALL, 10,
+         "15 pt shield, 1.5 PU/s."),
     Part(PartId.SENSOR, "Sensor array", "SENS", Cat.SENSOR, 700, 5, -2.0, ALL, 12,
          "+1 ls sensor range."),
     Part(PartId.CAPACITOR, "Capacitor bank", "BATT", Cat.UTILITY, 600, 8, 0.0, ALL, 15,
@@ -237,7 +240,39 @@ LAUNCHERS: dict[int, LauncherSpec] = {
 SHIELDS: dict[int, ShieldSpec] = {
     PartId.SHIELD: ShieldSpec(40.0, 4.0, 3.0),
     PartId.HEAVY_SHIELD: ShieldSpec(100.0, 6.0, 7.0),
+    PartId.LIGHT_SHIELD: ShieldSpec(15.0, 2.0, 1.5),
 }
+# Modules a station fits on the spot (Supplies screen): MARKET item id
+# MODULE_ITEM | part id. Bought into a free slot, sold back out of one.
+MODULE_ITEM = 0x80
+PRACTICE_ITEM = 0xF0      # MARKET: book a practice drone (free; not cargo, not a module)
+STATION_MODULES = (PartId.LIGHT_SHIELD,)
+
+
+def fit_module(d: Design, part: int) -> Design | None:
+    """The design with `part` in its first free slot that takes it, or None."""
+    p = PARTS[part]
+    for s, row in enumerate(d.slots):
+        if not (p.sections >> s) & 1:
+            continue
+        for i, cur in enumerate(row):
+            if cur == 0:
+                slots = list(d.slots)
+                slots[s] = row[:i] + (part,) + row[i + 1:]
+                return Design(d.frame, tuple(slots))
+    return None
+
+
+def remove_module(d: Design, part: int) -> Design | None:
+    """The design with one `part` taken out (its last one), or None."""
+    for s in range(len(d.slots) - 1, -1, -1):
+        row = d.slots[s]
+        for i in range(len(row) - 1, -1, -1):
+            if row[i] == part:
+                slots = list(d.slots)
+                slots[s] = row[:i] + (0,) + row[i + 1:]
+                return Design(d.frame, tuple(slots))
+    return None
 WEAPON_PARTS = tuple(LASERS) + tuple(LAUNCHERS)
 
 # ---- items (cargo) ------------------------------------------------------------

@@ -41,7 +41,7 @@ CHASE_BACK = 75.0               # m behind the ship
 CHASE_UP = 20.0                 # m above
 CHASE_AIM = 250.0               # camera looks at this point ahead of the ship
 AIM_DIST = 1000.0               # m, crosshair projection distance in 3rd person
-BYTE_BUDGET = P.MAX_FRAME - 1 - 4   # frame minus type byte minus VIEW header
+BYTE_BUDGET = P.MAX_FRAME - 1 - 7   # frame minus type byte minus VIEW header
 STAR_COUNT = 480
 STARFIELD_SEED = 0xE5CE
 STAR_DISTANCE = 1.0e7       # m, for projecting star directions
@@ -132,6 +132,22 @@ class Camera:
     def __init__(self, eye: V.Vec, frame: V.Frame) -> None:
         self.eye = eye
         self.f = frame
+        self._m: np.ndarray | None = None
+
+    def matrix(self) -> np.ndarray:
+        """Rows (right, up, fwd): camera coordinates of a world vector are
+        `matrix() @ v` (to_cam / dir_to_cam for many points at once)."""
+        if self._m is None:
+            self._m = np.array((self.f.right, self.f.up, self.f.fwd), np.float64)
+        return self._m
+
+    def model_xform(self, pos: V.Vec, frame: V.Frame) -> tuple[np.ndarray, np.ndarray]:
+        """(A, t) taking model-space points (rows) of a model at `pos` with
+        orientation `frame` to camera space: `pts @ A + t`. Directions
+        (normals) take `@ A` alone."""
+        C = self.matrix()
+        W = np.array((frame.fwd, frame.right, frame.up), np.float64)
+        return W @ C.T, np.subtract(pos, self.eye) @ C.T
 
     @classmethod
     def for_ship(cls, pos: V.Vec, frame: V.Frame, third: bool) -> "Camera":
@@ -450,12 +466,16 @@ def draw_model(dl: DrawList, cam: Camera, model: int | dict, pos: V.Vec, frame: 
     if texture is not None:
         dl.texture(texture, centre[0], centre[1], size_px, obj=obj)
         return centre
-    pts = [cam.to_cam(V.add(pos, frame.to_world(v))) for v in m["verts"]]
+    # every vertex at once (numpy); the per-line code below works on lists
+    A, t = cam.model_xform(pos, frame)
+    pnp = np.asarray(m["verts"], np.float64).reshape(-1, 3) @ A + t
+    pts = [tuple(p) for p in pnp.tolist()]
     faces = m.get("faces") or []
-    front = _front_faces(faces, pts, cam, frame) if faces else None
+    fa = _face_arrays(faces) if faces else None
+    front = _front_faces(fa, pnp, A) if faces else None
     sprite = None
     if faces and dl.sprites is not None:
-        sprite = _mesh_sprite(dl, m, pts, front, cam, frame, base, sect_heat, sect_struct,
+        sprite = _mesh_sprite(dl, m, fa, pnp, pts, front, A, base, sect_heat, sect_struct,
                               tick, centre, obj if obj is not None else ("mesh", id(faces)))
     if thrust:                               # over the hull: added first
         for e in m["engines"]:
@@ -487,19 +507,39 @@ def draw_model(dl: DrawList, cam: Camera, model: int | dict, pos: V.Vec, frame: 
     return centre
 
 
-def _front_faces(faces, pts, cam: Camera, frame: V.Frame) -> list[bool]:
+class _FaceArrays:
+    """A face list as arrays: corner indices, model-space normals, corner
+    normals and the two-sided flags (built once per model)."""
+    __slots__ = ("idx", "fn", "corner", "two", "i0")
+
+    def __init__(self, faces) -> None:
+        self.idx = np.array([f[:3] for f in faces], np.intp).reshape(-1, 3)
+        self.i0 = self.idx[:, 0]
+        self.fn = np.array([f[6] for f in faces], np.float64).reshape(-1, 3)
+        self.corner = np.array([f[7] for f in faces], np.float64).reshape(-1, 3, 3)
+        self.two = np.array([bool(f[5]) for f in faces], bool)
+
+
+_FACE_ARRAYS: dict[int, tuple[list, _FaceArrays]] = {}
+
+
+def _face_arrays(faces) -> _FaceArrays:
+    hit = _FACE_ARRAYS.get(id(faces))
+    if hit is not None and hit[0] is faces:
+        return hit[1]
+    if len(_FACE_ARRAYS) >= 512:             # custom models come and go with players
+        _FACE_ARRAYS.clear()
+    fa = _FaceArrays(faces)
+    _FACE_ARRAYS[id(faces)] = (faces, fa)    # holding `faces` keeps its id unique
+    return fa
+
+
+def _front_faces(fa: _FaceArrays, pts: np.ndarray, A: np.ndarray) -> list[bool]:
     """Per face: does its outward side face the camera? (Two-sided faces
     always do.) The model-space normal is carried into camera space as a
     direction, which keeps it outward whatever the frame's handedness."""
-    out = []
-    for f in faces:
-        if f[5]:
-            out.append(True)
-            continue
-        n = cam.dir_to_cam(frame.to_world(f[6]))
-        a = pts[f[0]]
-        out.append(n[0] * a[0] + n[1] * a[1] + n[2] * a[2] < 0.0)
-    return out
+    n = fa.fn @ A
+    return (fa.two | ((n * pts[fa.i0]).sum(1) < 0.0)).tolist()
 
 
 def _clip_tri(vs: list) -> list:
@@ -518,41 +558,87 @@ def _clip_tri(vs: list) -> list:
     return [(out[0], out[i], out[i + 1]) for i in range(1, len(out) - 1)]
 
 
-def _mesh_sprite(dl: DrawList, m: dict, pts, front, cam: Camera, frame: V.Frame, base: int,
-                 sect_heat, sect_struct, tick: int, centre, obj) -> Placed | None:
+def _tint(heat: int | None, structure: int | None, tick: int) -> int:
+    """Which of face_material's tints a section gets (0: none)."""
+    if heat is None:
+        return 0
+    if structure is not None and structure <= 0:
+        return 1
+    if heat > 100:
+        return 2 + (tick & 1)
+    return 4 if heat > 60 else 0
+
+
+# face_material arguments that give each tint
+_TINT_ARGS = {0: (None, None, 0), 1: (0, 0, 0), 2: (101, 1, 0), 3: (101, 1, 1), 4: (61, 1, 0)}
+_MATERIALS: dict[tuple, R.Material] = {}
+
+
+def _material(col, base: int, tint: int) -> R.Material:
+    key = (col, base, tint)
+    mat = _MATERIALS.get(key)
+    if mat is None:
+        if len(_MATERIALS) >= 4096:
+            _MATERIALS.clear()
+        mat = _MATERIALS[key] = face_material(col, base, *_TINT_ARGS[tint])
+    return mat
+
+
+def _mesh_sprite(dl: DrawList, m: dict, fa: _FaceArrays, pnp: np.ndarray, pts: list,
+                 front: list, A: np.ndarray, base: int, sect_heat, sect_struct, tick: int,
+                 centre, obj) -> Placed | None:
     """Render the visible faces (smooth-lit, z-buffered, anti-aliased) and
     detail edges into a sprite. The cache key is the projected shape at
     sprite resolution plus the face materials, so a model that holds still
-    on screen (your own ship in the chase view) is rendered and sent once."""
-    if all(p[2] < NEAR for p in pts):
+    on screen (your own ship in the chase view) is rendered and sent once;
+    the triangles themselves are only built when it has to be rendered."""
+    zs = pnp[:, 2]
+    behind = zs < NEAR
+    if behind.all():
         return None                          # wholly behind the camera
-    clip = any(p[2] < NEAR for p in pts)     # straddles it: clip at the near plane
-    proj = [project(p) if p[2] >= NEAR else None for p in pts]
+    clip = bool(behind.any())                # straddles it: clip at the near plane
+    with np.errstate(divide="ignore", invalid="ignore"):
+        px = CX + FOCAL * pnp[:, 0] / zs
+        py = CY - FOCAL * pnp[:, 1] / zs
+    if clip:
+        proj = [None if b else (x, y) for x, y, b in zip(px.tolist(), py.tolist(),
+                                                         behind.tolist())]
+    else:
+        proj = list(zip(px.tolist(), py.tolist()))
     ax, ay = int(round(centre[0])), int(round(centre[1]))
     light = np.array(LIGHT, np.float32)
-    tris, mats = [], []
-    for i, f in enumerate(m["faces"]):
-        if not front[i]:
-            continue
-        sec = f[3]
-        heat = sect_heat[sec] if sect_heat is not None and sec is not None else None
-        struct = sect_struct[sec] if sect_struct is not None and sec is not None else None
-        mat = face_material(f[4], base, heat, struct, tick)
-        a = pts[f[0]]
-        ns = [cam.dir_to_cam(frame.to_world(n)) for n in f[7]]
-        fn = cam.dir_to_cam(frame.to_world(f[6]))
-        if fn[0] * a[0] + fn[1] * a[1] + fn[2] * a[2] > 0.0:
-            ns = [(-n[0], -n[1], -n[2]) for n in ns]     # light the side facing the viewer
-        if not clip or all(pts[k][2] >= NEAR for k in f[:3]):
-            tris.append((tuple(proj[k] + (pts[k][2],) for k in f[:3]), tuple(ns), mat))
-        else:
-            for t in _clip_tri([(pts[k], ns[j]) for j, k in enumerate(f[:3])]):
-                pr = [project(q) for q, _ in t]
-                if None in pr:
-                    continue
-                tris.append((tuple(pr[j] + (q[2],) for j, (q, _) in enumerate(t)),
-                             tuple(n for _, n in t), mat))
-        mats.append(mat)
+    faces = m["faces"]
+    tints = ([_tint(h, sect_struct[k] if sect_struct is not None else None, tick)
+              for k, h in enumerate(sect_heat)] if sect_heat is not None else None)
+    shown = [i for i, f in enumerate(front) if f]
+    mats = []
+    for i in shown:
+        sec = faces[i][3]
+        mats.append(_material(faces[i][4], base,
+                              tints[sec] if tints is not None and sec is not None else 0))
+    nface = len(mats)
+
+    def triangles() -> list:
+        cn = fa.corner @ A                   # corner normals in camera space
+        flip = ((fa.fn @ A) * pnp[fa.i0]).sum(1) > 0.0
+        cn[flip] *= -1.0                     # light the side facing the viewer
+        normals = cn.tolist()
+        tris = []
+        for j, i in enumerate(shown):
+            f = faces[i]
+            ns = tuple(tuple(n) for n in normals[i])
+            mat = mats[j]
+            if not clip or all(pts[k][2] >= NEAR for k in f[:3]):
+                tris.append((tuple(proj[k] + (pts[k][2],) for k in f[:3]), ns, mat))
+            else:
+                for t in _clip_tri([(pts[k], ns[c]) for c, k in enumerate(f[:3])]):
+                    pr = [project(q) for q, _ in t]
+                    if None in pr:
+                        continue
+                    tris.append((tuple(pr[c] + (q[2],) for c, (q, _) in enumerate(t)),
+                                 tuple(n for _, n in t), mat))
+        return tris
+
     lines = []
     for e in m["edges"]:
         if len(e) > 4 and e[4] and not any(front[i] for i in e[4]):
@@ -570,21 +656,34 @@ def _mesh_sprite(dl: DrawList, m: dict, pts, front, cam: Camera, frame: V.Frame,
             a, b = seg
         lines.append(((project(a) + (a[2],), project(b) + (b[2],)), R.UI_RGB[col]))
         mats.append(col)
-    if not tris and not lines:
-        return None
     if clip:   # the key and the size come from what is actually drawn
-        proj = [q[:2] for t in tris for q in t[0]] + [q[:2] for ln in lines for q in ln[0]]
-    xs = [p[0] for p in proj if p is not None]
-    ys = [p[1] for p in proj if p is not None]
-    extent = R.clipped_extent(min(xs), min(ys), max(xs), max(ys), P.VIEW_W, P.VIEW_H)
+        tris = triangles()
+        if not tris and not lines:
+            return None
+        drawn = [p[:2] for t in tris for p in t[0]] + [p[:2] for ln in lines for p in ln[0]]
+        xs = [p[0] for p in drawn]
+        ys = [p[1] for p in drawn]
+        x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
+    else:
+        if not nface and not lines:
+            return None
+        tris = None
+        x0, y0 = float(px.min()), float(py.min())
+        x1, y1 = float(px.max()), float(py.max())
+    extent = R.clipped_extent(x0, y0, x1, y1, P.VIEW_W, P.VIEW_H)
     s = 1 << R.pick_scale(extent, MESH_SPRITE_PX)
-    whole = (min(xs) >= -2 and min(ys) >= -2 and max(xs) <= P.VIEW_W + 2
-             and max(ys) <= P.VIEW_H + 2)
+    whole = x0 >= -2 and y0 >= -2 and x1 <= P.VIEW_W + 2 and y1 <= P.VIEW_H + 2
     q = 2.0 / s                              # half-pixel steps at sprite resolution
-    shape = tuple((int(round((p[0] - ax) * q)), int(round((p[1] - ay) * q))) for p in proj)
-    key = ("mesh", id(m["faces"]), s, shape, tuple(mats), *(() if whole else (ax, ay)))
+    if clip:
+        shape = tuple((int(round((p[0] - ax) * q)), int(round((p[1] - ay) * q)))
+                      for p in drawn)
+    else:
+        shape = tuple(zip(np.rint((px - ax) * q).astype(np.int64).tolist(),
+                          np.rint((py - ay) * q).astype(np.int64).tolist()))
+    key = ("mesh", id(faces), s, shape, tuple(mats), *(() if whole else (ax, ay)))
     return dl.place(obj, key, (ax, ay),
-                    lambda: R.mesh_rgba(tris, lines, light, P.VIEW_W, P.VIEW_H, MESH_SPRITE_PX))
+                    lambda: R.mesh_rgba(tris if tris is not None else triangles(), lines,
+                                        light, P.VIEW_W, P.VIEW_H, MESH_SPRITE_PX))
 
 
 MESH_SPRITE_PX = 96          # larger meshes are rendered at half/quarter res (cheaper to send and to blit)
@@ -656,14 +755,23 @@ class Starfield:
             col, size = ((Color.WHITE, 2) if b > 0.93 else (Color.WHITE, 1) if b > 0.7
                          else (Color.GREY, 1) if b > 0.35 else (Color.DIM, 1))
             self.stars.append(((r * math.cos(a), r * math.sin(a), z), col, size))
+        self.dirs = np.array([d for d, _, _ in self.stars], np.float64)
 
     def draw(self, dl: DrawList, cam: Camera) -> None:
-        for d, col, size in self.stars:
-            # directions are unit vectors: push them out to "infinity" so the
-            # near-plane test in project() does not cull them
-            p = project(V.mul(cam.dir_to_cam(d), STAR_DISTANCE))
-            if p is not None:
-                dl.dot(p[0], p[1], col, size)
+        # directions are unit vectors: push them out to "infinity" so the
+        # near-plane test does not cull them; all stars projected at once
+        c = (self.dirs @ cam.matrix().T) * STAR_DISTANCE
+        z = c[:, 2]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            x = CX + FOCAL * c[:, 0] / z
+            y = CY - FOCAL * c[:, 1] / z
+        ok = (z >= NEAR) & (x >= 0) & (x < P.VIEW_W) & (y >= 0) & (y < P.VIEW_H)
+        idx = np.flatnonzero(ok).tolist()
+        xs, ys = x[idx].tolist(), y[idx].tolist()
+        for i, sx, sy in zip(idx, xs, ys):
+            _, col, size = self.stars[i]
+            if not dl.dot(sx, sy, col, size) and dl.full:
+                break
 
 
 def _hash3(i: int, j: int, k: int) -> int:
@@ -904,13 +1012,16 @@ def bracket_or_arrow(dl: DrawList, cam: Camera, pos: V.Vec, radius: float,
     return False
 
 
-def crosshair(dl: DrawList, cam: Camera, pos: V.Vec, frame: V.Frame, third: bool) -> None:
+def crosshair(dl: DrawList, cam: Camera, pos: V.Vec, frame: V.Frame, third: bool,
+              color: int = Color.GREEN) -> None:
+    """The aim point: green, red while the selected weapon has a firing
+    solution (it would hit the locked target / lock a round on)."""
     if third:
         p = project(cam.to_cam(V.add(pos, V.mul(frame.fwd, AIM_DIST))))
     else:
         p = (CX, CY)
     if p is not None and _on_view(p[0], p[1]):
-        dl.add(Prim(Op.CROSS, (Color.GREEN, _i16(p[0]), _i16(p[1]), 6)))
+        dl.add(Prim(Op.CROSS, (color, _i16(p[0]), _i16(p[1]), 6)))
 
 
 def radar(rel: V.Vec, frame: V.Frame, rng_m: float) -> tuple[int, int, int]:

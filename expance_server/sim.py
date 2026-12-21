@@ -21,6 +21,8 @@ gets supply/demand). See SHIPS.md.
 """
 from __future__ import annotations
 
+import contextlib
+import copy
 import logging
 import itertools
 import math
@@ -37,6 +39,7 @@ from . import vec as V
 from . import view as VW
 from .policy import AssetPolicy
 from .sprites import SpriteCache
+from .fights import FIGHT_QUIET, Fight
 from .combat import DK_SHIELDED, GENERATOR_SCRAM_HEAT, Damage, HitReport, Hull, section_hit
 from .galaxy import HOME, LS, SECTOR_HALF, SECTOR_M, Galaxy, SBody, SectorInfo
 from .protocol import (Action, AssetFormat, AssetTag, BodyKind, Channel, Color, ContactKind,
@@ -45,7 +48,8 @@ from .protocol import (Action, AssetFormat, AssetTag, BodyKind, Channel, Color, 
 from .ships import (AMMO, LASERS, LAUNCHERS, SHIELDS, WEAPON_PARTS, LaserSpec, LauncherSpec, C, ENGINES, FRAMES, GENERATORS, ITEMS, PARTS, POD_RELOAD_TICKS,
                     POD_ROCKETS, REFUND_RATE, SECTION_NAMES, SELL_RATE, SENSOR_BASE,
                     SENSOR_PER_ARRAY, START_CREDITS, VEX_DESIGN, WARP_DRAW_FACTOR, Design,
-                    PartId, Section, cargo_kg, validate)
+                    MODULE_ITEM, PRACTICE_ITEM, STATION_MODULES, DesignError, PartId, Section, cargo_kg,
+                    fit_module, remove_module, validate)
 
 SEC_FORE, SEC_PORT, SEC_STBD = Section.FORE, Section.PORT, Section.STARBOARD
 SEC_DORSAL, SEC_VENTRAL = Section.DORSAL, Section.VENTRAL
@@ -164,7 +168,22 @@ VEX_EVADE_CHANCE = 0.04           # per tick in the sights (always, if just hit)
 VEX_EVADE_HIT_CHANCE = 0.35       # committed to an attack run: chance a hit breaks it
 VEX_EVADE_COOLDOWN = 30           # ticks between evasions
 VEX_JINK_TICKS = 7                # ticks per jink before reversing
-VEX_LEASH = 6000.0                # idle Vex drift back to their post beyond this
+VEX_LEASH = 60_000.0              # roaming Vex turn back toward their post beyond this
+VEX_DETECT = 60_000.0             # m: a Vex notices ships (not in warp) this close
+VEX_FORGET = 120_000.0            # m: ... and loses interest in them beyond this
+VEX_ROAM_R = 40_000.0             # m: roaming waypoints around the post
+VEX_ROAM_SPEED = 400.0
+VEX_ROAM_DONE = 1500.0            # m from a waypoint: pick the next one
+VEX_ROAM_TICKS = 1200             # ... or after this long
+VEX_INSPECT_R = 3000.0            # m: an investigating Vex shadows a ship this close
+VEX_INSPECT_TICKS = (50, 110)     # ticks it shadows before it makes up its mind
+VEX_INSPECT_MAX = 2400            # ticks: gives up if it cannot catch the ship
+VEX_HOSTILE_CHANCE = 0.55         # ... then it attacks, else it withdraws
+VEX_WITHDRAW_SPEED = 900.0
+VEX_WITHDRAW_TICKS = 150
+VEX_WARY_TICKS = 900              # after withdrawing it leaves that ship alone this long
+VEX_CALL_R = 15_000.0             # m: a Vex under fire brings its mates within this
+ALERT_GAP = 30                    # ticks between hostile alerts to one pilot
 TRAINING_FIRE_SLOWDOWN = 2      # training drones: half laser rate, no rockets,
 TRAINING_SPEED = 0.75           # slower in a dogfight,
 TRAINING_EVADE = 0.5            # and half as quick to jink
@@ -175,6 +194,9 @@ TRAINING_DISTANCE = 3500.0
 
 # ---- sensors / messages / economy
 RADAR_RANGE = 12000.0
+SHIP_DETECT = 20.0                # ships (drive signatures) show this many sensor ranges out
+FOE_MEMORY = 600                  # ticks a player who shot at you stays "hostile" in CONTACTS
+INTERCEPT_STOP = 2500.0           # m: an intercept course ends this close to the ship
 CONTACTS_EVERY = 5                # ticks
 TARGET_RANGE = 30000.0
 DRAW_SHIP_RANGE = 200_000.0       # m: farther ships are not drawn
@@ -184,6 +206,11 @@ BODY_RESERVE = (2, 2 * (1 + max(P.OP_SIZES[VW.Op.DISC], P.OP_SIZES[VW.Op.SPRITE]
 MAX_RESERVED_BODIES = 8
 SCAN_COOLDOWN = 10
 MISSION_RETRY_TICKS = 50
+PRACTICE_CLEAR = 3_000.0          # m clear of the station's ring before a practice drone launches
+PRACTICE_QUIET = 600              # ticks without a shot or hit: the drone is recalled
+PRACTICE_LEASH = 30_000.0         # m: flying this far from the drone ends practice
+INCOMING_RANGE = 4_000.0          # m: a round homing on you this close sets off an alert
+INCOMING_GAP = 20                 # ticks between incoming-round alerts to one pilot
 MISSION_MAX_KILLS = 3
 MISSION_RING = 2                  # sectors searched for patrol orders
 BOUNTY = 400                      # mean credits in a destroyed Vex's cache
@@ -196,7 +223,8 @@ VEX_RESPAWN_CLEAR = 100_000.0     # m: one-sector worlds respawn a garrison once
                                   # player is this close to it
 MISSION_PAY = 1500
 
-PLAYER, HOSTILE = P.ContactKind.PLAYER, P.ContactKind.HOSTILE
+PLAYER, HOSTILE, NEUTRAL = (P.ContactKind.PLAYER, P.ContactKind.HOSTILE,
+                           P.ContactKind.NEUTRAL)
 
 
 def pct(v: float, vmax: float) -> int:
@@ -228,6 +256,11 @@ def body_name(info: SectorInfo, idx: int) -> str:
     return f"{name} {n}"
 
 
+# weapon spec -> the part's name (fight statistics: what landed a hit)
+_SPEC_NAMES = {id(spec): PARTS[part].name for table in (LASERS, LAUNCHERS)
+               for part, spec in table.items()}
+
+
 @dataclass(eq=False)
 class Weapon:
     part: int
@@ -249,6 +282,7 @@ class Course:
     body: int              # 0xFF = sector centre
     pos: V.Vec             # target point in its sector
     stop: float            # m short of pos
+    ship: int = 0          # intercept: the ship followed (pos tracks it), else 0
 
 
 @dataclass
@@ -308,7 +342,8 @@ class Ship:
     ap_speed: float = 0.0          # autopilot overrides while a course is set
     ap_warp: float | None = None
     training: bool = False
-    owner: int = 0          # training drones: the pilot it was spawned for
+    practice: bool = False  # a practice drone (booked at a station; see Practice)
+    owner: int = 0          # training/practice drones: the pilot it was spawned for
     post: tuple[int, int, V.Vec] | None = None    # Vex: garrison sector + position
     garrison: tuple[int, int, int] | None = None  # Vex: (sx, sy, body index)
     ai: int = 0             # Vex combat mode (AI_*)
@@ -316,6 +351,11 @@ class Ship:
     ai_dir: V.Vec = V.ZERO  # EXTEND: heading out; EVADE: jink direction
     ai_axis: V.Vec = (0.0, 0.0, 1.0)  # CIRCLE: the axis it circles the target about
     ai_cd: int = 0          # ticks until it may evade again
+    hostile: set[int] = field(default_factory=set)        # Vex: players it attacks
+    wary: dict[int, int] = field(default_factory=dict)    # Vex: player -> tick it may look again
+    focus: int = 0          # Vex: the ship it is investigating / withdrawing from
+    waypoint: V.Vec | None = None  # Vex: roaming destination (sector coordinates)
+    ai_age: int = 0         # Vex: ticks in INSPECT (gives up after VEX_INSPECT_MAX)
 
     @property
     def model(self) -> int:
@@ -363,6 +403,7 @@ class Rocket:
     ttl: int = ROCKET_TTL
     trail: list = field(default_factory=list)   # [(sx, sy, pos)], oldest first
     spec: LauncherSpec = _POD       # what kind of round (rocket, torpedo, dart)
+    warned: bool = False            # its target has had the incoming alert
 
 
 @dataclass(eq=False)
@@ -389,8 +430,9 @@ class Bolt:
         return V.mul(self.dir, self.spec.speed)
 
 
-AI_PATROL, AI_ATTACK, AI_CIRCLE, AI_EVADE, AI_EXTEND = range(5)
-AI_NAMES = ("patrol", "attack", "circle", "evade", "extend")
+AI_PATROL, AI_ATTACK, AI_CIRCLE, AI_EVADE, AI_EXTEND, AI_INSPECT, AI_WITHDRAW = range(7)
+AI_NAMES = ("patrol", "attack", "circle", "evade", "extend", "inspect", "withdraw")
+AI_COMBAT = (AI_ATTACK, AI_CIRCLE, AI_EVADE, AI_EXTEND)
 
 
 @dataclass(eq=False)
@@ -432,6 +474,19 @@ class Mission:
 CUSTOM_ASSETS = {AssetTag.SHIP: (AssetFormat.MODEL, AssetFormat.TEXTURE, AssetFormat.MESH),
                  AssetTag.PALETTE: (AssetFormat.PALETTE,)}
 _LOOK_SERIAL = itertools.count(1)   # custom texture sprite keys never repeat
+_PLAYER_SERIAL = itertools.count(1)  # tells a returning player id from its last owner
+
+
+@dataclass
+class Practice:
+    """A practice drone booked at a station: "armed" until the pilot is
+    clear of the station, then "active". When the fight ends the ship is
+    put back exactly as it launched (hull, shields, power, magazines and
+    hold), so practice damage is never permanent."""
+    state: str = "armed"
+    drone: int = 0
+    snapshot: tuple | None = None
+    start: int = 0
 
 
 @dataclass
@@ -452,8 +507,19 @@ class PlayerState:
     sprites: SpriteCache = field(default_factory=SpriteCache)
     palette: R.Palette = D.PALETTE                                  # the client's colours
     looks: dict[int, D.FlatLook] = field(default_factory=dict)      # textures in RGB
+    design_dirty: bool = False          # refitted in space (Supplies): save the design
+    last_alert: int = -10_000                                       # tick of the last ALERT
+    attacked_by: dict[int, int] = field(default_factory=dict)       # player id -> tick (PvP)
     combat: dict[str, int] = field(default_factory=lambda: dict.fromkeys(
         ("shots", "on_target", "hits", "hit_by", "kills", "deaths"), 0))  # session stats
+    fight: Fight | None = None          # the engagement under way (see fights.py)
+    practice: Practice | None = None    # a practice drone booked or flying
+    last_incoming: int = -10_000        # tick of the last incoming-round alert
+    # for the render workers (render_pool.py): who this is, and when their
+    # custom assets or the client's sprite pool last changed
+    serial: int = field(default_factory=lambda: next(_PLAYER_SERIAL))
+    assets_rev: int = 0
+    sprites_epoch: int = 0
 
     def texture(self, tag: int) -> D.FlatLook | None:
         """The client's texture `tag`, if listed and uploaded (in RGB, so
@@ -473,6 +539,8 @@ class PlayerState:
         self.palette = pal
         self.looks = {}
         self.sprites = SpriteCache()
+        self.assets_rev += 1
+        self.sprites_epoch += 1
 
     def model(self, tag: int) -> dict | None:
         if self.formats.get(tag, AssetFormat.MODEL) not in (AssetFormat.MODEL, AssetFormat.MESH):
@@ -688,11 +756,15 @@ class Sim:
         ahead = V.add(ahead, V.mul(s.frame.fwd, TRAINING_DISTANCE * 0.95))
         d = self.spawn_vex(s.sx, s.sy, V.add(ahead, V.mul(s.frame.up, 150.0)), training=True)
         d.owner = s.id
+        d.hostile.add(s.id)                      # a drone is there to be fought
         d.frame = V.Frame(V.sub(s.pos, d.pos))
         self.send(s.id, P.Msg(Channel.HAIL, "Waypoint control: training drone launched. "
                               "Weapons free."))
 
     def remove_player(self, pid: int) -> None:
+        st = self.players.get(pid)
+        if st is not None and st.fight is not None:
+            self.end_fight(pid, "left", tell=False)
         for d in [o for o in self.ships.values() if o.training and o.owner == pid]:
             del self.ships[d.id]                 # a pilot's drone leaves with them
         self.ships.pop(pid, None)
@@ -706,6 +778,7 @@ class Sim:
         st = self.players.get(pid)
         if st is None:
             return False
+        st.assets_rev += 1
         if self.policy is not None and self.policy.suspended(st.name):
             st.formats = {}              # repeat infringer: no custom assets at all
             return False
@@ -721,6 +794,7 @@ class Sim:
         if why is not None:
             return why
         st.models[tag] = VW.model_from_wire(wm)
+        st.assets_rev += 1
         return None
 
     def set_texture(self, pid: int, tag: int, value: bytes) -> str | None:
@@ -736,6 +810,7 @@ class Sim:
             return "bad texture size"
         st.textures[tag] = np.frombuffer(value[3:], np.uint8).reshape(h, w).copy()
         st.looks.pop(tag, None)
+        st.assets_rev += 1
         return None
 
     def set_palette(self, pid: int, value: bytes) -> str | None:
@@ -1070,6 +1145,31 @@ class Sim:
         self.send(pid, P.Msg(Channel.SYSTEM, f"Course set: {label}."))
         return True
 
+    def set_target(self, pid: int, target: int, intercept: bool = False) -> bool:
+        """Lock a ship on sensors (0 clears the lock); with intercept, also
+        set the autopilot to close with it."""
+        s = self.ships.get(pid)
+        if s is None or s.destroyed:
+            return False
+        if target == 0:
+            s.target = 0
+            return True
+        t = self.ships.get(target)
+        if (t is None or t is s or not t.in_space or not self.near(s, t.sx, t.sy)
+                or self.dist(s, t) > self.detect_range(s)):
+            self.send(pid, P.Msg(Channel.SYSTEM, "Lock failed: no such contact."))
+            return False
+        s.target = t.id
+        if not intercept:
+            return True
+        if s.docked is not None:
+            self.send(pid, P.Msg(Channel.SYSTEM, "Intercept refused: docked. Undock first."))
+            return False
+        self._leave_orbit(s)
+        s.course = Course(t.sx, t.sy, 0xFF, t.pos, INTERCEPT_STOP, ship=t.id)
+        self.send(pid, P.Msg(Channel.SYSTEM, f"Intercept course: {t.name}."))
+        return True
+
     def request_scan(self, pid: int) -> bool:
         s = self.ships.get(pid)
         if s is None or s.scan_cd > 0:
@@ -1224,6 +1324,20 @@ class Sim:
         arrays = s.hull.capability(PartId.SENSOR)
         return (SENSOR_BASE + SENSOR_PER_ARRAY * arrays) * s.eff(System.SENSORS)
 
+    def detect_range(self, s: Ship) -> float:
+        """How far out other ships show on sensors (tactical)."""
+        return max(TARGET_RANGE, self.sensor_range(s) * SHIP_DETECT)
+
+    def disposition(self, viewer: Ship, o: Ship) -> int:
+        """How `o` shows on `viewer`'s sensors: HOSTILE (enemy), NEUTRAL or
+        PLAYER (ally)."""
+        if o.kind == HOSTILE:
+            return HOSTILE if viewer.id in o.hostile else NEUTRAL
+        st = self.players.get(viewer.id)
+        if st is not None and self.ticks - st.attacked_by.get(o.id, -10_000) <= FOE_MEMORY:
+            return HOSTILE
+        return o.kind
+
     # ---- messages
     def sector_msg(self, pid: int) -> P.Sector:
         s = self.ships[pid]
@@ -1327,15 +1441,85 @@ class Sim:
             return VW.scaled(m, o.radius), None
         return o.model, None
 
-    def view_msgs(self, pid: int) -> list[P.Message]:
+    def view_msgs(self, pid: int, ahead: float = 0.0, number: int | None = None
+                  ) -> list[P.Message]:
         """The SPRITE chunks this VIEW needs, then the VIEW."""
-        view = self.view_msg(pid)
+        view = self.view_msg(pid, ahead, number)
         st = self.players.get(pid)
         return (st.sprites.take_messages() if st is not None else []) + [view]
 
-    def view_msg(self, pid: int) -> P.View:
+    def manual_turn(self, s: Ship) -> float:
+        """The rate (deg/s) the pilot's own steering turns the ship at now,
+        or 0 when it is not theirs to steer (docked, orbit, autopilot,
+        destroyed)."""
+        if s.docked is not None or s.orbit is not None or s.course is not None or s.destroyed:
+            return 0.0
+        return self._turn_rate(s)
+
+    def view_msg(self, pid: int, ahead: float = 0.0, number: int | None = None) -> P.View:
         """The VIEW alone. With a player's sprite cache, any SPRITE chunks
-        it needs are queued there (view_msgs sends both)."""
+        it needs are queued there (view_msgs sends both). `ahead` > 0 (s,
+        less than a tick): the world as it will be that much after this
+        tick, with the pilot's own ship turned by the controls they hold
+        now (the views between ticks). `number`: the view number (the
+        server counts its view slots); by default the tick."""
+        number = self.ticks if number is None else number
+        if ahead <= 0.0:
+            return self._view_msg(pid, number)
+        with self._looking_ahead(pid, ahead):
+            return self._view_msg(pid, number)
+
+    @contextlib.contextmanager
+    def _looking_ahead(self, pid: int, dt: float):
+        """Move everything on by dt seconds (straight on, at its velocity)
+        and turn the viewer by the controls held; put it all back after."""
+        moved: list[tuple[object, V.Vec]] = []
+
+        def shift(e, vel: V.Vec) -> None:
+            moved.append((e, e.pos))
+            e.pos = V.add(e.pos, V.mul(vel, dt))
+
+        for o in self.ships.values():
+            if o.in_space:
+                shift(o, o.vel)
+        for b in self.bolts.values():
+            shift(b, b.vel)
+        for r in self.rockets.values():
+            shift(r, r.vel)
+        for e in self.effects:
+            shift(e, e.vel)
+        for c in self.caches.values():
+            shift(c, c.vel)
+        bolts = [(b, b.travelled) for b in self.bolts.values()]
+        for b in self.bolts.values():
+            b.travelled += b.spec.speed * dt
+        s = self.ships[pid]
+        frame = s.frame
+        rate = math.radians(self.manual_turn(s)) * dt
+        c = s.controls
+        if rate > 0.0 and c & (Controls.PITCH_UP | Controls.PITCH_DOWN | Controls.YAW_LEFT
+                               | Controls.YAW_RIGHT | Controls.ROLL_LEFT | Controls.ROLL_RIGHT):
+            f = frame.copy()
+            pitch = (1 if c & Controls.PITCH_UP else 0) - (1 if c & Controls.PITCH_DOWN else 0)
+            yaw = (1 if c & Controls.YAW_RIGHT else 0) - (1 if c & Controls.YAW_LEFT else 0)
+            roll = (1 if c & Controls.ROLL_RIGHT else 0) - (1 if c & Controls.ROLL_LEFT else 0)
+            if pitch:
+                f.pitch(pitch * rate)
+            if yaw:
+                f.yaw(yaw * rate)
+            if roll:
+                f.roll(roll * rate * ROLL_FACTOR)
+            s.frame = f
+        try:
+            yield
+        finally:
+            s.frame = frame
+            for e, pos in moved:
+                e.pos = pos
+            for b, t in bolts:
+                b.travelled = t
+
+    def _view_msg(self, pid: int, number: int) -> P.View:
         s = self.ships[pid]
         viewer = self.players.get(pid)
         if viewer is not None:
@@ -1349,7 +1533,8 @@ class Sim:
             flags |= VW.VIEW_WARP
 
         # 1. aim point and target marker always make it in
-        VW.crosshair(dl, cam, V.ZERO, s.frame, s.third_person)
+        VW.crosshair(dl, cam, V.ZERO, s.frame, s.third_person,
+                     Color.RED if self.firing_solution(s) else Color.GREEN)
         t = self.ships.get(s.target)
         if t is not None and t.in_space and self.near(s, t.sx, t.sy):
             if VW.bracket_or_arrow(dl, cam, self.rel(s, t), t.radius,
@@ -1377,12 +1562,14 @@ class Sim:
         dl.reserve(BODY_RESERVE[0] * nround, BODY_RESERVE[1] * nround)
         # 3. own ship in third person
         h = s.hull
+        own_at = len(dl.prims)
         if s.third_person and not s.destroyed:
             model, tex = self._model_for(s, viewer)
             VW.draw_model(dl, cam, model, V.ZERO, s.frame, Color.CYAN,
                           [sec.heat for sec in h.sections], [sec.structure for sec in h.sections],
                           thrust=self._target_speed(s) > 1.0, tick=self.ticks, min_px=0.0,
                           texture=tex, obj=("ship", s.id))
+        own_n = len(dl.prims) - own_at
         # 4. other ships, nearest first
         others = []
         for o in self.ships.values():
@@ -1409,6 +1596,7 @@ class Sim:
             self._draw_body(dl, cam, s, viewer, info, i, b, r)
         # 6. weapons fire: explosions, bolts, rockets, layered above the ships but
         # rendered last, so ships, stations and planets get the sprite budget first
+        before_fire = len(dl.prims)
         with dl.inserting_at(fire_at):
             for e in self.effects:
                 if e.on == s.id and not s.third_person:
@@ -1435,11 +1623,16 @@ class Sim:
                     continue
                 trail = [self.rel_to(s, tx, ty, tp) for tx, ty, tp in rk.trail]
                 VW.draw_rocket(dl, cam, rr, trail, rk.fuel > 0, rk.id, style=rk.spec.style)
+        own_at += len(dl.prims) - before_fire       # the fire went in before the ship
         # 7. motion cue + background
         if s.speed < DUST_MAX_SPEED:
             VW.draw_dust(dl, cam, s.pos)
         self.starfield.draw(dl, cam)
-        return P.View(self.tick, flags, dl.prims)
+        turn = min(255, int(round(self.manual_turn(s))))
+        if not own_n or own_at + own_n > len(dl.prims):
+            own_at = own_n = 0
+        return P.View(number & 0xFFFF, flags, dl.prims, turn,
+                      min(255, own_at), min(255, own_n))
 
     def _draw_body(self, dl: VW.DrawList, cam: VW.Camera, s: Ship, viewer: PlayerState | None,
                    info: SectorInfo, i: int, b: SBody, r: V.Vec) -> None:
@@ -1494,6 +1687,7 @@ class Sim:
         s = self.ships[pid]
         cands: list[tuple[float, P.Contact]] = []
         rng = self.sensor_range(s)
+        ships = self.detect_range(s)
 
         def contact(cid: int, kind: int, rel: V.Vec, d: float, hull: int) -> P.Contact:
             rx, ry, rz = VW.radar(rel, s.frame, RADAR_RANGE)
@@ -1505,8 +1699,8 @@ class Sim:
                     continue
                 rel = self.rel(s, o)
                 d = V.length(rel)
-                if d <= rng or o.id == s.target and d <= TARGET_RANGE:
-                    cands.append((d, contact(o.id, o.kind, rel, d,
+                if d <= ships or o.id == s.target and d <= TARGET_RANGE:
+                    cands.append((d, contact(o.id, self.disposition(s, o), rel, d,
                                              int(round(o.hull.integrity * 100)))))
             for r in self.rockets.values():
                 if not self.near(s, r.sx, r.sy):
@@ -1555,6 +1749,12 @@ class Sim:
         self._step_caches()
         self._step_vex_respawn(near)
         self._step_training()
+        self._step_incoming()
+        for pid, st in list(self.players.items()):
+            if st.practice is not None:
+                self._step_practice(pid, st)
+            if st.fight is not None and self.ticks - st.fight.last >= FIGHT_QUIET:
+                self.end_fight(pid, "quiet")
         for pid, st in self.players.items():
             if pid in self.ships and st.mission is None:
                 st.mission_retry -= 1
@@ -1626,6 +1826,23 @@ class Sim:
 
     def _step_autopilot(self, s: Ship) -> None:
         c = s.course
+        pace = 0.0                    # intercept: the speed of the ship followed
+        if c.ship:
+            t = self.ships.get(c.ship)
+            if t is None or not t.in_space or not self.near(s, t.sx, t.sy):
+                self._cancel_course(s, "Intercept: contact lost.")
+                return
+            c.sx, c.sy, c.pos = t.sx, t.sy, t.pos
+            pace = t.speed
+            if V.length(self.rel(s, t)) - c.stop <= AP_DONE:
+                s.course = None
+                s.ap_warp = None
+                s.set_speed = min(self.sublight_cap(s), t.speed)   # keep pace with it
+                if s.warp:
+                    self._drop_warp(s, WarpDrop.AUTOPILOT)
+                self.send(s.id, P.Event(EventKind.COURSE_COMPLETE, 0xFF, 0))
+                self.send(s.id, P.Msg(Channel.SYSTEM, f"Intercept: {t.name} in range."))
+                return
         rel = self.rel_to(s, c.sx, c.sy, c.pos)
         d = V.length(rel)
         remaining = d - c.stop
@@ -1648,7 +1865,7 @@ class Sim:
         a = self._accel(s) * (sum(s.hull.capability(e) for e in ENGINES) / drives
                                   if drives else 0.0)
         reach = brake_speed(max(0.0, remaining) * AP_MARGIN, a)   # fastest we may go
-        want = reach * align
+        want = (reach + pace) * align
         sub = self.sublight_cap(s)
         cap = min(self.warp_cap(s), s.warp_set) if s.hull.stats.warp > 0 else 0.0
         if cap >= WARP_MIN and want >= 2.0 ** WARP_MIN * C * 1.2:
@@ -1695,7 +1912,8 @@ class Sim:
         self._reload(s)
         self._fit_cargo(s)
         t = self.ships.get(s.target)
-        if t is not None and (not t.in_space or self.dist(s, t) > TARGET_RANGE * 2):
+        if t is not None and (not t.in_space or not self.near(s, t.sx, t.sy) or self.dist(s, t)
+                              > max(TARGET_RANGE * 2, self.detect_range(s) * 1.2)):
             s.target = 0
         if s.docked is not None:
             s.hull.repair_step(DOCK_REPAIR)
@@ -1748,34 +1966,127 @@ class Sim:
             self.training_timers[s.id] = 1
 
     # ---- Vex AI
+    # Out of combat a Vex roams around its post. A ship that comes within
+    # VEX_DETECT (not in warp) draws it in to investigate: it closes to
+    # VEX_INSPECT_R and shadows the ship for a few seconds, then either turns
+    # hostile (VEX_HOSTILE_CHANCE; the pilot gets an alert) or withdraws and
+    # leaves that ship alone for a while. Shooting at a Vex makes it, and its
+    # mates nearby, hostile at once. A hostile Vex dogfights (below) until
+    # the ship is out of VEX_FORGET range, docked, in warp or destroyed.
     def _step_vex(self, v: Ship) -> None:
         if v.destroyed:
             return
         self._step_power(v)
         self._reload(v)
-        target, dist = None, VEX_SENSOR
+        seen: list[tuple[float, Ship]] = []
         for pid in self.players:
             p = self.ships.get(pid)
-            if p is not None and p.in_space and not p.warp:
+            if p is not None and p.in_space and not p.warp and self.near(v, p.sx, p.sy):
                 d = self.dist(v, p)
-                if d <= dist:
-                    target, dist = p, d
-        if target is None:
-            v.target = 0
-            home = self.rel_to(v, *v.post) if v.post else V.ZERO
-            if V.length(home) > VEX_LEASH:
-                v.set_speed = VEX_SLOW_SPEED
-                body = v.frame.to_body(home)
-                yaw = 1.0 if body[1] >= 0 else -1.0
-                pitch = max(-1.0, min(1.0, body[2] / (abs(body[0]) + 1e-6)))
-                self._fly(v, pitch, yaw if body[0] < 0 or abs(body[1]) > abs(body[0]) * 0.05
-                          else 0.0, 0.0)
-            else:
-                v.set_speed = VEX_PATROL_SPEED
-                self._fly(v, 0.0, 0.3 if ((self.ticks + v.id) // 60) % 2 else -0.3, 0.0)
+                if d <= VEX_FORGET:
+                    seen.append((d, p))
+        seen.sort(key=lambda e: e[0])
+        ids = {p.id for _, p in seen}
+        v.hostile &= ids                          # out of range, docked, warped away, gone
+        for pid in [k for k, t in v.wary.items() if t <= self.ticks or k not in self.players]:
+            del v.wary[pid]
+        foe = next(((d, p) for d, p in seen if p.id in v.hostile), None)
+        if foe is not None:
+            v.focus = 0
+            if v.ai not in AI_COMBAT:
+                self._vex_mode(v, AI_ATTACK, 80 + self.rng.randint(0, 40))
+            v.target = foe[1].id
+            self._vex_dogfight(v, foe[1], foe[0])
             return
-        v.target = target.id
-        self._vex_dogfight(v, target, dist)
+        v.target = 0
+        if v.ai in AI_COMBAT:
+            v.ai = AI_PATROL
+        if v.ai == AI_WITHDRAW:
+            v.ai_t -= 1
+            if v.ai_t > 0:
+                v.set_speed = VEX_WITHDRAW_SPEED
+                self._steer(v, v.ai_dir)
+                return
+            v.ai = AI_PATROL
+        if v.ai == AI_INSPECT:
+            p = self.ships.get(v.focus)
+            if p is None or p.id not in ids:
+                v.ai, v.focus = AI_PATROL, 0          # lost it
+            else:
+                self._vex_inspect(v, p)
+                return
+        if not v.training:
+            fresh = next((p for d, p in seen if d <= VEX_DETECT and p.id not in v.wary), None)
+            if fresh is not None:
+                v.ai, v.focus, v.ai_t, v.ai_age = AI_INSPECT, fresh.id, -1, 0
+                self._vex_inspect(v, fresh)
+                return
+        self._vex_roam(v)
+
+    def _vex_roam(self, v: Ship) -> None:
+        home = self.rel_to(v, *v.post) if v.post else V.ZERO
+        v.ai_t -= 1
+        far = V.length(home) > VEX_LEASH
+        if v.waypoint is None or v.ai_t <= 0 or far or (
+                V.length(V.sub(v.waypoint, v.pos)) <= VEX_ROAM_DONE):
+            base = v.post[2] if v.post else v.pos
+            off = (self.rng.uniform(-1, 1), self.rng.uniform(-1, 1), self.rng.uniform(-0.3, 0.3))
+            v.waypoint = V.add(base, V.mul(V.norm(off), self.rng.uniform(0.2, 1.0) * VEX_ROAM_R))
+            v.ai_t = VEX_ROAM_TICKS
+        want = V.sub(v.waypoint, v.pos)
+        d = V.length(want)
+        v.set_speed = min(VEX_ROAM_SPEED, max(VEX_PATROL_SPEED, d / 5.0))
+        self._steer(v, want)
+
+    def _vex_inspect(self, v: Ship, p: Ship) -> None:
+        """Close in on a ship and shadow it, then decide: attack or leave."""
+        rel = self.rel(v, p)
+        d = V.length(rel)
+        v.ai_age += 1
+        if d <= VEX_INSPECT_R * 1.5 and v.ai_t < 0:
+            lo, hi = VEX_INSPECT_TICKS
+            v.ai_t = self.rng.randint(lo, hi)     # in close: start the clock
+        if v.ai_t >= 0:
+            v.ai_t -= 1
+        if v.ai_t == 0 or v.ai_age > VEX_INSPECT_MAX:
+            if v.ai_t == 0 and self.rng.random() < VEX_HOSTILE_CHANCE:
+                self._vex_turn_hostile(v, p)
+                return
+            v.wary[p.id] = self.ticks + VEX_WARY_TICKS
+            away = V.norm(V.mul(rel, -1.0), v.frame.fwd)
+            v.ai_dir = V.norm(V.add(away, V.mul(v.frame.up, 0.3)), away)
+            v.ai, v.ai_t, v.focus = AI_WITHDRAW, VEX_WITHDRAW_TICKS, 0
+            return
+        # approach fast from afar, then match the ship's speed at the
+        # inspection distance, holding off to one side
+        if d > VEX_INSPECT_R:
+            v.set_speed = min(VEX_WITHDRAW_SPEED * 3, max(VEX_ROAM_SPEED,
+                              (d - VEX_INSPECT_R) / 4.0 + p.speed))
+            self._steer(v, rel)
+        else:
+            v.set_speed = max(VEX_SLOW_SPEED, p.speed)
+            side = V.norm(V.cross(rel, v.frame.up), v.frame.right)
+            self._steer(v, V.add(V.mul(p.frame.fwd, 1.0), V.mul(side, 0.2))
+                        if p.speed > 1.0 else V.add(side, V.mul(rel, 0.2)))
+
+    def _vex_turn_hostile(self, v: Ship, p: Ship, alert: bool = True) -> None:
+        if p.id in v.hostile or not p.is_player:
+            return
+        v.hostile.add(p.id)
+        v.wary.pop(p.id, None)
+        v.focus = 0
+        self._vex_mode(v, AI_ATTACK, 80 + self.rng.randint(0, 40))
+        if alert:
+            self._alert_hostile(p, v)
+
+    def _alert_hostile(self, p: Ship, v: Ship) -> None:
+        st = self.players.get(p.id)
+        if st is None or self.ticks - st.last_alert < ALERT_GAP:
+            return
+        st.last_alert = self.ticks
+        d = self.dist(p, v)
+        rng = f"{d / 1000:.1f} km" if d < 100_000 else f"{d / 1000:.0f} km"
+        self.send(p.id, P.Msg(Channel.ALERT, f"ALERT: {v.name} turned hostile, {rng}."))
 
     # A Vex dogfights in five modes:
     #   ATTACK  lead pursuit onto the target, firing when the nose is on it;
@@ -1792,7 +2103,7 @@ class Sim:
         los = V.norm(tr, v.frame.fwd)
         v.ai_t -= 1
         v.ai_cd = max(0, v.ai_cd - 1)
-        if v.ai == AI_PATROL:
+        if v.ai not in AI_COMBAT:
             self._vex_mode(v, AI_ATTACK, 80 + rng.randint(0, 40))
         # in the target's sights? (a player looking at it within laser range)
         sights = (dist <= LASER_RANGE and V.dot(t.frame.fwd, V.mul(los, -1.0)) > 0 and
@@ -2000,6 +2311,7 @@ class Sim:
             s.hull.add_heat(m.section, laser.heat)
             s.last_fire = self.ticks
             self._fire_laser(s, m.section, laser)
+            self._fight_shot(s, w.part)
             return True
         launcher = LAUNCHERS.get(w.part)
         if launcher is not None:
@@ -2009,6 +2321,7 @@ class Sim:
             w.cooldown = int(math.ceil(launcher.cooldown * slow))
             s.last_fire = self.ticks
             self._launch_rocket(s, launcher)
+            self._fight_shot(s, w.part)
             return True
         return False
 
@@ -2087,6 +2400,16 @@ class Sim:
             rows.append(P.MarketItem(it.id, it.name, it.mass_kg, it.price,
                                      int(it.price * SELL_RATE), min(0xFFFF, s.cargo.get(it.id, 0)),
                                      max(0, min(0xFFFF, room, credits // it.price))))
+        for part in STATION_MODULES:
+            pt = PARTS[part]
+            fits = fit_module(s.design, part) is not None
+            rows.append(P.MarketItem(MODULE_ITEM | part, pt.name, min(0xFFFF, pt.mass * 1000),
+                                     pt.cost, int(pt.cost * SELL_RATE),
+                                     s.design.count(part),
+                                     1 if fits and credits >= pt.cost else 0))
+        booked = st is not None and st.practice is not None
+        rows.append(P.MarketItem(PRACTICE_ITEM, "Practice drone", 0, 0, 0,
+                                 1 if booked else 0, 0 if booked else 1))
         return P.Market(s.docked & 0xFF, credits, cap, used, rows, text)
 
     def trade(self, pid: int, item: int, count: int) -> P.Market:
@@ -2096,6 +2419,10 @@ class Sim:
         st = self.players.get(pid)
         if s is None or st is None or s.docked is None or s.destroyed_ticks:
             return self.market_msg(pid, "Dock at a station to trade.")
+        if item == PRACTICE_ITEM and count:
+            return self._book_practice(s, st, count > 0)
+        if item & MODULE_ITEM and (item & ~MODULE_ITEM) in STATION_MODULES and count:
+            return self._trade_module(s, st, item & ~MODULE_ITEM, count > 0)
         it = ITEMS.get(item)
         if count == 0 or it is None:
             return self.market_msg(pid, "" if count == 0 else "Not sold here.")
@@ -2124,6 +2451,217 @@ class Sim:
         st.credits_dirty = True
         self._cargo_changed(s)
         return self.market_msg(pid, f"Sold {n} {name}{'s' if n > 1 else ''}: {gain} cr.")
+
+    def _book_practice(self, s: Ship, st: PlayerState, book: bool) -> P.Market:
+        """Book (or cancel) a practice drone: free; it launches once the
+        pilot is clear of the station."""
+        if book:
+            if st.practice is not None:
+                return self.market_msg(s.id, "A practice drone is already booked.")
+            st.practice = Practice()
+            return self.market_msg(s.id, "Practice drone booked.")       # <= 40 chars: one line
+        if st.practice is None:
+            return self.market_msg(s.id, "No practice drone booked.")
+        self._end_practice(s.id, "cancelled")
+        return self.market_msg(s.id, "Practice drone cancelled.")
+
+    def _trade_module(self, s: Ship, st: PlayerState, part: int, buy: bool) -> P.Market:
+        """Fit one module into a free slot (buy) or take one out (sell)."""
+        pt = PARTS[part]
+        name = pt.name.lower()
+        if buy:
+            d = fit_module(s.design, part)
+            if d is None:
+                return self.market_msg(s.id, "No free slot: refit [window].")
+            if st.credits < pt.cost:
+                return self.market_msg(s.id, "Not enough credits.")
+            st.credits -= pt.cost
+            text = f"Fitted a {name}: {pt.cost} cr."
+        else:
+            d = remove_module(s.design, part)
+            if d is None:
+                return self.market_msg(s.id, f"No {name} fitted.")
+            st.credits += int(pt.cost * SELL_RATE)
+            text = f"Removed a {name}: {int(pt.cost * SELL_RATE)} cr."
+        try:
+            validate(d)
+        except DesignError as e:
+            return self.market_msg(s.id, str(e)[:60])
+        st.credits_dirty = True
+        st.design_dirty = True
+        self.refit(s.id, d)
+        return self.market_msg(s.id, text)
+
+    # ---- fights (see fights.py)
+    def _foe_name(self, o: Ship | None) -> str:
+        if o is None:
+            return "unknown"
+        if o.practice:
+            return "practice drone"
+        if o.training:
+            return "Vex drone"
+        return "Vex" if o.kind == HOSTILE else "player"
+
+    def _fight_of(self, s: Ship) -> Fight | None:
+        """The pilot's fight under way, started now if there is none."""
+        st = self.players.get(s.id) if s.is_player else None
+        if st is None:
+            return None
+        if st.fight is None:
+            weapons: dict[str, int] = {}
+            for w in s.weapons:
+                weapons[PARTS[w.part].name] = weapons.get(PARTS[w.part].name, 0) + 1
+            design = FRAMES[s.design.frame].name + ":" + "+".join(
+                f"{n}x{k}" if n > 1 else k for k, n in sorted(weapons.items()))
+            st.fight = Fight(self.ticks, self.ticks, design,
+                             practice=st.practice is not None and st.practice.state == "active")
+        return st.fight
+
+    def _fight_shot(self, s: Ship, part: int) -> None:
+        f = self._fight_of(s)
+        if f is not None:
+            f.shot(PARTS[part].name, self.ticks)
+
+    def _fight_hit(self, target: Ship, attacker: int, weapon: str, amount: float) -> None:
+        a = self.ships.get(attacker)
+        if a is not None and a.is_player and a is not target:
+            f = self._fight_of(a)
+            if f is not None:
+                f.hit(weapon or "unknown", amount, self._foe_name(target), self.ticks)
+        if target.is_player and (a is None or a is not target):
+            f = self._fight_of(target)
+            if f is not None:
+                f.took(amount, self._foe_name(a), self.ticks)
+
+    def end_fight(self, pid: int, outcome: str, tell: bool = True) -> None:
+        """Close the pilot's fight: a summary to them, a line to the log."""
+        st = self.players.get(pid)
+        if st is None or st.fight is None:
+            return
+        f, st.fight = st.fight, None
+        log.info("%s", f.log_line(st.name, outcome, P.TICK_RATE))
+        if tell:
+            self.send(pid, P.Msg(Channel.SYSTEM, f.summary(P.TICK_RATE)))
+
+    def firing_solution(self, s: Ship) -> bool:
+        """True if the selected weapon would hit or lock now: a laser whose
+        mounts can swivel onto the locked target, a launcher with a hostile
+        inside its lock range and cone."""
+        if not s.weapons or s.warp or s.destroyed or s.docked is not None:
+            return False
+        part = s.weapons[s.weapon_sel % len(s.weapons)].part
+        laser = LASERS.get(part)
+        if laser is not None:
+            return self._gimbal_target(s, laser.range) is not None
+        spec = LAUNCHERS.get(part)
+        if spec is None:
+            return False
+        for o in self.ships.values():
+            if o is s or not o.in_space or not self._hostile_to(s, o) \
+                    or not self.near(s, o.sx, o.sy):
+                continue
+            rel = self.rel(s, o)
+            if V.length(rel) <= spec.lock_range and math.degrees(
+                    V.angle_between(s.frame.fwd, rel)) <= spec.lock_cone:
+                return True
+        return False
+
+    def _step_incoming(self) -> None:
+        """An alert when a round homing on a pilot comes within reach."""
+        for r in self.rockets.values():
+            if r.warned or r.target not in self.players:
+                continue
+            t = self.ships.get(r.target)
+            if t is None or not t.in_space or not self.near(r, t.sx, t.sy):
+                continue
+            d = V.length(self.rel(r, t))
+            if d > INCOMING_RANGE:
+                continue
+            r.warned = True
+            st = self.players[r.target]
+            if self.ticks - st.last_incoming < INCOMING_GAP:
+                continue
+            st.last_incoming = self.ticks
+            name = ITEMS[r.spec.item].name.lower() if r.spec.item in ITEMS else "round"
+            self.send(t.id, P.Msg(Channel.ALERT, f"Incoming {name}, {d / 1000:.1f} km!"))
+
+    # ---- practice drones
+    def _step_practice(self, pid: int, st: PlayerState) -> None:
+        pr = st.practice
+        s = self.ships.get(pid)
+        if s is None:
+            return
+        if pr.state == "armed":
+            if (s.in_space and s.docked is None and s.dock_req is None and not s.destroyed
+                    and not s.warp and self._clear_of_stations(s, PRACTICE_CLEAR)):
+                self._start_practice(s, st)
+            return
+        d = self.ships.get(pr.drone)
+        if d is None:
+            self._end_practice(pid, "lost contact")
+        elif s.docked is not None:
+            self._end_practice(pid, "docked")
+        elif s.warp or not self.near(s, d.sx, d.sy) or self.dist(s, d) > PRACTICE_LEASH:
+            self._end_practice(pid, "left")
+        elif self.ticks - max(pr.start, st.fight.last if st.fight else 0) > PRACTICE_QUIET:
+            self._end_practice(pid, "recalled")
+
+    def _clear_of_stations(self, s: Ship, margin: float) -> bool:
+        info = self.galaxy.sector(s.sx, s.sy)
+        return all(V.length(self.rel_to(s, info.sx, info.sy, b.pos)) > b.radius + margin
+                   for _, b in info.stations())
+
+    def _start_practice(self, s: Ship, st: PlayerState) -> None:
+        if st.fight is not None:
+            self.end_fight(s.id, "quiet")
+        pr = st.practice
+        pr.snapshot = (copy.deepcopy(s.hull), s.shield, s.capacitor,
+                       copy.deepcopy(s.weapons), dict(s.cargo))
+        ahead = V.add(s.pos, V.mul(s.frame.right, TRAINING_DISTANCE * 0.15))
+        ahead = V.add(ahead, V.mul(s.frame.fwd, TRAINING_DISTANCE * 0.95))
+        d = self.spawn_vex(s.sx, s.sy, V.add(ahead, V.mul(s.frame.up, 150.0)), training=True)
+        d.practice = True
+        d.owner = s.id
+        d.hostile.add(s.id)
+        d.frame = V.Frame(V.sub(s.pos, d.pos))
+        pr.state, pr.drone, pr.start = "active", d.id, self.ticks
+        s.target = d.id
+        self.send(s.id, P.Msg(Channel.HAIL, "Practice drone launched ahead, locked as your "
+                              "target. Weapons free: your ship is restored afterwards."))
+
+    def _end_practice(self, pid: int, outcome: str, restore: bool = True) -> None:
+        st = self.players.get(pid)
+        if st is None or st.practice is None:
+            return
+        pr, st.practice = st.practice, None
+        d = self.ships.get(pr.drone) if pr.drone else None
+        if d is not None and d.practice:
+            del self.ships[d.id]
+            for o in self.ships.values():
+                if o.target == d.id:
+                    o.target = 0
+        s = self.ships.get(pid)
+        if restore and pr.snapshot is not None and s is not None:
+            hull, shield, cap, weapons, cargo = pr.snapshot
+            s.hull, s.shield, s.capacitor, s.weapons = hull, shield, cap, weapons
+            if s.cargo != cargo:
+                s.cargo = cargo
+                self._cargo_changed(s)
+        if pr.state != "active":
+            return
+        if st.fight is not None:
+            self.end_fight(pid, outcome)
+        why = {"won": "Practice won: drone destroyed.",
+               "lost": "Practice lost: the drone beat you.",
+               "docked": "Practice ended: you docked.",
+               "left": "Practice ended: you left the drone behind.",
+               "recalled": "Practice ended: the drone was recalled (no fighting for 60 s).",
+               "cancelled": "Practice cancelled.",
+               "interrupted": "Practice ended: another ship joined in."}.get(
+            outcome, "Practice ended.")
+        if restore:
+            why += " Ship restored."
+        self.send(pid, P.Msg(Channel.HAIL, why))
 
     def _hostile_to(self, a: Ship, b: Ship) -> bool:
         """Vex and players fight; with PvP on, players fight each other too."""
@@ -2209,7 +2747,8 @@ class Sim:
                 if _seg_dist(rel, V.ZERO, move) <= t.radius + BOLT_HIT_PAD:
                     del self.bolts[b.id]
                     hit = V.add(b.pos, V.add(rel, b.offset))
-                    rep = self.damage(t, V.mul(b.dir, -1.0), b.dmg, b.owner)
+                    rep = self.damage(t, V.mul(b.dir, -1.0), b.dmg, b.owner,
+                                      _SPEC_NAMES.get(id(b.spec), "laser"))
                     self._effect(b.sx, b.sy, hit, FX.SPARK, SPARK_M, rep, t.vel, t.id)
                     continue
                 if V.dot(rel, b.dir) > 0:            # still ahead: bend toward the lead
@@ -2292,7 +2831,8 @@ class Sim:
             if hit is not None:
                 del self.rockets[r.id]
                 dmg = Damage(thermal=0.0, kinetic=r.spec.kinetic, explosive=r.spec.explosive)
-                rep = self.damage(hit, V.mul(self.rel(r, hit), -1.0), dmg, r.owner)
+                rep = self.damage(hit, V.mul(self.rel(r, hit), -1.0), dmg, r.owner,
+                                  _SPEC_NAMES.get(id(r.spec), "launcher"))
                 self._effect(r.sx, r.sy, r.pos, FX.BLAST, r.spec.blast, rep, hit.vel, hit.id)
                 continue
             self._wrap(r)
@@ -2300,9 +2840,11 @@ class Sim:
                 del self.rockets[r.id]
                 self._effect(r.sx, r.sy, r.pos, FX.BLAST, r.spec.blast * 0.7)
 
-    def damage(self, target: Ship, from_world: V.Vec, dmg: Damage, attacker: int) -> HitReport | None:
+    def damage(self, target: Ship, from_world: V.Vec, dmg: Damage, attacker: int,
+               weapon: str = "") -> HitReport | None:
         """Apply a damage packet arriving from world direction from_world
-        (target -> source). Shields soak it first."""
+        (target -> source). Shields soak it first. `weapon`: what fired it
+        (fight statistics)."""
         if not target.in_space:
             return None
         if (self.pvp and target.is_player and attacker != target.id
@@ -2314,6 +2856,7 @@ class Sim:
             return None
         sec = section_hit(target.frame.to_body(from_world))
         target.last_hit = self.ticks
+        self._provoked(target, attacker)
         if attacker in self.players and attacker != target.id:
             self.players[attacker].combat["hits"] += 1
         if target.is_player and target.id in self.players:
@@ -2321,6 +2864,7 @@ class Sim:
         target.shield_cd = SHIELD_DELAY
         shielded = 0
         total = dmg.thermal + dmg.kinetic + dmg.explosive
+        self._fight_hit(target, attacker, weapon, total)
         if target.shield > 0 and total > 0:
             soak = min(target.shield, total)
             target.shield -= soak
@@ -2334,16 +2878,45 @@ class Sim:
         self._after_damage(target, rep, attacker)
         return rep
 
+    def _provoked(self, target: Ship, attacker: int) -> None:
+        """A player hit `target`: a Vex (and its mates close by) turns on
+        them; a player remembers who shot at them (CONTACTS shows them as
+        hostile for a while)."""
+        a = self.ships.get(attacker)
+        if a is None or not a.is_player or attacker == target.id:
+            return
+        if target.is_player:
+            st = self.players.get(target.id)
+            if st is not None:
+                st.attacked_by[attacker] = self.ticks
+            return
+        if target.kind != HOSTILE:
+            return
+        for v in self.ships.values():
+            if v.kind == HOSTILE and not v.destroyed and attacker not in v.hostile and (
+                    v is target or (self.near(v, target.sx, target.sy)
+                                    and self.dist(v, target) <= VEX_CALL_R)):
+                self._vex_turn_hostile(v, a)
+
     def _after_damage(self, target: Ship, rep: HitReport, attacker: int | None) -> None:
         if attacker is not None:
             self.broadcast_near(target, P.Event(
                 EventKind.HIT, target.id, (rep.flags << 8) | rep.section))
+            if attacker in self.players and attacker != target.id:
+                self.send(attacker, P.Event(EventKind.HIT_DEALT, target.id,
+                                            (rep.flags << 8) | rep.section))
         if target.is_player:
             for m in rep.lost:
                 self.send(target.id, P.Msg(
                     Channel.SYSTEM, f"{PARTS[m.part].name} ({SECTION_NAMES[m.section]}) "
                                     f"offline!"))
         if target.hull.dead and target.id in self.ships and not target.destroyed_ticks:
+            st = self.players.get(target.id) if target.is_player else None
+            if st is not None and st.practice is not None and st.practice.state == "active":
+                if attacker == st.practice.drone:
+                    self._end_practice(target.id, "lost")   # beaten: put back, not destroyed
+                    return
+                self._end_practice(target.id, "interrupted", restore=False)
             self._destroy(target, attacker or 0)
 
     def _destroy(self, target: Ship, killer: int) -> None:
@@ -2352,8 +2925,14 @@ class Sim:
         self.broadcast_near(target, P.Event(EventKind.DESTROYED, target.id, killer & 0xFFFF))
         if killer in self.players and killer != target.id:
             self.players[killer].combat["kills"] += 1
+            f = self.players[killer].fight
+            if f is not None:
+                f.kills += 1
         if target.is_player and target.id in self.players:
             self.players[target.id].combat["deaths"] += 1
+            if self.players[target.id].fight is not None:
+                self.players[target.id].fight.deaths += 1
+                self.end_fight(target.id, "lost")
         if target.is_player:
             target.destroyed_ticks = RESPAWN_TICKS
             target.vel = V.ZERO
@@ -2374,6 +2953,10 @@ class Sim:
         for s in self.ships.values():
             if s.target == target.id:
                 s.target = 0
+        if target.practice:
+            if target.owner in self.players:
+                self._end_practice(target.owner, "won")
+            return
         if target.training:
             owner = target.owner if target.owner in self.ships else None
             if owner is not None:

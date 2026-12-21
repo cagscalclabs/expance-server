@@ -13,6 +13,8 @@ from . import web as W
 from .galaxy import WORLDS
 from .oidc import AUTH_METHODS, OidcClient
 from .protocol import DEFAULT_PORT, MAX_STR, is_valid_text
+from .raster import BACKENDS
+from .render_pool import MAX_WORKERS, default_workers
 from .session import DEFAULT_MOTD, GameServer
 
 
@@ -48,6 +50,13 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
                         "credits and cargo dropped; dev/test only)")
     p.add_argument("--data-dir", default=dflt("DATA_DIR", None),
                    help="directory for persistent data (ship designs); default: memory only")
+    p.add_argument("--render-workers", type=int, default=dflt("RENDER_WORKERS", -1),
+                   help="processes that render views on the other CPU cores (0: render in "
+                        "the main process; default -1: one per spare core, "
+                        f"at most {MAX_WORKERS})")
+    p.add_argument("--raster", choices=BACKENDS, default=dflt("RASTER", "auto"),
+                   help="how sprites are rasterised: gpu (OpenGL), numba (compiled CPU "
+                        "code), numpy; default auto: the first of those that works")
     p.add_argument("--stock-only", action="store_true",
                    help="never show one player's custom assets to another (use while "
                         "recording or streaming)")
@@ -95,10 +104,15 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
     else:
         args.oidc = None
     for flag, ok in (("world", WORLDS), ("oidc_token_auth_method", AUTH_METHODS), ("log_level", ("DEBUG", "INFO", "WARNING", "ERROR")),
-                     ("training_drones", (0, 1)), ("fresh_pilots", (0, 1))):
+                     ("training_drones", (0, 1)), ("fresh_pilots", (0, 1)),
+                     ("raster", BACKENDS)):
         if getattr(args, flag) not in ok:
             p.error(f"--{flag.replace('_', '-')} (or EXPANCE_{flag.upper()}) must be one of "
                     + ", ".join(map(str, ok)))
+    if not -1 <= args.render_workers <= MAX_WORKERS:
+        p.error(f"--render-workers must be -1 (auto) or 0-{MAX_WORKERS}")
+    if args.render_workers < 0:
+        args.render_workers = default_workers()
     if not 0 <= args.game_port <= 65535:
         p.error("--game-port must be 0-65535")
     for flag in ("site_url", "game_host", "site_operator", "contact_email", "dmca_agent"):
@@ -115,7 +129,8 @@ async def amain(args: argparse.Namespace) -> None:
                         training_drones=bool(args.training_drones), data_dir=args.data_dir,
                         world=args.world, fresh_pilots=bool(args.fresh_pilots),
                         stock_only=args.stock_only, site_url=args.site_url,
-                        oidc=args.oidc)
+                        oidc=args.oidc, render_workers=args.render_workers,
+                        raster=args.raster)
     port = await server.start(args.host, args.port)
     log.info("ExpanCE server %s listening on %s:%d (%s world, seed %d, max %d players%s)",
              __version__, args.host, port, args.world, args.seed, args.max_players,

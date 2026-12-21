@@ -71,6 +71,7 @@ draws.
 | Cargo hold | 400 | 6 t | 0 | any | 15 | carries 10 t of cargo; detonates when destroyed while it carries ammo |
 | Shield emitter | 1,800 | 8 t | −3 | any | 15 | 40-point shield that absorbs damage first |
 | Heavy shield | 4,200 | 16 t | −7 | any | 20 | 100-point shield, faster recharge |
+| Light shield | 700 | 4 t | −1.5 | any | 10 | 15-point shield; **station module**, not in the shipyard (see below) |
 | Sensor array | 700 | 5 t | −2 | any | 12 | +1 ls contact range, +1 LONGSCAN radius |
 | Capacitor bank | 600 | 8 t | 0 | any | 15 | +60 PU stored power |
 
@@ -106,6 +107,13 @@ shipyard and refittable at a docked Waypoint station. Ticks are 0.1 s.
 |---|---|---|---|
 | Shield emitter | 40 | 4 /s | 3 PU/s |
 | Heavy shield | 100 | 6 /s | 7 PU/s |
+| Light shield | 15 | 2 /s | 1.5 PU/s |
+
+The **light shield** is sold at a docked Waypoint station on the Supplies
+screen (MARKET item 0x95), not in the shipyard. Buying it fits it into the
+first free slot at once; selling removes it for half price. It is weak on
+purpose: 15 points stops one pulse-laser hit, not a fight. Mass 4 t: half an
+emitter, a single small projector coil and its power conditioning.
 
 Torpedoes are slow and turn badly but break a ship; darts are cheap and
 agile but need many hits; burst lasers trade reach for rate; the beam laser

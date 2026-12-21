@@ -13,6 +13,9 @@ from .protocol import RejectReason
 from .sim import CONTACTS_EVERY, POWER_EVERY, Sim
 from .oidc import LoginError, LoginPending, OidcClient
 from .policy import AssetPolicy
+from . import raster as R
+from .render_pool import RenderPool, WorldConfig
+from .sprites import SpriteCache
 from .store import PilotStore, account_key
 
 log = logging.getLogger("expance.session")
@@ -24,10 +27,12 @@ MAX_LOGINS = 16              # sign-ins waiting for the player's approval ...
 MAX_LOGINS_PER_IP = 2        # ... and from one address
 CLOSE_TIMEOUT = 2.0          # seconds to wait for a socket to finish closing
 RATE_BURST = 48              # frames (room for an asset upload after HELLO)
-RATE_PER_SEC = 30.0          # sustained frames/s (INPUT + VIEW_ACK at 10/s + PING)
+RATE_PER_SEC = 50.0          # sustained frames/s (INPUT + VIEW_ACK at 16/s + PING)
 MAX_WRITE_BUFFER = 64 * 1024
 VIEW_SKIP_BUFFER = 3 * 1024  # skip a VIEW frame while this much is still unsent
-MAX_VIEWS_IN_FLIGHT = 2      # unacknowledged VIEWs (VIEW_ACK flow control)
+MAX_VIEWS_IN_FLIGHT = 3      # unacknowledged VIEWs (VIEW_ACK flow control)
+VIEWS_PER_SEC = 16           # VIEW slots a second; between ticks they look ahead
+BUSY_SHARE = 0.4             # ticks busier than this on average: 1 VIEW per tick
 VIEW_ACK_TIMEOUT = 10        # ticks without an ack before one VIEW is forced
 STATUS_MIN_INTERVAL = 2      # ticks between change-driven STATUS
 STATUS_MAX_INTERVAL = 10     # ticks: STATUS at least 1/s
@@ -80,7 +85,10 @@ class Session:
         self.writer = writer
         self.state = self.HANDSHAKE
         self.decoder = P.FrameDecoder()
-        self.bucket = TokenBucket(RATE_BURST, RATE_PER_SEC)
+        # VIEW_ACKs follow the VIEW rate, which follows the tick speed (tests
+        # run the world faster than real time)
+        speedup = max(1.0, 1.0 / (P.TICK_RATE * server.tick_interval))
+        self.bucket = TokenBucket(RATE_BURST, RATE_PER_SEC * speedup)
         self.pid: int | None = None
         self.name = ""
         self.key = ""                    # pilot record: account key, or the callsign
@@ -93,6 +101,8 @@ class Session:
         self.views_skipped = 0
         self.view_error_logged = False
         self.views_unacked: deque[int] = deque()
+        self.outbuf = bytearray()        # frames queued this event-loop pass
+        self.flush_soon = False
         self.last_view_ack = 0           # sim tick of the last ack (or forced VIEW)
         self.connected_at = time.monotonic()
         peer = writer.get_extra_info("peername")
@@ -100,9 +110,35 @@ class Session:
 
     # ------------------------------------------------------------- output
     def send(self, msg: P.Message) -> None:
+        """Queue a frame. Everything queued in one pass of the event loop (a
+        tick's VIEW, SPRITEs, STATUS, ...) goes out in one write, so the
+        calculator's TCP/IP stack handles one segment instead of many: it
+        pays per packet, and asyncio sets TCP_NODELAY."""
         if self.state == self.CLOSED:
             return
-        self.writer.write(P.encode(msg))
+        self.outbuf += P.encode(msg)
+        if not self.flush_soon:
+            self.flush_soon = True
+            asyncio.get_running_loop().call_soon(self.flush)
+
+    def send_frames(self, data: bytes) -> None:
+        """Queue frames already encoded (a VIEW from a render worker)."""
+        if self.state == self.CLOSED:
+            return
+        self.outbuf += data
+        if not self.flush_soon:
+            self.flush_soon = True
+            asyncio.get_running_loop().call_soon(self.flush)
+
+    def flush(self) -> None:
+        self.flush_soon = False
+        if not self.outbuf or self.writer.transport is None or self.writer.transport.is_closing():
+            self.outbuf.clear()
+            return
+        self.writer.write(bytes(self.outbuf))
+        self.outbuf.clear()
+        if self.state == self.CLOSED:
+            return
         transport = self.writer.transport
         if transport is not None and transport.get_write_buffer_size() > MAX_WRITE_BUFFER:
             log.warning("%s: write buffer overflow, dropping", self.peer)
@@ -113,6 +149,8 @@ class Session:
     def close(self, abort: bool = False) -> None:
         if self.state == self.CLOSED:
             return
+        if not abort:
+            self.flush()                 # a REJECT or NOTICE queued just before
         self.state = self.CLOSED
         if self.login_task is not None and not self.login_task.done():
             self.login_task.cancel()
@@ -256,6 +294,8 @@ class Session:
             sim.set_course(self.pid, msg.sx, msg.sy, msg.body)
         elif isinstance(msg, P.Scan):
             sim.request_scan(self.pid)
+        elif isinstance(msg, P.Target):
+            sim.set_target(self.pid, msg.id, bool(msg.flags & P.TARGET_INTERCEPT))
         elif isinstance(msg, P.Trade):
             self.send(sim.trade(self.pid, msg.item, msg.count))
         # a repeated HELLO after WELCOME is ignored
@@ -426,6 +466,50 @@ class Session:
                  SH.FRAMES[d.frame].name, -charge, st.credits)
         self.send_status(force=True)
 
+    def send_view(self, ahead: float, number: int) -> None:
+        """VIEW `number` (and the SPRITEs it needs), unless flow control
+        holds it back. `ahead`: seconds past the tick (views between ticks
+        look ahead). With render workers it is queued there and sent when
+        done (RenderPool)."""
+        sim = self.server.sim
+        if (self.state != self.PLAYING or not self.launched or self.pid is None
+                or self.pid not in sim.ships):
+            return
+        transport = self.writer.transport
+        backlog = transport.get_write_buffer_size() if transport is not None else 0
+        window_open = len(self.views_unacked) < MAX_VIEWS_IN_FLIGHT
+        stale = sim.ticks - self.last_view_ack >= VIEW_ACK_TIMEOUT
+        if backlog > VIEW_SKIP_BUFFER or not (window_open or stale):
+            self.views_skipped += 1
+            return
+        pool = self.server.pool
+        if pool is not None and not pool.broken:
+            if not pool.request(sim, self.pid, number, ahead):
+                self.views_skipped += 1
+                return
+            self._forced(window_open)
+            self.views_unacked.append(number & 0xFFFF)
+            return
+        self._forced(window_open)
+        try:
+            msgs = sim.view_msgs(self.pid, ahead, number)
+        except Exception:                # a rendering bug costs one frame, not the player
+            if not self.view_error_logged:
+                log.exception("%s: VIEW for %r failed (frame skipped)", self.peer, self.name)
+                self.view_error_logged = True
+            msgs = []
+        for m in msgs:
+            self.send(m)
+        if msgs:
+            self.views_unacked.append(msgs[-1].tick)
+
+    def _forced(self, window_open: bool) -> None:
+        if not window_open:
+            # no ack for a while: assume the oldest was lost and send one
+            # more, keeping the window full (so 1 VIEW/s until acks resume)
+            self.views_unacked.popleft()
+            self.last_view_ack = self.server.sim.ticks
+
     def ack_view(self, tick: int) -> None:
         """VIEW_ACK: retire every VIEW up to and including `tick`."""
         if tick not in self.views_unacked:
@@ -463,37 +547,16 @@ class Session:
         if not self.launched or self.pid not in sim.ships:
             return
         self.send_status()
-        transport = self.writer.transport
-        backlog = transport.get_write_buffer_size() if transport is not None else 0
-        window_open = len(self.views_unacked) < MAX_VIEWS_IN_FLIGHT
-        stale = sim.ticks - self.last_view_ack >= VIEW_ACK_TIMEOUT
-        if backlog <= VIEW_SKIP_BUFFER and (window_open or stale):
-            if not window_open:
-                # no ack for a while: assume the oldest was lost and send one
-                # more, keeping the window full (so 1 VIEW/s until acks resume)
-                self.views_unacked.popleft()
-                self.last_view_ack = sim.ticks
-            try:
-                msgs = sim.view_msgs(self.pid)
-            except Exception:                # a rendering bug costs one frame, not the player
-                if not self.view_error_logged:
-                    log.exception("%s: VIEW for %r failed (frame skipped)", self.peer, self.name)
-                    self.view_error_logged = True
-                msgs = []
-            for m in msgs:
-                self.send(m)
-            if msgs:
-                self.views_unacked.append(msgs[-1].tick)
-        else:
-            self.views_skipped += 1
         if (sim.ticks + self.pid) % CONTACTS_EVERY == 0:
             self.send(sim.contacts_msg(self.pid))
         if (sim.ticks + self.pid + 2) % POWER_EVERY == 0:
             self.send(sim.power_msg(self.pid))
         st = sim.players.get(self.pid)
-        if st is not None and (st.credits_dirty or st.cargo_dirty):
-            st.credits_dirty = st.cargo_dirty = False
-            self.server.store.put(self.key, credits=st.credits, cargo=st.cargo)
+        if st is not None and (st.credits_dirty or st.cargo_dirty or st.design_dirty):
+            ship = sim.ships.get(self.pid) if st.design_dirty else None
+            st.credits_dirty = st.cargo_dirty = st.design_dirty = False
+            self.server.store.put(self.key, design=ship.design if ship else None,
+                                  credits=st.credits, cargo=st.cargo)
 
 
 def _shape_ok(d: SH.Design) -> bool:
@@ -545,7 +608,8 @@ class GameServer:
                  data_dir: str | None = None, stock_only: bool = False,
                  site_url: str = "", world: str = "galaxy",
                  fresh_pilots: bool = False, oidc: OidcClient | None = None,
-                 max_logins: int = MAX_LOGINS) -> None:
+                 max_logins: int = MAX_LOGINS, render_workers: int = 0,
+                 raster: str = "numpy") -> None:
         # MOTD goes into every WELCOME; an invalid one would make every join
         # fail at encode time, so refuse it up front.
         if not P.is_valid_text(motd) or len(motd) > P.MAX_STR:
@@ -556,11 +620,25 @@ class GameServer:
                        policy=self.policy, stock_only=stock_only)
         self.site_url = site_url
         self.store = PilotStore(f"{data_dir}/designs.json" if data_dir else None)
+        if data_dir:
+            log.info("pilot records: %s/designs.json (%d pilots)", data_dir,
+                     len(self.store.data))
+        else:
+            log.warning("no data dir: pilot records are lost when the server stops")
         self.fresh_pilots = fresh_pilots       # dev/test: every join is a new pilot
         self.oidc = oidc                       # None: callsigns are not authenticated
         self.max_logins = max_logins
         self.max_players = max_players
         self.tick_interval = tick_interval if tick_interval is not None else 1.0 / P.TICK_RATE
+        self.views_shed = False          # 1 VIEW per tick while the CPU is short
+        self.busy_avg = 0.0              # share of each tick spent working (average)
+        self.view_number = 0             # VIEW slots so far (the VIEW's number)
+        self.render_workers = render_workers
+        self.world_cfg = WorldConfig(seed, world, training_drones, stock_only, self.sim.pvp,
+                                     raster)
+        R.use(raster)                    # for views rendered here (no workers)
+        self.pool: RenderPool | None = None
+        self._work = 0.0                 # seconds spent on views since the last tick
         self.idle_timeout = idle_timeout
         self.handshake_timeout = handshake_timeout
         self.max_pending = max_pending
@@ -615,6 +693,9 @@ class GameServer:
 
     # ---- lifecycle
     async def start(self, host: str = "0.0.0.0", port: int = P.DEFAULT_PORT) -> int:
+        if self.render_workers > 0 and self.pool is None:
+            self.pool = RenderPool(self.render_workers, self.world_cfg, self._deliver_view,
+                                   self._pool_failed)
         self.server = await asyncio.start_server(self._handle, host, port)
         self._tick_task = asyncio.create_task(self._tick_loop())
         return self.server.sockets[0].getsockname()[1]
@@ -631,6 +712,9 @@ class GameServer:
         if self.server:
             self.server.close()
             await self.server.wait_closed()
+        if self.pool is not None:
+            await asyncio.get_running_loop().run_in_executor(None, self.pool.close)
+            self.pool = None
 
     def web_status(self) -> dict:
         return {"players": self.player_count(), "max_players": self.max_players}
@@ -661,15 +745,78 @@ class GameServer:
                 log.exception("%s: tick output failed, dropping", s.peer)
                 s.close(abort=True)
 
+    def view_slot(self, ahead: float) -> None:
+        """One VIEW for every player (VIEWS_PER_SEC of these a second),
+        `ahead` seconds past the last tick."""
+        t0 = time.perf_counter()
+        self.view_number = (self.view_number + 1) & 0xFFFF
+        for s in list(self.sessions):
+            try:
+                s.send_view(ahead, self.view_number)
+            except Exception:
+                log.exception("%s: view output failed, dropping", s.peer)
+                s.close(abort=True)
+        self._work += time.perf_counter() - t0
+
+    def _deliver_view(self, pid: int, serial: int, number: int, frames: bytes) -> None:
+        """A view back from a render worker."""
+        st = self.sim.players.get(pid)
+        if st is None or st.serial != serial:
+            return                               # they left meanwhile
+        for s in self.sessions:
+            if s.pid == pid and s.state == Session.PLAYING:
+                s.send_frames(frames)
+                return
+
+    def _pool_failed(self) -> None:
+        # views go inline from now on; each player's sprite pool is rebuilt
+        # from scratch (the dead worker held the server's copy of it)
+        for st in self.sim.players.values():
+            st.sprites = SpriteCache()
+
     async def _tick_loop(self) -> None:
         loop = asyncio.get_running_loop()
         next_t = loop.time()
+        phase = 0.0                      # ticks from this tick to the next view slot
         while True:
             next_t += self.tick_interval
+            t0 = loop.time()
             try:
                 self.tick()
             except Exception:  # pragma: no cover - keep the world running
                 log.exception("tick failed")
+            # share of the tick spent working, averaged over ~1 s so a one-off
+            # spike (a new sprite rasterised) does not count
+            if self.pool is not None and not self.pool.broken:
+                self.pool.publish(self.sim)
+            # share of the last tick interval spent working (the tick and its
+            # views), averaged over ~1 s so a one-off spike (a new sprite
+            # rasterised) does not count
+            busy = (loop.time() - t0 + self._work) / self.tick_interval
+            self._work = 0.0
+            self.busy_avg += (busy - self.busy_avg) * 0.1
+            if not self.views_shed and self.busy_avg > BUSY_SHARE:
+                # the CPU is short: the views between ticks go first, so the
+                # world keeps its 10 ticks/s
+                self.views_shed = True
+                phase = 0.0
+                log.warning("ticks average %.0f%% busy: 1 VIEW per tick until it recovers",
+                            self.busy_avg * 100)
+            elif self.views_shed and self.busy_avg < BUSY_SHARE * 0.6:
+                self.views_shed = False
+                log.info("tick load back down: %d VIEWs a second again", VIEWS_PER_SEC)
+            # the view slots in this tick interval, `phase` ticks after it
+            # starts (16/s: 0, 0.625 | 0.25, 0.875 | 0.5 | 0.125, 0.75 | 0.375)
+            step = 1.0 if self.views_shed else P.TICK_RATE / VIEWS_PER_SEC
+            start = next_t - self.tick_interval
+            while phase < 1.0 - 1e-9:
+                if phase < 1e-9:
+                    self.view_slot(0.0)
+                else:
+                    loop.call_at(start + phase * self.tick_interval, self.view_slot,
+                                 phase / P.TICK_RATE)
+                phase += step
+            phase -= 1.0
             delay = next_t - loop.time()
             if delay < -1.0:              # fell far behind: resync
                 next_t = loop.time()

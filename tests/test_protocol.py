@@ -32,6 +32,7 @@ VECTORS = [
     (P.PowerSet(2, 7), bytes([0x03, 0x00, 0x15, 0x02, 0x07])),
     (P.Course(128, 127, 0xFF), bytes([0x04, 0x00, 0x16, 0x80, 0x7F, 0xFF])),
     (P.Trade(1, -5), bytes([0x04, 0x00, 0x17, 0x01, 0xFB, 0xFF])),
+    (P.Target(0x1234, 0x01), bytes([0x04, 0x00, 0x18, 0x34, 0x12, 0x01])),
     (P.DesignMsg(1, D), bytes([0x0F, 0x00, 0x20, 0x01]) + D_BYTES),
     (P.Asset(0, len(MODEL_BYTES), 0, MODEL_BYTES),
      frame(0x21, b"\x00" + struct.pack("<HH", len(MODEL_BYTES), 0) + MODEL_BYTES)),
@@ -40,8 +41,8 @@ VECTORS = [
     (P.AssetManifest([(0, 1), (1, 2), (6, 2)]),
      bytes([0x08, 0x00, 0x22, 0x03, 0, 1, 1, 2, 6, 2])),
     # server -> client
-    (P.Welcome(1, 4, 0x0102, 10, 0x01, "Hi"),
-     bytes([0x0A, 0x00, 0x81, 0x01, 0x04, 0x02, 0x01, 0x0A, 0x01, 0x02]) + b"Hi"),
+    (P.Welcome(1, 5, 0x0102, 10, 0x01, "Hi"),
+     bytes([0x0A, 0x00, 0x81, 0x01, 0x05, 0x02, 0x01, 0x0A, 0x01, 0x02]) + b"Hi"),
     (P.Login(600, "auth.example/device", "ABCD-EFGH"),
      bytes([0x21, 0x00, 0x84]) + struct.pack("<H", 600) + bytes([19]) + b"auth.example/device"
      + bytes([9]) + b"ABCD-EFGH"),
@@ -72,8 +73,8 @@ VECTORS = [
                            P.Prim(P.Op.DOT, (1, 160, 96, 2)),
                            P.Prim(P.Op.DISC, (7, -5, 10, 600)),
                            P.Prim(P.Op.ARROW, (2, 64)),
-                           P.Prim(P.Op.SPRITE, (5, 100, -20))]),
-     bytes([0x27, 0x00, 0x96, 0x02, 0x01, 0x07, 0x05,
+                           P.Prim(P.Op.SPRITE, (5, 100, -20))], 90, 4, 1),
+     bytes([0x2A, 0x00, 0x96, 0x02, 0x01, 0x07, 90, 4, 1, 0x05,
             P.Op.LINE, 4, 0xFF, 0xFF, 2, 0, 0x2C, 0x01, 0xBF, 0x00,
             P.Op.DOT, 1, 0xA0, 0x00, 0x60, 0x00, 2,
             P.Op.DISC, 7, 0xFB, 0xFF, 0x0A, 0x00, 0x58, 0x02,
@@ -127,7 +128,7 @@ def test_decode_exact(msg, frame):
 def test_type_codes_match_spec():
     expect = {"HELLO": 1, "PING": 2, "BYE": 3, "INPUT": 0x10, "SCAN": 0x12,
               "ACTION": 0x13, "VIEW_ACK": 0x14, "POWER_SET": 0x15, "COURSE": 0x16,
-              "TRADE": 0x17,
+              "TRADE": 0x17, "TARGET": 0x18,
               "DESIGN": 0x20, "ASSET": 0x21, "ASSET_MANIFEST": 0x22,
               "WELCOME": 0x81, "REJECT": 0x82, "PONG": 0x83, "LOGIN": 0x84, "SECTOR": 0x90,
               "STATUS": 0x92, "EVENT": 0x93, "MESSAGE": 0x94, "LONGSCAN": 0x95,
@@ -218,7 +219,9 @@ def test_count_limits_on_decode():
     with pytest.raises(P.ProtocolError):
         P.decode(0x97, bytes([P.MAX_CONTACTS + 1]) + b"\x00" * 17 * 12)
     with pytest.raises(P.ProtocolError):
-        P.decode(0x96, b"\x00\x00\x00" + bytes([P.MAX_PRIMS + 1]) + bytes([2, 0, 0, 0, 0, 0, 1]) * 121)
+        P.decode(0x96, b"\x00" * 6 + bytes([P.MAX_PRIMS + 1]) + bytes([2, 0, 0, 0, 0, 0, 1]) * 121)
+    with pytest.raises(P.ProtocolError):            # own-ship range past the prims
+        P.decode(0x96, b"\x00" * 4 + bytes([1, 2, 2]) + bytes([2, 0, 0, 0, 0, 0, 1]) * 2)
     with pytest.raises(P.ProtocolError):
         P.decode(0x90, b"\x00\x00\x00\x00" + bytes([33]) + b"\x00" * 33 * 17)
     with pytest.raises(P.ProtocolError):
@@ -269,16 +272,16 @@ def test_frame_too_long():
 # ---- 1.1+ specifics ---------------------------------------------------------
 
 def test_version_constants():
-    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 4)
+    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 5)
     assert (P.Hello(name="x").major, P.Hello(name="x").minor) == P.PROTO_VERSION
 
 
 @pytest.mark.parametrize("payload", [
     b"\x00\x00\x00\x01\x63",                       # unknown op
-    b"\x00\x00\x00\x01" + bytes([2, 20, 0, 0, 0, 0, 1]),  # colour out of range
-    b"\x00\x00\x00\x01" + bytes([1, 0, 0, 0]),       # truncated LINE
-    b"\x00\x00\x00\x01" + bytes([8, 64, 0, 0, 0, 0]),  # sprite slot out of range
-    b"\x00\x00\x00\x01" + bytes([8, 1, 0, 0, 0]),     # truncated SPRITE
+    b"\x00" * 6 + b"\x01" + bytes([2, 20, 0, 0, 0, 0, 1]),  # colour out of range
+    b"\x00" * 6 + b"\x01" + bytes([1, 0, 0, 0]),       # truncated LINE
+    b"\x00" * 6 + b"\x01" + bytes([8, 64, 0, 0, 0, 0]),  # sprite slot out of range
+    b"\x00" * 6 + b"\x01" + bytes([8, 1, 0, 0, 0]),     # truncated SPRITE
 ])
 def test_view_rejects_bad_prims(payload):
     with pytest.raises(P.ProtocolError):
@@ -299,10 +302,10 @@ def test_design_slot_limit():
 
 
 def test_sprite_slot_63_is_fine_and_colour_check_does_not_apply():
-    v = P.decode(0x96, b"\x00\x00\x00\x01" + bytes([8, 63, 0, 0, 0, 0]))
+    v = P.decode(0x96, b"\x00" * 6 + b"\x01" + bytes([8, 63, 0, 0, 0, 0]))
     assert v.prims == [P.Prim(P.Op.SPRITE, (63, 0, 0))]
     with pytest.raises(P.ProtocolError, match="slot"):
-        P.decode(0x96, b"\x00\x00\x00\x01" + bytes([8, 64, 0, 0, 0, 0]))
+        P.decode(0x96, b"\x00" * 6 + b"\x01" + bytes([8, 64, 0, 0, 0, 0]))
 
 
 @pytest.mark.parametrize("hdr", [

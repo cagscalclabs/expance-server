@@ -146,9 +146,9 @@ def test_no_pvp_damage_near_the_station(alpha):
 
 # ---- weapons and shields ----------------------------------------------------
 
-def test_eight_weapon_and_defence_types():
+def test_nine_weapon_and_defence_types():
     kinds = list(SH.LASERS) + list(SH.LAUNCHERS) + list(SH.SHIELDS)
-    assert len(kinds) == 8 and len(set(kinds)) == 8
+    assert len(kinds) == 9 and len(set(kinds)) == 9
     for pid in kinds:
         part = SH.PARTS[pid]
         assert part.cost > 0 and part.mass > 0 and part.power < 0      # bought, weighed, powered
@@ -251,7 +251,8 @@ def test_market_sells_every_round(alpha):
     pid, s = pilot(alpha)
     dock(alpha, s)
     m = alpha.trade(pid, 0, 0)
-    assert {r.item for r in m.items} == set(SH.ITEMS)
+    assert {r.item for r in m.items} == set(SH.ITEMS) | {
+        SH.MODULE_ITEM | p for p in SH.STATION_MODULES} | {SH.PRACTICE_ITEM}
     assert alpha.trade(pid, SH.ItemId.TORPEDO, 1).text.startswith("Bought 1")
 
 

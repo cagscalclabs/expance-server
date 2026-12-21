@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.4
+# ExpanCE wire protocol, version 1.5
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -18,6 +18,7 @@ here and lands in both repos together.
 | 1.2 | VIEW_ACK: VIEW flow control, so a slow client gets fewer frames instead of a growing delay |
 | 1.3 | Continuous space (256 × 256 sectors of 65 536 light-seconds, no sector walls), real-scale bodies, variable speed and warp 2^N c (WARP message removed; ACTION speed/warp codes, COURSE autopilot), credits, generator/power management (POWER, POWER_SET), shields and sensors, client assets (ASSET in chunks, ASSET_MANIFEST, ASSET_RESULT; models, solid meshes and textures), server-rendered 4-bit sprites (SPRITE, VIEW op SPRITE), a server-set art palette (PALETTE), NOTICE, cargo and supplies (TRADE, MARKET), pilot-initiated docking and planetary orbit (ACTION 9, STATUS flag 0x40), refit while docked (DESIGN after launch), credit caches (CONTACTS kind 7, credits reason 4). New layouts for SECTOR, STATUS, CONTACTS, PARTS, FRAMES, DESIGN_RESULT |
 | 1.4 | Sign-in: on a server with accounts, HELLO is answered with LOGIN (a code to enter on another device) before WELCOME; REJECT reasons 5 (sign-in failed) and 6 (callsign bound to another account) |
+| 1.5 | Tactical sensors: TARGET (lock a contact, optionally intercept it); CONTACTS kinds are per viewer (ally / enemy / neutral) and list ships out to 20 sensor ranges; MESSAGE channel 3 (alert); EVENT 11 (your shot hit); station modules on MARKET (item ids 0x80 \| part, fitted on the spot); VIEW 16/s (numbered view slots, looking ahead between ticks), VIEW header `turn`, `own_at`, `own_n` for client turn prediction, VIEW_ACK window 3; MARKET 0xF0 practice drone; ALERT also for incoming rounds; red CROSS = firing solution |
 
 ## Transport
 
@@ -68,16 +69,17 @@ Trailing bytes after a known message's fields are ignored.
 
 | type | name   | payload |
 |------|--------|---------|
-| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=4), `str name` (1–16 chars) |
+| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=5), `str name` (1–16 chars) |
 | 0x02 | PING   | `u16 token` |
 | 0x03 | BYE    | — |
 | 0x10 | INPUT  | `u8 seq`, `u16 controls` (bitfield below) |
 | 0x12 | SCAN   | — (request LONGSCAN of the surrounding sectors) |
 | 0x13 | ACTION | `u8 action` (below), one-shot |
-| 0x14 | VIEW_ACK | `u16 tick` of the newest VIEW the client has consumed |
+| 0x14 | VIEW_ACK | `u16 tick`: the number of the newest VIEW the client has consumed |
 | 0x15 | POWER_SET | `u8 system`, `u8 level` (0–10, ×10 %) |
 | 0x16 | COURSE | `u8 sx`, `u8 sy`, `u8 body` (index into that sector's SECTOR list, 0xFF = the sector centre) |
 | 0x17 | TRADE | `u8 item`, `i16 count`: buy (> 0) or sell (< 0) at the station the ship is docked at; 0 asks for the MARKET. Answered with MARKET |
+| 0x18 | TARGET | `u16 id` (a CONTACTS ship id, 0 = clear the lock), `u8 flags` (`0x01` also set an intercept course; other bits 0) |
 | 0x20 | DESIGN | `u8 mode` (0 check, 1 commission), `design` (below) |
 | 0x21 | ASSET  | `u8 tag`, `u16 total`, `u16 at`, bytes: one chunk of an asset value (below) |
 | 0x22 | ASSET_MANIFEST | `u8 count` (≤ 32), `count` × `{u8 tag, u8 format}` |
@@ -120,6 +122,13 @@ nearby: about 5 km from a ship-sized point, at docking range of a station,
 or in high orbit of a planet or star. Pitch, yaw, roll, speed and warp
 inputs cancel the course. EVENT 9 reports arrival.
 
+TARGET locks a ship that CONTACTS lists (any range it is listed at); a ship
+that is not listed is refused with a MESSAGE. With flag 0x01 it also sets an
+intercept course: the autopilot follows the ship as it moves (warping on
+long legs), and ends about 2.5 km from it matching its speed (EVENT 9 with
+body 0xFF). A lost contact cancels the course with a MESSAGE. Intercept is
+refused while docked. The lock drops when the ship leaves sensor range.
+
 ACTION 9 (the client's [y=]) is the only way to dock; nothing docks by
 itself. Within a station's ring + 600 m and out of warp, it sets the speed to
 0, cancels the course and docks (EVENT 5) once the ship is at 30 m/s or less;
@@ -134,12 +143,12 @@ POWER_SET systems: 0 engines, 1 shields, 2 sensors, 3 weapons, 4 cooling,
 5 maneuvering (RCS), 6 life support (fixed at 10, cannot be set). Unknown
 systems and levels above 10 are ignored.
 
-INPUT, ACTION, VIEW_ACK, POWER_SET, COURSE, SCAN and TRADE are ignored until the
+INPUT, ACTION, VIEW_ACK, POWER_SET, COURSE, SCAN, TRADE and TARGET are ignored until the
 ship has launched (see Session flow).
 
 VIEW_ACK is flow control. The client sends it after it has decoded a VIEW,
 at most once per main-loop pass, for the newest VIEW it took in. The server
-keeps at most **2** VIEWs unacknowledged; while two are in flight it skips
+keeps at most **3** VIEWs unacknowledged; while three are in flight it skips
 VIEW for that client. The frame rate follows how fast the client draws, and
 the picture is never more than a couple of frames old. If no VIEW_ACK
 arrives for 1 s the server sends one VIEW anyway, so a lost ack cannot stall
@@ -249,9 +258,9 @@ ASSET_MANIFEST replaces the earlier one; an asset is kept until replaced.
 | 0x90 | SECTOR        | sector chart, on launch and whenever the ship enters another sector (below) |
 | 0x92 | STATUS        | own ship (below), on change (≤ 5/s) and at least 1/s |
 | 0x93 | EVENT         | `u8 kind`, `u16 a`, `u16 b` (below) |
-| 0x94 | MESSAGE       | `u8 channel`, `str text` (0 = system, 1 = mission, 2 = hail) |
+| 0x94 | MESSAGE       | `u8 channel`, `str text` (0 = system, 1 = mission, 2 = hail, 3 = alert: a contact turned hostile, a round homing on you within 4 km) |
 | 0x95 | LONGSCAN      | `u8 count` (≤ 49), then `count` × `{u8 sx, u8 sy, u8 hostiles, u8 stations, u8 stars}` |
-| 0x96 | VIEW          | draw list for the viewport, every tick (below) |
+| 0x96 | VIEW          | draw list for the viewport, 16 per second (below) |
 | 0x97 | CONTACTS      | sensor contacts, 2/s (below) |
 | 0x98 | POWER         | power state, 2/s while launched (below) |
 | 0x99 | SPRITE        | a chunk of sprite data for the client's sprite pool (below) |
@@ -355,6 +364,10 @@ cargo hold while the hold has its ammo.
 | 8 | dropped out of warp | reason: 0 pilot, 1 power, 2 engine damage, 3 autopilot, 4 galactic rim | — |
 | 9 | course complete | body index or 0xFF | — |
 | 10 | credits | amount gained (saturating) | reason: 1 bounty, 2 mission, 3 refit refund, 4 salvage (credit cache) |
+| 11 | your shot hit | target id | as kind 1 (section, damage flags); only to the pilot who fired |
+
+Kind 1 goes to every pilot near the ship that was hit; a client logs the ones
+on its own ship (damage taken). Kind 11 goes only to the shooter (damage dealt).
 
 ### VIEW
 
@@ -364,11 +377,31 @@ screen (x right, y down). The client draws the primitives in **reverse order**
 viewport. Coordinates may lie outside the viewport.
 
 ```
-u16 tick
+u16 tick            // view number: counts the server's view slots (16/s)
 u8  flags           // 0x01 third-person, 0x02 target on screen, 0x04 in warp
+u8  turn            // deg/s the pilot's own steering turns the ship at now;
+                    // 0 = not steering (docked, orbit, autopilot, destroyed)
+u8  own_at          // primitives own_at .. own_at + own_n - 1 are the pilot's
+u8  own_n           // own ship (third person; own_n = 0 otherwise)
 u8  count           // at most 120; the frame stays within 1024 bytes
 count × { u8 op, fields }
 ```
+
+The server sends **16 VIEWs a second**, evenly spaced; the simulation
+ticks 10 times a second, so most views fall between ticks. Those show the
+world moved on from the last tick along its velocities, and the pilot's
+ship turned by the controls held at that moment (on average they look
+about 45 ms ahead of the tick). `tick` numbers the view slots (+1 each,
+wrapping); the client only echoes it in VIEW_ACK. A server short of CPU
+falls back to one VIEW per tick (10 per second).
+
+**Turn prediction** (client, optional): between VIEWs the client may pan
+the last VIEW by how far its own steering has turned the ship since the
+inputs that VIEW reflects (about one round trip before it arrived): a
+point at infinity moves 277 px per radian of yaw (right: the world slides
+left) or pitch (up: the world slides down), at `turn` deg/s. CROSS and
+ARROW primitives and the `own_n` own-ship primitives stay where they are.
+A new VIEW replaces the panned one.
 
 | op | name    | fields |
 |----|---------|--------|
@@ -378,7 +411,7 @@ count × { u8 op, fields }
 | 4  | RING    | `u8 color, i16 x, i16 y, u16 r` (circle outline, r ≤ 600) |
 | 5  | BRACKET | `u8 color, i16 x, i16 y, u8 half` (target box corners) |
 | 6  | ARROW   | `u8 color, u8 angle` (off-screen target: screen angle, 0 = right, 64 = down; client places it on the view edge) |
-| 7  | CROSS   | `u8 color, i16 x, i16 y, u8 size` (aim point) |
+| 7  | CROSS   | `u8 color, i16 x, i16 y, u8 size` (aim point: green, red while the selected weapon has a firing solution: the lasers can swivel onto the locked target, or a launcher has a hostile in its lock range and cone) |
 | 8  | SPRITE  | `u8 slot, i16 x, i16 y` (sprite `slot` from the pool, its top-left pixel at (x, y)) |
 
 An unknown op, a colour ≥ 20 or a SPRITE slot ≥ 64 makes the frame
@@ -470,13 +503,22 @@ u8 count            // at most 16, nearest first
 count × { u16 id, u8 kind, i8 rx, i8 ry, i8 rz, u32 range, u8 bearing, u8 hull }
 ```
 
-Kinds: 1 player ship, 2 hostile, 3 neutral, 4 rocket, 6 station (id 0), 7 credit
-cache (salvage a destroyed Vex left behind; fly within 60 m to collect).
+Kinds: 1 ally (a player ship), 2 enemy (hostile to you), 3 neutral, 4
+rocket, 6 station (id 0), 7 credit cache (salvage a destroyed Vex left
+behind; fly within 60 m to collect). The kind is per viewer: a Vex is 2 while
+it is hostile to you and 3 otherwise; a player ship is 2 for 60 s after it
+hit you and 1 otherwise.
 `rx, ry, rz` (−63..63) form a radar plot in the ship's frame: right, forward,
 up, on a square-root range scale (63 = 12 km and beyond). `range` is in
 metres. `bearing` is the chart direction from the ship to the contact (same
-convention as headings). Ships are listed out to the current sensor range;
-stations in the sector are always listed.
+convention as headings). Ships are listed out to 20 times the current sensor
+range (their drives show from afar; at least 30 km); rockets and caches out
+to the sensor range; stations in the sector are always listed.
+
+A Vex that notices a ship (within 60 km, not in warp) closes in to look at
+it, then either turns hostile (an alert MESSAGE on channel 3 tells the pilot)
+or withdraws. Hitting a Vex makes it, and other Vex within 15 km of it,
+hostile to the shooter at once.
 
 ### POWER
 
@@ -574,8 +616,28 @@ str text            // result of the last TRADE, or "" (≤ 60 chars)
 acceleration and turning). `price` is what the station charges per unit and
 `sell` what it pays back. `have` is the count in the hold; `max_buy` how many
 fit in the hold and the wallet now. Items: 1 homing rocket (60 kg), the
-ammo of rocket pods. A trade that cannot happen (not docked, hold full, no
-credits) changes nothing and says why in `text`.
+ammo of rocket pods; 2 torpedo; 3 dart. A trade that cannot happen (not
+docked, hold full, no credits) changes nothing and says why in `text`.
+
+**Station modules** have item id `0x80 | part id` (a PARTS id), for example
+`0x95` the light shield. Buying one fits it into the first free slot that
+takes it (one per TRADE, whatever the count); selling one takes one out and
+pays back `sell`. For a module `mass_kg` is the part's mass, `have` the
+number fitted and `max_buy` 1 if there is a free slot and the credits, else
+0. Modules do not use the cargo hold.
+
+Item **0xF0** is a **practice drone**: free (`price`, `sell` and `mass_kg`
+0), `have` 1 while one is booked or flying, `max_buy` 1 if none is. Buying
+books it; it launches about 3.5 km ahead (and is locked as the target) once
+the pilot is 3 km clear of the station. Selling cancels it. When the
+practice ends (drone destroyed, the pilot beaten by it, docked, 30 km away,
+in warp, or 60 s without a shot or hit) the ship is put back exactly as it
+launched: hull, shields, power, magazines and hold. Beaten by the drone, the
+pilot is not destroyed. Killed by anything else, they are, as usual.
+
+When a pilot's fight goes quiet (10 s without a shot fired or taken), the
+server sends a summary on MESSAGE channel 0, e.g. "Fight over, 42s: 31
+shots, 12 hits (38%), dealt 240, took 85, 1 kill."
 
 ## Session flow
 
@@ -586,7 +648,7 @@ C: HELLO        S: [LOGIN ... player signs in elsewhere ...]   (servers with acc
 C: ASSET_MANIFEST, ASSET...  S: NOTICE, [PALETTE], ASSET_RESULT...   (optional, any time)
 C: DESIGN(0)... S: DESIGN_RESULT                          (shipyard, any number)
 C: DESIGN(1)    S: DESIGN_RESULT(ok), EVENT(launched), SECTOR, MESSAGE..., STATUS
-                   then VIEW every tick (flow-controlled), CONTACTS 2/s, POWER 2/s,
+                   then VIEW 16/s (flow-controlled), CONTACTS 2/s, POWER 2/s,
                    STATUS on change
 C: INPUT/ACTION S: VIEW / STATUS / EVENT / MESSAGE as they happen
 C: VIEW_ACK     (after each VIEW the client takes in)
@@ -597,7 +659,7 @@ C: DESIGN(0/1)  S: DESIGN_RESULT                  (docked only: refit in place; 
 C: BYE          S: closes
 ```
 
-The server skips VIEW frames while two are unacknowledged (see VIEW_ACK) or
+The server skips VIEW frames while three are unacknowledged (see VIEW_ACK) or
 while its send buffer for that client is backed up, so a slow client gets a
 lower frame rate rather than a growing delay.
 

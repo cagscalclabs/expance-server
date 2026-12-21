@@ -294,8 +294,8 @@ def test_ping_pong_before_and_after_welcome():
 
 @pytest.mark.parametrize("hello,reason", [
     (P.Hello(2, 0, "Kai"), P.RejectReason.BAD_VERSION),
-    (P.Hello(1, 3, "Kai"), P.RejectReason.BAD_VERSION),        # old revision
-    (P.Hello(1, 5, "Kai"), P.RejectReason.BAD_VERSION),        # newer revision
+    (P.Hello(1, 4, "Kai"), P.RejectReason.BAD_VERSION),        # old revision
+    (P.Hello(1, 6, "Kai"), P.RejectReason.BAD_VERSION),        # newer revision
     (P.Hello(name=""), P.RejectReason.BAD_NAME),
     (P.Hello(name="x" * 17), P.RejectReason.BAD_NAME),
     (P.Hello(name=" Kai"), P.RejectReason.BAD_NAME),
@@ -801,11 +801,11 @@ def test_a_view_that_fails_to_render_skips_a_frame_not_the_player():
         real = server.sim.view_msgs
         calls = {"n": 0}
 
-        def flaky(pid):
+        def flaky(pid, ahead=0.0, number=None):
             calls["n"] += 1
             if calls["n"] <= 3:
                 raise TypeError("render bug")
-            return real(pid)
+            return real(pid, ahead, number)
         server.sim.view_msgs = flaky
         v, _ = await c.until(lambda m: isinstance(m, P.View) and calls["n"] > 3)  # resumed
         assert calls["n"] > 3 and server.player_count() == 1

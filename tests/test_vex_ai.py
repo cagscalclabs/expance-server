@@ -29,6 +29,7 @@ def arena():
     s.pos = (200_000_000.0, -150_000_000.0, 0.0)
     s.frame = V.Frame((1.0, 0.0, 0.0))
     v = sim.spawn_vex(s.sx, s.sy, ahead(s, 2500, right=600))
+    v.hostile.add(pid)                       # past looking: it has chosen to fight
     return sim, pid, s, v
 
 
@@ -109,7 +110,7 @@ def test_a_hit_on_a_committed_run_does_not_always_break_it(arena):
 def test_training_drone_fights_but_fires_slower(arena):
     sim, pid, s, v = arena
     d = sim.spawn_vex(s.sx, s.sy, ahead(s, 2500, right=-600), training=True)
-    d.target = s.id
+    d.hostile.add(pid)                       # (_spawn_training does this)
     run(sim, 300)
     assert d.ai != S.AI_PATROL
 
