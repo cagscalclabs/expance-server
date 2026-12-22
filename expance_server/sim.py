@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import functools
 import logging
 import itertools
 import json
@@ -56,6 +57,22 @@ from .ships import (ALLOYS, AMMO, LASERS, LAUNCHERS, SHIELDS, WEAPON_PARTS, Lase
 
 SEC_FORE, SEC_PORT, SEC_STBD = Section.FORE, Section.PORT, Section.STARBOARD
 SEC_DORSAL, SEC_VENTRAL = Section.DORSAL, Section.VENTRAL
+# the per-tick paths test plain ints (an IntFlag & is an enum call each time)
+_PITCH_UP, _PITCH_DOWN = int(Controls.PITCH_UP), int(Controls.PITCH_DOWN)
+_YAW_LEFT, _YAW_RIGHT = int(Controls.YAW_LEFT), int(Controls.YAW_RIGHT)
+_ROLL_LEFT, _ROLL_RIGHT = int(Controls.ROLL_LEFT), int(Controls.ROLL_RIGHT)
+_FIRE = int(Controls.FIRE)
+_SUBLIGHT_DRIVES = (PartId.FUSION_DRIVE, PartId.ION_DRIVE, PartId.WARP_DRIVE)
+_WARP_DRIVES = (PartId.FUSION_DRIVE, PartId.WARP_DRIVE)
+
+
+@functools.lru_cache(maxsize=256)
+def _field_scatter(seed: int, radius: float) -> tuple[V.Vec, ...]:
+    """The ten far-off dots of an asteroid field, about its centre (fixed
+    per field, so worked out once, not per VIEW)."""
+    rr = random.Random(seed)
+    return tuple((rr.uniform(-1, 1) * radius, rr.uniform(-1, 1) * radius,
+                  rr.uniform(-0.3, 0.3) * radius) for _ in range(10))
 
 log = logging.getLogger("expance.sim")
 
@@ -186,6 +203,14 @@ VEX_EVADE_COOLDOWN = 30           # ticks between evasions
 VEX_JINK_TICKS = 7                # ticks per jink before reversing
 VEX_LEASH = 60_000.0              # roaming Vex turn back toward their post beyond this
 VEX_DETECT = 60_000.0             # m: a Vex notices ships (not in warp) this close
+# Vex only exist and move near pilots. A post spawns its garrison the first
+# time a pilot comes within that pilot's wake range of it, and a Vex with no
+# pilot within wake range of it stops where it is and isn't stepped at all.
+# A pilot's wake range is beyond anything they could see a Vex at (their
+# ship detection range) and beyond a Vex's own interest (VEX_FORGET), so
+# nobody sees one appear or freeze. Checked every VEX_WAKE_TICKS.
+VEX_WAKE_MARGIN = 1.25
+VEX_WAKE_TICKS = 10
 VEX_FORGET = 120_000.0            # m: ... and loses interest in them beyond this
 VEX_ROAM_R = 40_000.0             # m: roaming waypoints around the post
 VEX_ROAM_SPEED = 400.0
@@ -374,6 +399,7 @@ class Ship:
     training: bool = False
     practice: bool = False  # a practice drone (booked at a station; see Practice)
     level: float = 1.0      # Vex: strength of its garrison (galaxy.Garrison.level)
+    awake: bool = True      # Vex: a pilot is in wake range (else not stepped; see VEX_WAKE_MARGIN)
     owner: int = 0          # training/practice drones: the pilot it was spawned for
     post: tuple[int, int, V.Vec] | None = None    # Vex: garrison sector + position
     garrison: tuple[int, int, int] | None = None  # Vex: (sx, sy, body index)
@@ -586,7 +612,8 @@ class Sim:
         self.safe_warned: dict[int, int] = {}      # pid -> tick of the last warning
         self.effects: list[Effect] = []
         self.players: dict[int, PlayerState] = {}
-        self.active: set[tuple[int, int]] = set()      # sectors with garrisons spawned
+        self.active: set[tuple[int, int]] = set()      # sectors a pilot has been near
+        self.posts: set[tuple[int, int, int]] = set()  # (sx, sy, body): garrisons spawned
         self.vex_timers: dict[tuple[int, int], int] = {}
         self.training_timers: dict[int, int] = {}      # player id -> ticks
         self.starfield = VW.Starfield(VW.STARFIELD_SEED)
@@ -703,14 +730,59 @@ class Sim:
                               level=g.level)
 
     def activate(self, sx: int, sy: int) -> None:
-        """Spawn a sector's Vex garrisons the first time anyone comes near."""
+        """Mark a sector as near a pilot. Its garrisons spawn post by post as
+        pilots come within wake range of them (_wake_vex)."""
         if (sx, sy) in self.active or not self.galaxy.valid(sx, sy):
             return
         self.active.add((sx, sy))
-        info = self.galaxy.sector(sx, sy)
-        for gi, g in enumerate(info.garrisons):
-            for k in range(g.count):
-                self._garrison_spawn(info, gi, k)
+        self._spawn_posts()
+
+    def wake_range(self, p: Ship) -> float:
+        """How near a Vex (or a Vex post) must be to this pilot to be awake."""
+        return max(VEX_FORGET, self.detect_range(p)) * VEX_WAKE_MARGIN
+
+    def _pilots_in_space(self) -> list[tuple[Ship, float]]:
+        return [(p, self.wake_range(p)) for pid in self.players
+                if (p := self.ships.get(pid)) is not None and not p.destroyed]
+
+    def _spawn_posts(self, pilots: list[tuple[Ship, float]] | None = None) -> None:
+        """Spawn the garrison of every post a pilot has come within wake range of."""
+        if pilots is None:
+            pilots = self._pilots_in_space()
+        for sx, sy in self.active:
+            info = self.galaxy.sector(sx, sy)
+            for gi, g in enumerate(info.garrisons):
+                key = (sx, sy, g.body)
+                if key in self.posts:
+                    continue
+                if any(self.near(p, sx, sy) and V.length(self.rel_to(p, sx, sy, g.pos)) <= w
+                       for p, w in pilots):
+                    self.posts.add(key)
+                    for k in range(g.count):
+                        self._garrison_spawn(info, gi, k)
+
+    def _wake_vex(self) -> None:
+        """Every VEX_WAKE_TICKS: spawn posts pilots have come near, and wake
+        or idle each Vex by whether a pilot is within wake range of it. An
+        idle Vex stops where it is and drops what it was doing."""
+        pilots = self._pilots_in_space()
+        self._spawn_posts(pilots)
+        for v in self.ships.values():
+            if v.is_player or v.training or v.destroyed:
+                continue
+            awake = any(self.near(v, p.sx, p.sy) and V.length(self.rel(v, p)) <= w
+                        for p, w in pilots)
+            if v.awake and not awake:
+                v.vel, v.set_speed = V.ZERO, 0.0
+                v.target, v.focus = 0, 0
+                v.hostile.clear()
+                v.ai, v.waypoint = AI_PATROL, None
+            v.awake = awake
+
+    def unspawned_vex(self, sx: int, sy: int) -> int:
+        """Vex at this sector's posts that haven't spawned yet."""
+        return sum(g.count for g in self.galaxy.sector(sx, sy).garrisons
+                   if (sx, sy, g.body) not in self.posts)
 
     def activate_around(self, sx: int, sy: int, ring: int = 1) -> None:
         for y in range(sy - ring, sy + ring + 1):
@@ -1381,8 +1453,8 @@ class Sim:
                 if not self.galaxy.valid(sx, sy):
                     continue
                 info = self.galaxy.sector(sx, sy)
-                vex = counts.get((sx, sy), 0) if (sx, sy) in self.active else \
-                    sum(g.count for g in info.garrisons)
+                vex = counts.get((sx, sy), 0) + self.unspawned_vex(sx, sy) \
+                    if (sx, sy) in self.active else sum(g.count for g in info.garrisons)
                 entries.append(P.ScanEntry(sx, sy, min(255, vex),
                                            info.count(BodyKind.STATION),
                                            info.count(BodyKind.STAR)))
@@ -1413,9 +1485,9 @@ class Sim:
     def sublight_rating(self, s: Ship) -> float:
         """Best working engine's sublight speed (halved if damaged), m/s."""
         best = 0.0
-        for m in s.hull.working(PartId.FUSION_DRIVE) + s.hull.working(PartId.ION_DRIVE) \
-                + s.hull.working(PartId.WARP_DRIVE):
-            best = max(best, ENGINES[m.part].sublight * C * m.efficiency)
+        for pid in _SUBLIGHT_DRIVES:
+            for m in s.hull.working(pid):
+                best = max(best, ENGINES[pid].sublight * C * m.efficiency)
         return best
 
     def sublight_cap(self, s: Ship) -> float:
@@ -1423,9 +1495,9 @@ class Sim:
 
     def warp_rating(self, s: Ship) -> float:
         best = 0.0
-        for m in s.hull.working(PartId.FUSION_DRIVE) + s.hull.working(PartId.WARP_DRIVE):
-            w = ENGINES[m.part].warp * m.efficiency
-            best = max(best, w)
+        for pid in _WARP_DRIVES:
+            for m in s.hull.working(pid):
+                best = max(best, ENGINES[pid].warp * m.efficiency)
         return best
 
     def warp_cap(self, s: Ship) -> float:
@@ -1456,10 +1528,10 @@ class Sim:
         h = s.hull
         st = h.stats
         gen = 0.0
-        for m in h.modules:
-            if m.part in GENERATORS and m.online \
-                    and h.sections[m.section].heat < GENERATOR_SCRAM_HEAT:
-                gen += PARTS[m.part].power * (GEN_FLOOR + (1.0 - GEN_FLOOR) * m.health)
+        for pid in GENERATORS:
+            for m in h.by_part.get(pid, ()):
+                if m.hp > 0 and h.sections[m.section].heat < GENERATOR_SCRAM_HEAT:
+                    gen += PARTS[pid].power * (GEN_FLOOR + (1.0 - GEN_FLOOR) * m.health)
         lv = [lvl / LEVEL_MAX for lvl in s.levels]
         req = [0.0] * NSYS
         # engines: in proportion to speed, plus idle while moving at all
@@ -1474,7 +1546,8 @@ class Sim:
                 ENGINE_IDLE + (1 - ENGINE_IDLE) * min(1.0, max(vt, 0.0) / rating if rating else 0)
         req[System.ENGINES] = drive * frac
         smax = self.shield_max(s)
-        emitters = [SHIELDS[m.part] for m in h.modules if m.part in SHIELDS and m.online]
+        emitters = [spec for pid, spec in SHIELDS.items()
+                    for m in h.by_part.get(pid, ()) if m.hp > 0]
         req[System.SHIELDS] = sum(e.draw for e in emitters) \
             * (1.0 if s.shield < smax else SHIELD_HOLD) * lv[System.SHIELDS]
         req[System.SENSORS] = (SENSOR_BASE_DRAW + SENSOR_ARRAY_DRAW * len(h.working(PartId.SENSOR))) \
@@ -1484,8 +1557,8 @@ class Sim:
             * lv[System.WEAPONS]
         req[System.COOLING] = RADIATOR_DRAW * len(h.working(PartId.RADIATOR)) * lv[System.COOLING]
         req[System.RCS] = RCS_DRAW * len(h.working(PartId.RCS)) * lv[System.RCS]
-        req[System.LIFE] = LIFE_DRAW if any(m.online for m in h.modules
-                                            if m.part == PartId.BRIDGE) else 0.0
+        req[System.LIFE] = LIFE_DRAW if any(m.hp > 0 for m in h.by_part.get(PartId.BRIDGE, ())) \
+            else 0.0
         demand = sum(req)
         cap_max = st.capacitor + 0.0
         avail = gen + s.capacitor / TICK
@@ -1833,11 +1906,8 @@ class Sim:
             d = V.length(r)
             if d < b.radius + VW.ROCK_RANGE:
                 VW.draw_rocks(dl, cam, s.pos, info.seed16 + i)
-            rr = random.Random(info.seed16 * 31 + i)
-            for _ in range(10):
-                q = V.add(r, (rr.uniform(-1, 1) * b.radius, rr.uniform(-1, 1) * b.radius,
-                              rr.uniform(-0.3, 0.3) * b.radius))
-                pp = VW.project(cam.to_cam(q))
+            for off in _field_scatter(info.seed16 * 31 + i, b.radius):
+                pp = VW.project(cam.to_cam(V.add(r, off)))
                 if pp:
                     dl.dot(pp[0], pp[1], Color.GREY, 1)
             return
@@ -1911,12 +1981,14 @@ class Sim:
         self.effects = [e for e in self.effects if e.age < FX.frames_for(e.kind)]
         self._step_bolts()           # before the ships: a new bolt shows at its muzzle first
         near = self.near_occupied()
+        if self.ticks % VEX_WAKE_TICKS == 0:
+            self._wake_vex()
         for s in list(self.ships.values()):
             if s.id not in self.ships:
                 continue
             if s.is_player:
                 self._step_player(s)
-            elif (s.sx, s.sy) in near:
+            elif (s.awake or s.training) and (s.sx, s.sy) in near:
                 self._step_vex(s)
             else:
                 continue
@@ -2126,10 +2198,10 @@ class Sim:
                 self._respawn(s)
             return
         self._step_power(s)
-        c = s.controls
-        pitch = (1 if c & Controls.PITCH_UP else 0) - (1 if c & Controls.PITCH_DOWN else 0)
-        yaw = (1 if c & Controls.YAW_RIGHT else 0) - (1 if c & Controls.YAW_LEFT else 0)
-        roll = (1 if c & Controls.ROLL_RIGHT else 0) - (1 if c & Controls.ROLL_LEFT else 0)
+        c = int(s.controls)                 # plain int: IntFlag & costs an enum call per test
+        pitch = (1 if c & _PITCH_UP else 0) - (1 if c & _PITCH_DOWN else 0)
+        yaw = (1 if c & _YAW_RIGHT else 0) - (1 if c & _YAW_LEFT else 0)
+        roll = (1 if c & _ROLL_RIGHT else 0) - (1 if c & _ROLL_LEFT else 0)
         if s.docked is None and s.orbit is not None:
             self._step_orbit(s, pitch, yaw, roll)
         elif s.docked is None:
@@ -2151,7 +2223,7 @@ class Sim:
             s.hull.repair_step(DOCK_REPAIR)
             s.capacitor = s.hull.stats.capacitor
             s.shield = self.shield_max(s)
-        if c & Controls.FIRE and s.weapons and not s.warp:
+        if c & _FIRE and s.weapons and not s.warp:
             group = s.weapons[s.weapon_sel % len(s.weapons)].part
             for w in s.weapons:
                 if w.part == group and self._fire(s, w) and group in LAUNCHERS:
@@ -3245,6 +3317,11 @@ class Sim:
             if v.garrison is not None and not v.destroyed \
                     and max(abs(v.garrison[0] - s.sx), abs(v.garrison[1] - s.sy)) <= MISSION_RING:
                 posts[v.garrison] = posts.get(v.garrison, 0) + 1
+        for sx, sy in self.active:                # posts not spawned yet: at full strength
+            if max(abs(sx - s.sx), abs(sy - s.sy)) <= MISSION_RING:
+                for g in self.galaxy.sector(sx, sy).garrisons:
+                    if (sx, sy, g.body) not in self.posts:
+                        posts[(sx, sy, g.body)] = g.count
         if not posts:
             st.mission = None
             st.mission_retry = MISSION_RETRY_TICKS

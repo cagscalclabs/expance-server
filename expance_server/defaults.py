@@ -132,11 +132,17 @@ def _ramp(t: np.ndarray, stops: list[tuple[float, tuple[int, int, int]]]) -> np.
 class SphereLook:
     """A textured sphere: planets, stars, rocks."""
     name: str
-    tex: np.ndarray                          # (h, w, 3) equirectangular
+    tex: np.ndarray                          # (h, w, 3) uint8 equirectangular
     atmosphere: tuple[int, int, int] | None = None
     glow: float = 0.0                        # corona width, in radii
     lumpy: np.ndarray | None = None          # outline radius factors
     self_lit: bool = False
+
+
+def _rgb8(col: np.ndarray) -> np.ndarray:
+    """A texture as kept: uint8, a quarter of float32's memory (samplers
+    and the GPU upload work in float from it)."""
+    return np.rint(np.clip(col, 0, 255)).astype(np.uint8)
 
 
 @dataclass(frozen=True, eq=False)
@@ -223,7 +229,7 @@ def _planet_tex(kind: str, seed: int) -> np.ndarray:
         col = np.where((hgt < sea)[..., None], ocean, land)
         cloud = np.clip((fbm(d * 4, seed + 31, 4) - 0.58) * 4, 0, 0.7)
         col = col * (1 - cloud[..., None]) + 235 * cloud[..., None]
-    return np.clip(col, 0, 255).astype(np.float32)
+    return _rgb8(col)
 
 
 ATMOSPHERE = {"terran": (110, 170, 255), "desert": (240, 170, 110), "gas": (230, 210, 180),
@@ -250,7 +256,7 @@ def star(seed: int) -> SphereLook:
     g = fbm(d * 9, seed, 4)
     col = base * (0.8 + 0.3 * g[..., None])
     col = col + (255 - col) * 0.35                           # hot, near white
-    return SphereLook(f"star:{seed}", np.clip(col, 0, 255).astype(np.float32),
+    return SphereLook(f"star:{seed}", _rgb8(col),
                       glow=0.35, self_lit=True)
 
 
@@ -269,7 +275,7 @@ def rock(variant: int) -> SphereLook:
     base = [rng.uniform(0.74, 1.0) for _ in range(k // 3)]
     lumpy = np.array([base[i // 3] * (1 - (i % 3) / 3) + base[(i // 3 + 1) % len(base)] * ((i % 3) / 3)
                       + rng.uniform(-0.03, 0.03) for i in range(k)], np.float32)
-    return SphereLook(f"rock:{variant}", np.clip(col, 0, 255).astype(np.float32), lumpy=lumpy)
+    return SphereLook(f"rock:{variant}", _rgb8(col), lumpy=lumpy)
 
 
 NEBULA_TINTS = (((150, 70, 200), (60, 160, 200)), ((210, 80, 120), (240, 170, 90)),

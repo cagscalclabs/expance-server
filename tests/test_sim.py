@@ -31,6 +31,18 @@ def world():
     return S.Sim(Galaxy(7470))
 
 
+def garrisons(sim):
+    """Spawn every post in the sectors pilots have been near, as if a pilot
+    had flown past each one (they spawn on approach: Sim._spawn_posts)."""
+    for sx, sy in sorted(sim.active):
+        info = sim.galaxy.sector(sx, sy)
+        for gi, g in enumerate(info.garrisons):
+            if (sx, sy, g.body) not in sim.posts:
+                sim.posts.add((sx, sy, g.body))
+                for k in range(g.count):
+                    sim._garrison_spawn(info, gi, k)
+
+
 def clear_vex(sim):
     for sid in [i for i, s in sim.ships.items() if s.kind == ContactKind.HOSTILE]:
         del sim.ships[sid]
@@ -1032,7 +1044,6 @@ def test_vex_idle_far_from_players(world):
 
 
 def test_garrisons_activate_near_players(world):
-    assert world.vex_counts().get(HOME, 0) >= 2
     pid, s = pilot(world)
     s.docked = None
     s.sx, s.sy = 40, 40
@@ -1084,6 +1095,7 @@ def test_training_drone_never_fires_rockets():
 
 
 def test_garrison_respawns_when_no_one_near(world):
+    garrisons(world)
     garrison = next(v for v in world.ships.values() if v.garrison is not None)
     key = garrison.garrison
     n = sum(1 for v in world.ships.values() if v.garrison == key)
@@ -1127,6 +1139,7 @@ def test_mission_orders_name_a_body(world):
 
 def test_bounty_and_mission_pay(world):
     pid, s = pilot(world)
+    garrisons(world)
     st = world.players[pid]
     m = st.mission
     targets = [v for v in world.ships.values()
@@ -1260,6 +1273,7 @@ def test_vex_are_always_stock_art(world):
     pid = world.add_player("A")
     world.set_manifest(pid, [(5, AssetFormat.MODEL)])          # the retired VEX tag
     world.set_model(pid, 5, tetra())
+    garrisons(world)
     vex = next(o for o in world.ships.values() if o.kind == ContactKind.HOSTILE)
     model, tex = world._model_for(vex, world.players[pid])
     assert tex is None and len(model["verts"]) == len(DF.vex_raider()["verts"])
@@ -1593,3 +1607,46 @@ def test_lasers_gimbal_onto_the_selected_target(world):
     laser.cooldown = 0
     world._fire(s, laser)
     assert all(b.target == 0 for b in world.bolts.values())
+
+
+# ---- Vex only near pilots ----------------------------------------------
+
+def test_a_post_spawns_only_when_a_pilot_comes_near(world):
+    pid, s = pilot(world)
+    info = world.galaxy.sector(*HOME)
+    g = info.garrisons[0]
+    key = (HOME[0], HOME[1], g.body)
+    run(world, S.VEX_WAKE_TICKS)
+    assert key not in world.posts                   # the station is far from it
+    assert not [v for v in world.ships.values() if v.garrison == key]
+    s.docked = None
+    s.pos = V.add(g.pos, (world.wake_range(s) * 0.5, 0.0, 0.0))
+    run(world, S.VEX_WAKE_TICKS)
+    assert key in world.posts
+    assert len([v for v in world.ships.values() if v.garrison == key]) == g.count
+
+
+def test_a_vex_nobody_is_near_stops_and_wakes_when_one_comes(world):
+    clear_vex(world)
+    pid, s = pilot(world)
+    s.docked = None
+    v = world.spawn_vex(s.sx, s.sy, ahead(s, 3000))
+    v.hostile.add(pid)
+    run(world, S.VEX_WAKE_TICKS)
+    assert v.awake
+    s.pos = V.add(s.pos, (world.wake_range(s) * 2, 0.0, 0.0))   # gone far away
+    run(world, S.VEX_WAKE_TICKS)
+    assert not v.awake and v.vel == V.ZERO and not v.hostile and v.target == 0
+    parked = v.pos
+    run(world, 50)
+    assert v.pos == parked                          # not stepped at all
+    s.pos = V.add(v.pos, (2000.0, 0.0, 0.0))        # back
+    run(world, S.VEX_WAKE_TICKS + 30)
+    assert v.awake and v.pos != parked
+
+
+def test_unspawned_posts_still_count(world):
+    pid, s = pilot(world)
+    info = world.galaxy.sector(*HOME)
+    assert world.unspawned_vex(*HOME) == sum(g.count for g in info.garrisons)
+    assert world.players[pid].mission is not None   # patrol orders to a post not spawned yet

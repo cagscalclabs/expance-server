@@ -53,6 +53,10 @@ class SpriteCache:
         self.by_key: dict[Hashable, int] = {}
         self.by_digest: dict[bytes, int] = {}
         self.by_obj: dict[Hashable, int] = {}
+        # slot -> the keys and objects naming it, so an eviction need not
+        # scan by_key / by_obj (which only grow with the objects seen)
+        self.keys_of: dict[int, set[Hashable]] = {}
+        self.objs_of: dict[int, set[Hashable]] = {}
         self.frame = 0
         self.sent = 0
         self.used: set[int] = set()
@@ -93,6 +97,7 @@ class SpriteCache:
             same = self.by_digest.get(digest)
             if same is not None and (self.entries[same].dx, self.entries[same].dy) == (dx, dy):
                 self.by_key[key] = same
+                self.keys_of[same].add(key)
                 self.stats["hits"] += 1
                 return self._use(obj, same, ax, ay)
             fits = len(data) <= MAX_SPRITE_BYTES and (
@@ -109,7 +114,12 @@ class SpriteCache:
         e = self.entries[slot]
         e.last_used = self.frame
         self.used.add(slot)
-        self.by_obj[obj] = slot
+        old = self.by_obj.get(obj)
+        if old != slot:
+            if old is not None:
+                self.objs_of.get(old, set()).discard(obj)
+            self.by_obj[obj] = slot
+            self.objs_of.setdefault(slot, set()).add(obj)
         return Placed(slot, ax + e.dx, ay + e.dy)
 
     def _stale(self, obj: Hashable, ax: int, ay: int) -> Placed | None:
@@ -146,6 +156,7 @@ class SpriteCache:
         self.out.extend(P.Sprite.chunks(slot, flags, w, h, base, data))
         self.entries[slot] = Entry(slot, base, len(data), dx, dy, key, digest, cache, self.frame)
         self.by_key[key] = slot
+        self.keys_of[slot] = {key}
         self.by_digest[digest] = slot
         self.sent += len(data)
         self.stats["bytes"] += len(data)
@@ -160,9 +171,14 @@ class SpriteCache:
 
     def _evict(self, e: Entry) -> None:
         del self.entries[e.slot]
-        for m in (self.by_key, self.by_digest, self.by_obj):
-            for k in [k for k, v in m.items() if v == e.slot]:
-                del m[k]
+        for k in self.keys_of.pop(e.slot, ()):
+            if self.by_key.get(k) == e.slot:
+                del self.by_key[k]
+        for o in self.objs_of.pop(e.slot, ()):
+            if self.by_obj.get(o) == e.slot:
+                del self.by_obj[o]
+        if self.by_digest.get(e.digest) == e.slot:
+            del self.by_digest[e.digest]
 
     def _free_slot(self) -> int | None:
         for s in range(P.SPRITE_SLOTS):

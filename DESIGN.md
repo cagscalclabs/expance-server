@@ -164,7 +164,12 @@ runs out. Rockets home on the selected target if it is within 30° of the nose
 first and recharge 2 s after the last hit. Details and numbers are in
 SHIPS.md.
 
-- Vex garrisons spawn when a player first comes within one sector. Each Vex
+- A Vex post spawns its garrison when a pilot first comes within wake range
+  of it (1.25 × the larger of the 120 km forget range and the pilot's own
+  ship-detection range, so the ship is always there before it could be
+  seen). A Vex with no pilot in wake range idles: it stops where it is and
+  the sim stops stepping it until one comes back (checked once a second).
+  Unspawned posts still count in long-range scans and missions. Each Vex
   roams waypoints within 40 km of its post (60 km leash). A ship that comes
   within 60 km draws one Vex in to **inspect** it: it closes to ~3 km and
   shadows the ship for 5–11 s, then either turns hostile (55 %) or withdraws

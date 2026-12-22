@@ -11,7 +11,7 @@ from expance_server.galaxy import AU, EARTH_R, HOME, MOON_DIST, Galaxy
 from expance_server.protocol import Action, BodyKind, ContactKind, CreditReason, EventKind
 from expance_server.ships import PartId
 
-from tests.test_sim import PATROL, ahead, clear_vex, dock, events, kill, pilot, run, texts
+from tests.test_sim import PATROL, ahead, clear_vex, dock, events, garrisons, kill, pilot, run, texts
 
 
 @pytest.fixture
@@ -65,6 +65,7 @@ def test_vex_are_weak_at_the_moon_and_stronger_further_out(alpha):
     assert level["Moon"] < level["Mars"] < level["Jupiter"] < level["Neptune"]
     assert level["Moon"] < level["Venus"]
     pid, s = pilot(alpha)
+    garrisons(alpha)
     by = {}
     for v in alpha.ships.values():
         if v.kind == ContactKind.HOSTILE and v.garrison:
@@ -83,6 +84,9 @@ def test_vex_garrisons_are_far_from_the_station(alpha):
     for gar in info.garrisons:
         assert V.dist(gar.pos, station.pos) > 300_000_000.0         # > 300,000 km
     pid, s = pilot(alpha)
+    run(alpha, S.VEX_WAKE_TICKS)
+    assert not [o for o in alpha.ships.values() if o.kind == ContactKind.HOSTILE]   # none near
+    garrisons(alpha)
     vex = [o for o in alpha.ships.values() if o.kind == ContactKind.HOSTILE]
     assert len(vex) == sum(g.count for g in info.garrisons)
     assert min(V.dist(v.pos, station.pos) for v in vex) > 300_000_000.0

@@ -34,7 +34,7 @@ import random
 from dataclasses import dataclass, field
 
 from .ships import (ALLOYS, FRAMES, NSECT, PARTS, RADIATOR_COOLING, Alloy, Design,
-                    PartId, Section, Stats, adjacent, derive, resist)
+                    ADJACENT_PAIRS, PartId, Section, Stats, adjacent, derive, resist)
 
 TICK = 0.1
 
@@ -152,6 +152,10 @@ class Hull:
                 a = design.alloy(sec, slot)
                 hp = p.hp * ALLOYS[a].strength
                 self.modules.append(Module(p.id, int(sec), slot, hp, hp, a))
+        # the modules of each part type (the list is fixed once built)
+        self.by_part: dict[int, list[Module]] = {}
+        for m in self.modules:
+            self.by_part.setdefault(m.part, []).append(m)
         self.keel = float(self.frame.keel * k)
         self.max_keel = float(self.frame.keel * k)
         self.dead = False
@@ -206,8 +210,9 @@ class Hull:
 
     def working(self, pid: int) -> list[Module]:
         """Online modules of a part type whose section is not overheated."""
-        return [m for m in self.modules if m.part == pid and m.online
-                and not self.sections[m.section].overheated]
+        secs = self.sections
+        return [m for m in self.by_part.get(pid, ()) if m.hp > 0
+                and not secs[m.section].heat > HEAT_LIMIT]
 
     def capability(self, pid: int) -> float:
         """Sum of efficiencies of working modules of a type."""
@@ -336,18 +341,16 @@ class Hull:
         secs = self.sections
         # conduction between adjacent sections (symmetric, computed on a copy)
         heat = [s.heat for s in secs]
-        for a in range(NSECT):
-            for b in adjacent(Section(a)):
-                if b > a:
-                    flow = (heat[a] - heat[b]) * HEAT_CONDUCTION * TICK * 0.5
-                    secs[a].heat -= flow
-                    secs[b].heat += flow
+        for a, b in ADJACENT_PAIRS:
+            flow = (heat[a] - heat[b]) * HEAT_CONDUCTION * TICK * 0.5
+            secs[a].heat -= flow
+            secs[b].heat += flow
         # passive dissipation
         for s in secs:
             s.heat = max(0.0, s.heat - HEAT_BASE_DISSIPATION * TICK)
         # radiators: a shared coolant loop that drains the hottest sections first
         budget = sum(RADIATOR_COOLING * m.efficiency
-                     for m in self.modules if m.part == PartId.RADIATOR) * TICK
+                     for m in self.by_part.get(PartId.RADIATOR, ())) * TICK
         budget *= max(0.0, min(1.0, cooling_level))
         while budget > 1e-6:
             hot = max(range(NSECT), key=lambda i: secs[i].heat)

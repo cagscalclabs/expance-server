@@ -17,6 +17,7 @@ from expance_server.protocol import Controls
 from expance_server.load import ContainerLoad
 from expance_server.session import GameServer
 from tests.test_session import Client
+from tests.test_sim import garrisons
 
 PATROL = SH.TEMPLATES[0].design
 
@@ -64,6 +65,7 @@ def test_the_look_ahead_view_turns_with_the_controls_held():
 
 def test_moving_things_move_on_in_the_look_ahead_view():
     sim, pid, s = flying()
+    garrisons(sim)
     seen = []
     real_rel = sim.rel
 

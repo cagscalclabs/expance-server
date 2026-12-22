@@ -4,21 +4,19 @@ Optional: without numba installed (`pip install numba`), `AVAILABLE` is
 False and raster.py keeps its numpy code. The kernels follow that code
 step for step; they only remove the per-triangle and per-pixel Python
 overhead.
+
+numba (about 75 MiB once imported) is loaded on the first call, so a
+process that never rasterises (the main one, when render workers do it,
+or the numpy backend) never pays for it.
 """
 from __future__ import annotations
 
+import importlib.util
 import math
 
 import numpy as np
 
-try:
-    from numba import njit
-    AVAILABLE = True
-except ImportError:                              # pragma: no cover - optional
-    AVAILABLE = False
-
-    def njit(*_a, **_k):
-        return lambda f: f
+AVAILABLE = importlib.util.find_spec("numba") is not None
 
 AMBIENT = 0.22                                   # as raster.shade
 DIFFUSE = 0.95
@@ -26,8 +24,7 @@ SHININESS = 24.0
 FILL_MIN = 6                                     # as raster.encode_rle4
 
 
-@njit(cache=True)
-def mesh_tris(tv, tn, tm, light, hv, rgb, zb):
+def _mesh_tris(tv, tn, tm, light, hv, rgb, zb):
     """Z-buffered, smooth-lit triangles into rgb (H, W, 3) / zb (H, W).
     tv: (T, 3, 3) grid x, y and depth per corner; tn: (T, 3, 3) corner
     normals; tm: (T, 5) r, g, b, spec, emit; hv: the half vector."""
@@ -73,8 +70,7 @@ def mesh_tris(tv, tn, tm, light, hv, rgb, zb):
                     rgb[py, px, c] = v
 
 
-@njit(cache=True)
-def rle4_rows(nib, mask, out):
+def _rle4_rows(nib, mask, out):
     """The rows part of raster.encode_rle4 into `out` (big enough: h *
     (1 + 3 w)). Returns the length, or -1 if a row has over 255 segments."""
     h, w = nib.shape
@@ -133,6 +129,35 @@ def rle4_rows(nib, mask, out):
             return -1
         out[at] = nseg
     return o
+
+
+_compiled = None
+
+
+def _kernels():
+    global _compiled
+    if _compiled is None:
+        if AVAILABLE:
+            from numba import njit
+            _compiled = (njit(cache=True)(_mesh_tris), njit(cache=True)(_rle4_rows))
+        else:                                    # pragma: no cover - optional
+            _compiled = (_mesh_tris, _rle4_rows)
+    return _compiled
+
+
+def loaded() -> bool:
+    """Whether the kernels (and numba) have been loaded in this process."""
+    return _compiled is not None
+
+
+def mesh_tris(tv, tn, tm, light, hv, rgb, zb):
+    """_mesh_tris, compiled."""
+    _kernels()[0](tv, tn, tm, light, hv, rgb, zb)
+
+
+def rle4_rows(nib, mask, out) -> int:
+    """_rle4_rows, compiled."""
+    return _kernels()[1](nib, mask, out)
 
 
 def warm_up() -> None:

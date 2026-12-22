@@ -53,8 +53,10 @@ def test_a_damaged_ship_comes_back_where_and_as_it_was(world):
     pid2, s2 = relaunch(world, pid, PATROL, state)
     assert (s2.sx, s2.sy) == (s.sx, s.sy) and V.dist(s2.pos, s.pos) < 1e-3
     assert V.dist(s2.frame.fwd, (0.0, 1.0, 0.0)) < 1e-6
-    assert ([x.structure for x in s2.hull.sections], [x.armor for x in s2.hull.sections],
-            s2.hull.keel, s2.hull.modules[0].hp) == pytest.approx(keep)
+    got = ([x.structure for x in s2.hull.sections], [x.armor for x in s2.hull.sections],
+           s2.hull.keel, s2.hull.modules[0].hp)
+    assert got[0] == pytest.approx(keep[0]) and got[1] == pytest.approx(keep[1])
+    assert got[2:] == pytest.approx(keep[2:])
     assert next(w for w in s2.weapons if w.part == PartId.ROCKET_POD).mag == 1
     assert s2.capacitor == pytest.approx(2.0) and s2.vel == V.ZERO and s2.docked is None
     assert any("left off" in m.text for m in world.drain(pid2) if hasattr(m, "text"))

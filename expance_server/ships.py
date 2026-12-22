@@ -40,9 +40,14 @@ OPPOSITE = {Section.FORE: Section.AFT, Section.AFT: Section.FORE,
             Section.DORSAL: Section.VENTRAL, Section.VENTRAL: Section.DORSAL}
 
 
+_ADJACENT = {s: tuple(x for x in SECTIONS if x != s and x != OPPOSITE[s]) for s in SECTIONS}
+# every pair of sections sharing an edge once, as plain ints (a < b)
+ADJACENT_PAIRS = tuple((int(a), int(b)) for a in SECTIONS for b in _ADJACENT[a] if b > a)
+
+
 def adjacent(s: Section) -> tuple[Section, ...]:
     """The four sections that share an edge with s (all but itself and its opposite)."""
-    return tuple(x for x in SECTIONS if x != s and x != OPPOSITE[s])
+    return _ADJACENT[Section(s)]
 
 
 ALL = 0x3F
@@ -474,7 +479,14 @@ class Design:
         return Design(self.frame, self.slots, self.alloys, int(alloy))
 
     def count(self, pid: int) -> int:
-        return sum(1 for row in self.slots for p in row if p == pid)
+        counts = self.__dict__.get("_counts")
+        if counts is None:                       # once per design (it is frozen)
+            counts = {}
+            for row in self.slots:
+                for p in row:
+                    counts[p] = counts.get(p, 0) + 1
+            object.__setattr__(self, "_counts", counts)
+        return counts.get(pid, 0)
 
     def part_ids(self) -> list[int]:
         return [p for row in self.slots for p in row if p]

@@ -704,7 +704,7 @@ class GameServer:
         self.render_workers = render_workers
         self.world_cfg = WorldConfig(seed, world, training_drones, stock_only, self.sim.pvp,
                                      raster)
-        R.use(raster)                    # for views rendered here (no workers)
+        R.use(raster, warm=render_workers == 0)   # for views rendered here (no workers)
         self.pool: RenderPool | None = None
         self.idle_timeout = idle_timeout
         self.handshake_timeout = handshake_timeout

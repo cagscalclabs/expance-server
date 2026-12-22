@@ -32,15 +32,17 @@ _gpu = None                # gpu.Gpu once opened
 _gpu_tried = False
 
 
-def use(backend: str) -> None:
+def use(backend: str, warm: bool = True) -> None:
     """Pick the rasteriser (BACKENDS). The GPU is opened lazily, in the
-    process that renders; "gpu" without one falls back like "auto"."""
+    process that renders; "gpu" without one falls back like "auto". warm:
+    load numba's kernels now (not on the first sprite); False in a process
+    that hands its rendering to workers, which then never loads numba."""
     global _want, _gpu_tried
     if backend not in BACKENDS:
         raise ValueError(f"raster backend must be one of {', '.join(BACKENDS)}")
     _want = backend
     _gpu_tried = False
-    if backend in ("auto", "numba") and accel.AVAILABLE:
+    if warm and backend in ("auto", "numba") and accel.AVAILABLE:
         accel.warm_up()
 
 
@@ -105,14 +107,16 @@ class Palette:
 def _lut(art_bytes: bytes) -> np.ndarray:
     """RGB (5 bits per channel) -> nearest art palette index."""
     art = np.frombuffer(art_bytes, np.uint8).reshape(-1, 3).astype(np.int32)
-    lv = (np.arange(32) * 255 + 15) // 31
+    lv = (np.arange(32, dtype=np.int32) * 255 + 15) // 31
     r, g, b = np.meshgrid(lv, lv, lv, indexing="ij")
     rgb = np.stack([r, g, b], -1).reshape(-1, 3)
     out = np.empty(len(rgb), np.uint8)
-    w = np.array([3, 4, 2])                  # green matters most to the eye
-    for i in range(0, len(rgb), 4096):
-        d = (((rgb[i:i + 4096, None, :] - art[None]) ** 2) * w).sum(-1)
-        out[i:i + 4096] = np.argmin(d, axis=1) + ART_BASE
+    w = np.array([3, 4, 2], np.int32)        # green matters most to the eye
+    # small int32 chunks: 4096 int64 rows at a time held ~60 MiB at once
+    # during start-up, in every process (distances fit int32: < 2^20)
+    for i in range(0, len(rgb), 512):
+        d = (((rgb[i:i + 512, None, :] - art[None]) ** 2) * w).sum(-1)
+        out[i:i + 512] = np.argmin(d, axis=1) + ART_BASE
     return out
 
 

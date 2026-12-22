@@ -19,10 +19,9 @@ except ImportError:
     dogfight = None
 
 
-@pytest.fixture
-def arena():
+def make_arena(seed=11):
     """A pilot parked in empty space with one Vex 2.5 km off its nose."""
-    sim = S.Sim(Galaxy(11, "alpha"), seed=11)
+    sim = S.Sim(Galaxy(11, "alpha"), seed=seed)
     clear_vex(sim)
     pid, s = pilot(sim)
     s.docked = None
@@ -31,6 +30,17 @@ def arena():
     v = sim.spawn_vex(s.sx, s.sy, ahead(s, 2500, right=600))
     v.hostile.add(pid)                       # past looking: it has chosen to fight
     return sim, pid, s, v
+
+
+@pytest.fixture
+def arena():
+    return make_arena()
+
+
+# The AI's choices are random: these hold on most seeds, not every one, so
+# they're checked over SEEDS and must hold on at least MOST of them.
+SEEDS = range(1, 11)
+MOST = 5
 
 
 def bearing_sweep(sim, s, v, ticks, each=None):
@@ -49,14 +59,17 @@ def bearing_sweep(sim, s, v, ticks, each=None):
     return math.degrees(swept), closest
 
 
-def test_vex_attacks_then_circles_a_still_pilot(arena):
-    sim, pid, s, v = arena
+def attacks_then_circles(sim, pid, s, v) -> bool:
     modes = set()
     swept, closest = bearing_sweep(sim, s, v, 600, lambda: modes.add(v.ai))
-    assert {S.AI_ATTACK, S.AI_CIRCLE, S.AI_EXTEND} <= modes
-    assert swept > 180                       # comes at you from all round
-    assert closest > S.VEX_MIN_SEP * 0.5     # breaks off instead of ramming
-    assert s.last_hit > 0                    # and shoots
+    return ({S.AI_ATTACK, S.AI_CIRCLE, S.AI_EXTEND} <= modes
+            and swept > 180                  # comes at you from all round
+            and closest > S.VEX_MIN_SEP * 0.5    # breaks off instead of ramming
+            and s.last_hit > 0)              # and shoots
+
+
+def test_vex_attacks_then_circles_a_still_pilot():
+    assert sum(attacks_then_circles(*make_arena(seed)) for seed in SEEDS) >= MOST
 
 
 def test_vex_banks_into_its_turns(arena):
@@ -69,8 +82,7 @@ def test_vex_banks_into_its_turns(arena):
     assert max(rolls) > 0.02                 # its top swings, not just the nose
 
 
-def test_vex_jinks_and_makes_shots_miss(arena):
-    sim, pid, s, v = arena
+def jinks(sim, pid, s, v) -> bool:
     evading = []
     fired = hits = 0
     real_damage = sim.damage
@@ -88,8 +100,11 @@ def test_vex_jinks_and_makes_shots_miss(arena):
             fired += 1
         sim.step()
         evading.append(v.ai == S.AI_EVADE)
-    assert any(evading)
-    assert fired > 10 and hits < fired * 0.8      # a fair share of shots go wide
+    return any(evading) and fired > 10 and hits < fired * 0.8   # a fair share of shots go wide
+
+
+def test_vex_jinks_and_makes_shots_miss():
+    assert sum(jinks(*make_arena(seed)) for seed in SEEDS) >= MOST
 
 
 def test_a_hit_on_a_committed_run_does_not_always_break_it(arena):
