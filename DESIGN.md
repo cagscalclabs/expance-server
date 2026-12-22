@@ -417,8 +417,8 @@ wireframes.)
 
 ## Battle films
 
-Fights are filmed for the website, never shown in game (no protocol
-change). A shot fired by or at a pilot starts a battle at that spot; action
+Fights are filmed for the website, never shown in game, and only when a
+pilot asks. A shot fired by or at a pilot starts a battle at that spot; action
 within 15 km of its centre joins it, and other ships within 20 km are filmed
 too. Ten times a second the recorder (`battles.py`) writes the ships
 (stock model number, position, orientation, thrust, wrecked and overheated
@@ -426,17 +426,26 @@ sections), bolts, rockets and new explosions to a temporary gzip file.
 Ten seconds without a shot or a hit ends the battle; the film keeps 3 s
 after the last action. Battles over 5 minutes are cut into separate films.
 Not filmed: fights with a practice drone, and battles under 3 s or with no
-hit at all.
+hit at all. A battle over is held for 30 s (`{id}.held.gz`) and its pilots
+get a system message: "Battle over: press [sto] within 30 s to film it."
+The first of them to press [sto->] (ACTION 11) in time queues it for the
+compositor; otherwise it is deleted (as are offers open when the server
+stops or restarts). Nothing is filmed that nobody in it asked for.
 
 The compositor (`battlefilm.py`) runs later, in a low-priority child
 process, one film at a time and only while the server has CPU and memory to
 spare. Its camera director picks a hero (the pilot who fought most) and
 alternates 9 s shots: over the hero's shoulder at the foe they are fighting,
-a wide shot of both (at most 700 m back, so ships stay visible), and a
+a wide shot of both (pulled back until both fit, at most 1400 m), and a
 reverse shot from behind the foe. A ship destroyed takes the camera to the
-explosion for 3.5 s. The camera always flies to its next framing (smoothed
-both ways in time, then speed-capped) and turns just enough to keep its
-subject in frame. Films are 1280x720, 30 fps, H.264, with the default art
+explosion for 3.5 s. The camera's framing is smoothed relative to the ship
+each shot is built on (smoothing in world space drifts off ships moving
+hundreds of m/s), and a change of ship is a speed-capped glide on a
+critically damped spring, so the camera flies there and never jumps. It
+then turns just enough to keep the hero in frame (always) and the foe too
+wherever both fit. A hit on a shield flares across the struck ship's shield
+bubble: a lattice of blue hexagonal cells lit around the impact, and a
+ripple running out over it, under the explosion. Films are 1280x720, 30 fps, H.264, with the default art
 only, callsigns over the ships and a title card (sector, nearest body,
 pilots, Vex count, kills).
 

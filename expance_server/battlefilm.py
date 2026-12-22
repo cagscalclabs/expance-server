@@ -55,21 +55,28 @@ SIZE = (1280, 720)
 SOFT_SIZE = (854, 480)
 FPS = 30
 FOV_Y = 50.0                  # degrees
+ASPECT = 16 / 9
+TAN_HALF_Y = math.tan(math.radians(FOV_Y) / 2)
+TAN_HALF_X = TAN_HALF_Y * ASPECT
 NEAR, FAR = 0.5, 2.0e5        # m: the battle pass
 FAR_NEAR, FAR_FAR = 50.0, 1.0e11   # m: scenery pass (planets, suns)
 MSAA = 4
 STARS = 3200
 SHOT_S = 9.0                  # s per shot before the director changes framing
 KILL_SHOT_S = 3.5             # s on an explosion
-WIDE_MAX = 700.0              # m: a wide shot pulls back at most this far (ships stay visible)
+WIDE_MAX = 1400.0             # m: a wide shot pulls back at most this far (ships stay visible)
 IN_FRAME = 0.7               # the subject is kept within this share of the half-frame
-SMOOTH_S = 0.9                # s, the camera's smoothing time constant
+ANCHOR_S = 0.6               # s, easing the camera over to the next shot's ship
+IN_FRAME_HARD = 0.85         # ... and never outside this one (after smoothing)
+SMOOTH_S = 0.4                # s, the camera's smoothing time constant
 CAM_SPEED = 900.0             # m/s the eye may move beyond the hero's own speed
 TITLE_S = 4.5
 LABEL_MIN_PX = 3.0            # ships smaller than this on screen get a marker
 TEAM_RGB = {0: R.UI_RGB[Color.CYAN], 1: R.UI_RGB[Color.RED]}
 ENGINE_RGB = {0: (255, 170, 80), 1: (255, 90, 170)}
 SHIELD_RGB = (90, 170, 255)
+SHIELD_BUBBLE = 1.3          # a shield's radius, in ship radii
+FLARE_TICKS = 9.0            # how long a shield flare lasts (ticks)
 
 
 # ------------------------------------------------------------------ recording
@@ -237,8 +244,16 @@ def pick_hero(rec: Recording) -> Track | None:
     return max(players, key=lambda t: (float(t.activity.sum()), -t.id))
 
 
-def _foe_of(rec: Recording, hero: Track, k: int, hp: np.ndarray) -> Track | None:
+FOE_STICK = 1.6               # another foe must score this much better to take the shot
+
+
+def _foe_of(rec: Recording, hero: Track, k: int, hp: np.ndarray,
+            current: Track | None = None) -> Track | None:
+    """The ship the hero is fighting at tick k: busy and close scores high.
+    The current foe keeps the shot unless another clearly beats it (the
+    camera would swing between two Vex otherwise)."""
     best, bs = None, -1.0
+    keep = -1.0
     for t in rec.tracks.values():
         if t is hero or not t.alive[k] or not t.part[k] or np.isnan(t.pos[k, 0]):
             continue
@@ -246,8 +261,12 @@ def _foe_of(rec: Recording, hero: Track, k: int, hp: np.ndarray) -> Track | None
             continue
         d = float(np.linalg.norm(t.pos[k] - hp))
         score = (1.0 + t.activity[k]) / (1.0 + d / 800.0)
+        if t is current:
+            keep = score
         if score > bs:
             best, bs = t, score
+    if keep >= 0 and bs < keep * FOE_STICK:
+        return current
     return best
 
 
@@ -269,9 +288,13 @@ def plan(rec: Recording, fps: int = FPS) -> tuple[np.ndarray, np.ndarray, list[i
     eye = np.zeros((nframes, 3))
     look = np.zeros((nframes, 3))
     subject = np.full((nframes, 3), np.nan)       # what must stay in frame
+    second = np.full((nframes, 3), np.nan)        # and what should too, if it fits (the foe)
+    target = np.zeros((nframes, 3))               # the ship (or blast) the shot is built on
+    tkey = []                                     # ... which one
     shots = []
     side_prev = None
     last_hero = None
+    foe = None
     # explosions of ships: kill shots
     kills = []
     if len(rec.effects):
@@ -291,7 +314,7 @@ def plan(rec: Recording, fps: int = FPS) -> tuple[np.ndarray, np.ndarray, list[i
             hs = last_hero if last_hero is not None else (rec.centres[k], np.array((1.0, 0, 0)), UP)
         hp, hf, _ = hs
         hr = _radius(hero)
-        foe = _foe_of(rec, hero, k, hp) if hero is not None else None
+        foe = _foe_of(rec, hero, k, hp, foe) if hero is not None else None
         fp = None
         if foe is not None:
             fs = sample_track(foe, tau)
@@ -305,12 +328,14 @@ def plan(rec: Recording, fps: int = FPS) -> tuple[np.ndarray, np.ndarray, list[i
             dist = 320.0
             e = centre - a * dist * 0.55 + side_prev * dist * 0.75 + UP * dist * 0.3
             lk = centre
+            tgt, key = centre, ("kill", float(centre[0]))
         elif fp is None:                         # nobody to face: circle the hero slowly
             ang = sec * math.radians(8.0)
             back = -hf * math.cos(ang) + _side(hf, side_prev) * math.sin(ang)
             side_prev = _side(hf, side_prev)
             e = hp + back * (6.0 * hr + 40.0) + UP * (2.0 * hr + 10.0)
             lk = hp + hf * 60.0
+            tgt, key = hp, "hero"
         else:
             a = fp - hp
             d = float(np.linalg.norm(a))
@@ -321,38 +346,83 @@ def plan(rec: Recording, fps: int = FPS) -> tuple[np.ndarray, np.ndarray, list[i
                 back = 4.0 * hr + 40.0
                 e = hp - a * back + side_prev * back * (0.3 + 0.5 * sway) + UP * back * 0.22
                 lk = hp + a * min(d, 300.0) * 0.4
+                tgt, key = hp, "hero"
             elif shot == REVERSE and foe is not None:
                 fr = _radius(foe)
                 back = 4.0 * fr + 40.0
                 e = fp + a * back + side_prev * back * (0.3 + 0.5 * sway) + UP * back * 0.22
                 lk = fp - a * min(d, 300.0) * 0.4
+                tgt, key = fp, ("foe", foe.id)
             else:                                 # wide: both in frame, from the side
-                mid = (hp + fp) / 2
+                # far enough to the side that both fit across the frame
                 span = d / 2 + max(hr, 20.0) * 2
-                dist = span / math.tan(math.radians(FOV_Y * 0.42)) + 30.0
-                dist = min(dist, WIDE_MAX)
-                mid = hp + (fp - hp) * min(0.5, WIDE_MAX * 0.6 / max(d, 1.0))   # the hero stays big
+                dist = span / (TAN_HALF_X * IN_FRAME * 0.92) + 30.0
+                share = 0.5
+                if dist > WIDE_MAX:                # too far apart: favour the hero
+                    share = 0.5 * WIDE_MAX / dist
+                    dist = WIDE_MAX
+                mid = hp + (fp - hp) * share
                 e = mid + side_prev * dist * (0.92 + 0.2 * sway) + UP * dist * 0.28 - a * dist * 0.2
                 lk = mid
-        eye[i], look[i] = e, lk
+                tgt, key = hp, "hero"
+        eye[i], look[i], target[i] = e, lk, tgt
+        tkey.append(key)
         if shot == KILL:
             subject[i] = kill
-        elif hs is not None:
+        else:
             subject[i] = hp
+            if fp is not None:
+                second[i] = fp
         shots.append(shot)
-    # smooth (zero phase: forward then backward), then cap the eye's speed
+    # Smooth and speed-cap the camera relative to what the shot is built on,
+    # not in the world: the ships move hundreds of m/s, and a world-space
+    # average over a second or two drifts off them (at the start of a film,
+    # past the hero looking back). Relative to it only the framing changes
+    # are smoothed. When the shot moves to another ship the anchor glides
+    # over to it (speed-capped), so the camera flies there, never jumps.
     alpha = 1.0 - math.exp(-1.0 / (SMOOTH_S * fps))
+    anchor = _anchors(target, tkey, fps)
+    eye -= target
+    look -= target
     for arr in (eye, look):
         _zero_phase(arr, alpha)
-    hero_speed = np.zeros(nframes)
-    if hero is not None:
-        for i in range(nframes):
-            k = min(rec.n - 1, int(i * per_tick))
-            hero_speed[i] = float(np.linalg.norm(_velocity(hero, k)))
-    _cap_speed(eye, (hero_speed + CAM_SPEED) / fps)
-    _cap_speed(look, (hero_speed + CAM_SPEED * 2.5) / fps)
-    _keep_in_frame(eye, look, subject, alpha)
+    _cap_speed(eye, np.full(nframes, CAM_SPEED / fps))
+    _cap_speed(look, np.full(nframes, CAM_SPEED * 2.5 / fps))
+    eye += anchor
+    look += anchor
+    _keep_in_frame(eye, look, subject, second, alpha)
     return eye, look, shots
+
+
+def _anchors(target: np.ndarray, keys: list, fps: int) -> np.ndarray:
+    """The target, except that a change of target is eased over: an offset
+    that starts as the jump and springs back to nothing (critically damped,
+    so the glide starts and ends at rest; slower for longer jumps, so it
+    stays near CAM_SPEED)."""
+    out = target.copy()
+    off = np.zeros(3)
+    vel = np.zeros(3)
+    w = 1.0 / ANCHOR_S
+    dt = 1.0 / fps
+    for i in range(1, len(target)):
+        if keys[i] != keys[i - 1]:
+            # carry on at the camera's own speed: the offset takes up the
+            # difference in position and in velocity between the two ships
+            v_was = (out[i - 1] - out[i - 2]) / dt if i >= 2 else np.zeros(3)
+            v_new = (target[i + 1] - target[i]) / dt if i + 1 < len(target) else np.zeros(3)
+            off = out[i - 1] + v_was * dt - target[i]
+            vel = v_was - v_new
+            n = float(np.linalg.norm(off))
+            # peak speed of a critically damped glide is n * w / e
+            w = min(1.0 / ANCHOR_S, math.e * CAM_SPEED / max(n, 1.0))
+        if off.any() or vel.any():
+            acc = -w * w * off - 2.0 * w * vel
+            vel = vel + acc * dt
+            off = off + vel * dt
+            if float(np.linalg.norm(off)) < 0.05 and float(np.linalg.norm(vel)) < 0.05:
+                off, vel = np.zeros(3), np.zeros(3)
+        out[i] = target[i] + off
+    return out
 
 
 def _radius(t: Track | None) -> float:
@@ -363,30 +433,90 @@ def _radius(t: Track | None) -> float:
     return float(m["radius"]) if m else 15.0
 
 
+def _turn_toward(a: np.ndarray, b: np.ndarray, ang: float, t: float) -> np.ndarray:
+    """Unit vector t of the way from a to b (unit vectors ang apart), slerped."""
+    so = math.sin(ang)
+    if so < 1e-6:
+        return a
+    return (math.sin((1 - t) * ang) * a + math.sin(t * ang) * b) / so
+
+
+def _angle(a: np.ndarray, b: np.ndarray) -> float:
+    return math.acos(max(-1.0, min(1.0, float(np.dot(a, b)))))
+
+
+def _unit(v: np.ndarray) -> tuple[np.ndarray, float]:
+    n = float(np.linalg.norm(v))
+    return (v / n if n > 1e-3 else v), n
+
+
+def _frame_one(eye, look, subject, limit) -> np.ndarray:
+    """The look point turned just enough that subject is within `limit` of
+    the view axis (unchanged if it already is)."""
+    a, dl = _unit(look - eye)
+    b, ds = _unit(subject - eye)
+    if dl < 1e-3 or ds < 1e-3:
+        return look
+    ang = _angle(a, b)
+    if ang <= limit:
+        return look
+    return eye + _turn_toward(a, b, ang, 1.0 - limit / ang) * dl
+
+
+def _fits(eye: np.ndarray, view: np.ndarray, p: np.ndarray, share: float) -> bool:
+    """Is p inside `share` of the frame (each axis), looking along view?"""
+    f, r, u = camera_basis(eye, eye + view, None)
+    d = p - eye
+    z = float(np.dot(d, f))
+    if z <= 1e-3:
+        return False
+    return (abs(float(np.dot(d, u))) <= z * TAN_HALF_Y * share
+            and abs(float(np.dot(d, r))) <= z * TAN_HALF_X * share)
+
+
 def _keep_in_frame(eye: np.ndarray, look: np.ndarray, subject: np.ndarray,
-                   alpha: float) -> None:
+                   second: np.ndarray, alpha: float) -> None:
     """Turn the camera just enough that the subject stays inside the frame
-    (IN_FRAME of the half-height from the centre), then smooth that turn."""
+    (IN_FRAME of the half-height from the centre) and, where both fit, the
+    second subject (the foe) too; smooth that turn, then make sure of the
+    subject once more without smoothing (a looser bound, so this rarely acts:
+    nothing the film is about leaves the frame)."""
     limit = math.atan(math.tan(math.radians(FOV_Y) / 2) * IN_FRAME)
     for i in range(len(eye)):
         if np.isnan(subject[i, 0]):
             continue
-        to_s = subject[i] - eye[i]
-        ds = float(np.linalg.norm(to_s))
-        to_l = look[i] - eye[i]
-        dl = float(np.linalg.norm(to_l))
-        if ds < 1e-3 or dl < 1e-3:
+        look[i] = _frame_one(eye[i], look[i], subject[i], limit)
+        if np.isnan(second[i, 0]):
             continue
-        a, b = to_l / dl, to_s / ds
-        ang = math.acos(max(-1.0, min(1.0, float(np.dot(a, b)))))
+        a, dl = _unit(look[i] - eye[i])
+        b, _ = _unit(subject[i] - eye[i])
+        c, dc = _unit(second[i] - eye[i])
+        if dl < 1e-3 or dc < 1e-3:
+            continue
+        ang = _angle(a, c)
         if ang <= limit:
             continue
-        # rotate the view direction toward the subject (slerp) until it is at the limit
-        t = 1.0 - limit / ang
-        so = math.sin(ang)
-        d = (math.sin((1 - t) * ang) * a + math.sin(t * ang) * b) / max(so, 1e-6)
-        look[i] = eye[i] + d * dl
+        if _fits(eye[i], a, second[i], IN_FRAME):
+            continue
+        # turn toward the foe as far as the subject allows (bisect the turn)
+        lo, hi = 0.0, 1.0
+        for _ in range(12):
+            mid = (lo + hi) / 2
+            v = _turn_toward(a, c, ang, mid)
+            if not _fits(eye[i], v, subject[i], IN_FRAME):
+                hi = mid
+            elif _fits(eye[i], v, second[i], IN_FRAME):
+                hi = mid                          # both in: turn no further than needed
+                lo = mid
+                break
+            else:
+                lo = mid
+        look[i] = eye[i] + _turn_toward(a, c, ang, lo) * dl
     _zero_phase(look, min(1.0, alpha * 3.0))
+    hard = math.atan(math.tan(math.radians(FOV_Y) / 2) * IN_FRAME_HARD)
+    for i in range(len(eye)):
+        if not np.isnan(subject[i, 0]):
+            look[i] = _frame_one(eye[i], look[i], subject[i], hard)
 
 
 def _zero_phase(a: np.ndarray, alpha: float) -> None:
@@ -535,12 +665,17 @@ in vec3 i_pos;
 in float i_size;
 in vec4 i_col;               // rgb, intensity
 in vec3 i_kind;              // kind, t (0..1), seed
+in vec3 i_hit;               // shield flare: the impact's direction from the ship (world)
 out vec2 v_uv;
 flat out vec4 v_col;
 flat out vec3 v_kind;
+flat out vec3 v_hit;
 void main() {
     vec3 c = view * i_pos;
     float size = max(i_size, 2.5 * px * max(-c.z, 0.0));
+    v_hit = view * i_hit;
+    if (int(i_kind.x + 0.5) == 3)          // the bubble's near side, in front of the hull
+        c.z += min(i_size, max(-c.z - 1.0, 0.0));
     c.xy += in_corner * size;
     v_uv = in_corner;
     v_col = i_col;
@@ -553,7 +688,29 @@ _GLOW_FS = """
 in vec2 v_uv;
 flat in vec4 v_col;
 flat in vec3 v_kind;
+flat in vec3 v_hit;
 out vec4 color;
+// distance from the centre of the hexagonal cell p is in: 0 there, 0.5 on an edge
+float hex_cell(vec2 p) {
+    const vec2 s = vec2(1.0, 1.7320508);
+    vec4 hc = floor(vec4(p, p - vec2(0.5, 1.0)) / s.xyxy) + 0.5;
+    vec4 h = vec4(p - hc.xy * s, p - (hc.zw + 0.5) * s);
+    vec2 g = abs(dot(h.xy, h.xy) < dot(h.zw, h.zw) ? h.xy : h.zw);
+    return max(dot(g, s * 0.5), g.x);
+}
+// a shield flare on one side of the bubble (normal n): hex cells lit around
+// the impact h, a ripple running out across the bubble, a hot spot at h
+float flare(vec3 n, vec3 h, vec3 t1, vec3 t2, float t) {
+    float d = acos(clamp(dot(n, h), -1.0, 1.0));             // radians from the impact
+    vec2 q = vec2(dot(n, t1), dot(n, t2)) / (1.0 + dot(n, h)) * 5.0;   // (stereographic)
+    float edge = smoothstep(0.36, 0.48, hex_cell(q));
+    float fade = 1.0 - t;
+    float wave = exp(-pow((d - 0.2 - t * 1.6) / 0.22, 2.0)) * fade * fade;
+    float spot = exp(-d * d * 9.0) * pow(fade, 1.5);
+    float near = exp(-d * d * 2.5) * fade;
+    float lit = (spot * 1.2 + wave * 0.8 + near * 0.35) * (0.08 + edge);
+    return lit * exp(-d * d * 0.5) + spot * 0.5;      // (fading out round the bubble)
+}
 float hash(vec3 p) {
     p = fract(p * 0.3183099 + 0.1);
     p *= 17.0;
@@ -594,6 +751,18 @@ void main() {
     } else if (kind == 1) {                // shock ring
         float ring = exp(-pow((r - 0.85) / 0.06, 2.0));
         outc = rgb * ring * k;
+    } else if (kind == 3) {                // shield flare across the bubble
+        vec3 h = normalize(v_hit);
+        vec3 t1 = normalize(abs(h.z) < 0.9 ? cross(h, vec3(0, 0, 1)) : cross(h, vec3(1, 0, 0)));
+        vec3 t2 = cross(h, t1);
+        float z = sqrt(max(1.0 - r * r, 0.0));
+        float lit = flare(vec3(v_uv, z), h, t1, t2, t)
+                  + 0.25 * flare(vec3(v_uv, -z), h, t1, t2, t);  // the far side, through it
+        float rim = pow(1.0 - z, 4.0) * 0.25 * (1.0 - t) * (1.0 - t);
+        float hot = exp(-pow(acos(clamp(dot(vec3(v_uv, z), h), -1.0, 1.0)), 2.0) * 9.0)
+                  * pow(1.0 - t, 2.0);
+        outc = rgb * (lit + rim) * k + vec3(0.75, 0.9, 1.0) * hot * 0.7 * k;
+        outc *= smoothstep(1.0, 0.96, r);
     } else {                               // fireball
         float n = fbm(vec3(v_uv * 3.2, v_kind.z * 7.1 + t * 2.0));
         float front = 0.3 + 0.7 * (1.0 - pow(1.0 - t, 2.2));
@@ -604,7 +773,6 @@ void main() {
         float dens = clamp((2.2 - t * 2.4 + (n - 0.5) * 3.0) * 1.5, 0.0, 1.0);
         float flash = exp(-pow(r / (0.35 + 0.3 * t), 2.0)) * pow(1.0 - t, 4.0) * 1.6;
         outc = fire(temp) * inside * dens * k * 1.2 + vec3(1.0, 0.95, 0.85) * flash * k;
-        if (rgb.b > rgb.r) outc = outc * 0.35 + rgb * inside * dens * k;   // a shield flare
     }
     color = vec4(outc, 1.0);
 }
@@ -990,15 +1158,14 @@ class Renderer:
                 kind = int(row[9])
                 life = FX.frames_for(kind) * 1.4
                 age = tau - row[0]
+                seed = float(int(row[1]) % 97)
+                if row[11] and 0 <= age < FLARE_TICKS:            # against a shield
+                    glows.append(self._shield_flare(row, eye, tau, seed))
                 if not 0 <= age < life:
                     continue
                 t01 = age / life
                 pos = row[3:6] + row[6:9] * age * TICK_S - eye
                 size = float(row[10]) * (1.6 if kind == FX.DEATH else 1.2)
-                seed = float(int(row[1]) % 97)
-                if row[11]:                                       # against a shield
-                    glows.append((pos, size * 1.9, np.array(SHIELD_RGB) / 255.0,
-                                  0.9 * (1 - t01), 2, t01, seed))
                 glows.append((pos, size, (1.0, 0.6, 0.2), 1.0, 2, t01, seed))
                 if kind == FX.DEATH:
                     glows.append((pos, size * (0.6 + 2.2 * t01), (1.0, 0.75, 0.45),
@@ -1019,6 +1186,27 @@ class Renderer:
         img = np.frombuffer(raw, np.uint8).reshape(self.H, self.W, 3)
         return img[::-1].copy()
 
+    def _shield_flare(self, row, eye: np.ndarray, tau: float, seed: float) -> tuple:
+        """A flare across the struck ship's shield bubble: hex cells lit
+        around the impact and a ripple running out over it (glow kind 3). It
+        rides with the ship, lit where the round struck."""
+        age = tau - row[0]
+        t01 = min(1.0, age / FLARE_TICKS)
+        hit = row[3:6]
+        tr = self.rec.tracks.get(int(row[2]))
+        s = sample_track(tr, tau) if tr is not None else None
+        then = sample_track(tr, float(row[0])) if tr is not None else None
+        if s is None or then is None:         # the ship is gone: flare where it was struck
+            return (hit - eye, 30.0, np.array(SHIELD_RGB) / 255.0,
+                    1.0, 3, t01, seed, tuple(_norm(eye - hit)))
+        centre = s[0]
+        rel = hit - then[0]                   # where on the bubble, as the ship was then
+        dist = float(np.linalg.norm(rel))
+        radius = _radius(tr) * SHIELD_BUBBLE  # (the struck point only gives the side)
+        hdir = rel / dist if dist > 1e-3 else s[1]
+        return (centre - eye, radius, np.array(SHIELD_RGB) / 255.0,
+                1.3, 3, t01, seed, tuple(hdir))
+
     def _draw_mesh(self, vao, off, rot, scale, accent, dead, hot) -> None:
         p = self.p_mesh
         p["rot"].write(np.ascontiguousarray(rot.T, "f4").tobytes())
@@ -1030,14 +1218,15 @@ class Renderer:
         vao.render()
 
     def _glows(self, glows, proj) -> None:
-        data = np.array([[*g[0], g[1], *g[2], g[3], g[4], g[5], g[6]] for g in glows], "f4")
+        data = np.array([[*g[0], g[1], *g[2], g[3], g[4], g[5], g[6],
+                          *(g[7] if len(g) > 7 else (0.0, 0.0, 1.0))] for g in glows], "f4")
         inst = self.ctx.buffer(data.tobytes())
         p = self.p_glow
         p["proj"].write(_f4(proj))
         p["px"].value = self.px
         vao = self.ctx.vertex_array(p, [(self.quad, "2f", "in_corner"),
-                                        (inst, "3f 1f 4f 3f/i", "i_pos", "i_size", "i_col",
-                                         "i_kind")])
+                                        (inst, "3f 1f 4f 3f 3f/i", "i_pos", "i_size", "i_col",
+                                         "i_kind", "i_hit")])
         vao.render(self.mgl.TRIANGLE_STRIP, instances=len(glows))
         vao.release()
         inst.release()

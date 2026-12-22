@@ -312,7 +312,10 @@ class Session:
         elif isinstance(msg, P.ViewAck):
             self.ack_view(msg.tick)
         elif isinstance(msg, P.ActionMsg):
-            sim.action(self.pid, msg.action)
+            if msg.action == P.Action.FILM_BATTLE:
+                self.server.film_battle(self.pid)
+            else:
+                sim.action(self.pid, msg.action)
         elif isinstance(msg, P.PowerSet):
             sim.set_power(self.pid, msg.system, msg.level)
         elif isinstance(msg, P.Course):
@@ -833,6 +836,15 @@ class GameServer:
             await asyncio.get_running_loop().run_in_executor(None, self.films.close)
             self.films = None
 
+    def film_battle(self, pid: int) -> None:
+        """ACTION 11: the pilot asks for the film of the battle they were
+        just in (offered for battles.OFFER_TICKS after it ends)."""
+        if self.recorder is None:
+            text = "Battle films are off on this server."
+        else:
+            text = self.recorder.keep(pid, self.sim.ticks)
+        self.sim.send(pid, P.Msg(P.Channel.SYSTEM, text))
+
     def films_wait(self) -> bool:
         """Battle films hold off while the container is short of CPU or
         memory (FilmMaker's thread asks)."""
@@ -861,6 +873,8 @@ class GameServer:
         self.sim.step()
         if self.recorder is not None:
             self.recorder.observe(self.sim)
+            for pid, text in self.recorder.take_notices():
+                self.sim.send(pid, P.Msg(P.Channel.SYSTEM, text))
         for s in list(self.sessions):
             try:
                 s.on_tick()

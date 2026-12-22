@@ -921,3 +921,25 @@ def test_the_ship_survives_a_server_restart(tmp_path):
         assert V.dist(s.pos, pos) < 1.0 and s.hull.keel == pytest.approx(keel)
     run(first, data_dir=str(tmp_path))
     run(second, data_dir=str(tmp_path))
+
+
+def test_film_battle_action_answers_the_pilot():
+    """ACTION 11 asks for the film of the battle just over; with films off
+    (as here) the pilot is told so, and a recorder's offer is passed on."""
+    import tempfile
+    from expance_server import battles as B
+
+    async def t(server, port):
+        c = await Client.connect(port)
+        await c.play("Reel", PATROL)
+        c.send(P.ActionMsg(Action.FILM_BATTLE))
+        m, _ = await c.until(lambda m: isinstance(m, P.Msg) and "film" in m.text)
+        assert m.text == "Battle films are off on this server."
+        pid = next(x.id for x in server.sim.ships.values() if x.name == "Reel")
+        server.recorder = B.Recorder(tempfile.mkdtemp(), lambda p: None)
+        server.recorder.notices.append((pid, B.OFFER_TEXT))
+        m, _ = await c.until(lambda m: isinstance(m, P.Msg) and m.text == B.OFFER_TEXT)
+        c.send(P.ActionMsg(Action.FILM_BATTLE))
+        m, _ = await c.until(lambda m: isinstance(m, P.Msg) and m.text.startswith("No battle"))
+        server.recorder = None
+    run(t)

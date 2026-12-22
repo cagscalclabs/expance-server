@@ -11,7 +11,10 @@ Three parts, all in this module except the compositor:
   new explosions are written each tick to a temporary file (gzip, one JSON
   line a tick). BATTLE_QUIET ticks without action end the battle. Fights
   against a practice drone are not recorded, and nor are scraps too short
-  or without a single hit.
+  or without a single hit. A battle over is only *offered*: its pilots are
+  told they can press [sto->] (ACTION 11) within OFFER_TICKS to have it
+  filmed. If one of them does, the recording goes to the FilmMaker; if
+  nobody does, it is deleted.
 * ``FilmMaker`` is a background thread holding a queue of finished
   recordings. For each it runs the compositor (battlefilm.py) as a child
   process at low priority, one at a time and only while the server is not
@@ -63,6 +66,8 @@ MAX_BATTLES = 8               # recorded at once (one per cluster of action)
 JUMP = 5_000.0                # m in a tick: a respawn or warp, not flight (the track restarts)
 BODY_RANGE = 400_000.0        # m: stations (and any planet) this close appear in the film
 BODY_MIN_ANGLE = 0.0015       # rad: farther planets appear while at least this big (~1 px)
+OFFER_TICKS = 300             # 30 s for a pilot to ask for the film of a battle just over
+OFFER_TEXT = "Battle over: press [sto] within 30 s to film it."
 MAX_PENDING = 16              # recordings waiting for the compositor (more: the newest are dropped)
 DEFAULT_QUOTA = 4 << 30       # bytes of finished films kept
 COMPOSE_TIMEOUT = 45 * 60     # s for one film
@@ -110,10 +115,21 @@ class Battle:
     ticks: int = 0                   # ticks written
 
 
+@dataclass
+class Offer:
+    """A battle over, held for OFFER_TICKS while its pilots may ask for a film."""
+    id: str
+    path: Path                       # {id}.held.gz
+    players: set[int]
+    expires: int                     # sim tick
+    kept: bool = False               # a pilot asked: queued for filming
+
+
 class Recorder:
     """Watches the sim for combat and records each battle to a temporary
-    file in `rec_dir`. `done(path)` is called with each finished recording
-    worth filming."""
+    file in `rec_dir`. A finished recording worth filming is offered to its
+    pilots (`notices`, for the server to send); `done(path)` is called with
+    it once one of them asks for the film (`keep`)."""
 
     def __init__(self, rec_dir: Path, done: Callable[[Path], None],
                  world: str = "", clock: Callable[[], float] = time.time) -> None:
@@ -123,12 +139,15 @@ class Recorder:
         self.world = world
         self.clock = clock
         self.battles: list[Battle] = []
+        self.offers: list[Offer] = []
+        self.notices: list[tuple[int, str]] = []     # (pilot, text) to send
         self.prev_bolts: set[int] = set()
         self.prev_rockets: set[int] = set()
         self.failed = False
 
     # ---- per tick
     def observe(self, sim) -> None:
+        self._expire(sim.ticks)
         if self.failed:
             return
         try:
@@ -349,11 +368,46 @@ class Recorder:
                    "losses": b.losses}
         b.fh.write(json.dumps(trailer, separators=(",", ":")) + "\n")
         b.fh.close()
-        final = b.path.with_name(f"{b.id}.rec.gz")
-        os.replace(b.path, final)
-        log.info("battle %s: over after %.1f s (%s; %d Vex, %d kills): queued for filming",
+        held = b.path.with_name(f"{b.id}.held.gz")
+        os.replace(b.path, held)
+        log.info("battle %s: over after %.1f s (%s; %d Vex, %d kills): offered for filming",
                  b.id, length / 10, ", ".join(names), len(b.foes), b.kills)
+        self.offers.append(Offer(b.id, held, set(b.players), sim.ticks + OFFER_TICKS))
+        self.notices.extend((pid, OFFER_TEXT) for pid in sorted(b.players))
+
+    # ---- the pilots' choice
+    def take_notices(self) -> list[tuple[int, str]]:
+        out, self.notices = self.notices, []
+        return out
+
+    def keep(self, pid: int, tick: int) -> str:
+        """Pilot `pid` asks for the film of their latest battle (ACTION 11).
+        Answers with the text to show them."""
+        self._expire(tick)
+        mine = [o for o in self.offers if pid in o.players]
+        if not mine:
+            return "No battle to film: ask within 30 s of one ending."
+        o = mine[-1]
+        if o.kept:
+            return "That battle is being filmed already."
+        final = o.path.with_name(f"{o.id}.rec.gz")
+        try:
+            os.replace(o.path, final)
+        except OSError as e:
+            log.error("battle %s: cannot keep the recording: %s", o.id, e)
+            self.offers.remove(o)
+            return "The recording of that battle is lost, sorry."
+        o.kept = True
+        log.info("battle %s: film asked for by pilot %d", o.id, pid)
         self.done(final)
+        return "Filming it: watch for it on the World Map page."
+
+    def _expire(self, tick: int) -> None:
+        for o in [o for o in self.offers if tick > o.expires]:
+            self.offers.remove(o)
+            if not o.kept:
+                o.path.unlink(missing_ok=True)
+                log.info("battle %s: no film asked for, recording deleted", o.id)
 
     def _abandon(self, b: Battle) -> None:
         try:
@@ -370,6 +424,10 @@ class Recorder:
         for b in self.battles:
             self._abandon(b)
         self.battles = []
+        for o in self.offers:                    # nobody asked in time: never filmed
+            if not o.kept:
+                o.path.unlink(missing_ok=True)
+        self.offers = []
 
 
 # --------------------------------------------------------------------- library
@@ -484,8 +542,9 @@ class FilmMaker:
         self.thread = threading.Thread(target=self._run, name="battle-films", daemon=True)
 
     def start(self) -> None:
-        for p in self.rec_dir.glob("*.part"):              # cut off by a restart
-            p.unlink(missing_ok=True)
+        for pat in ("*.part", "*.held.gz"):                # cut off by a restart, or
+            for p in self.rec_dir.glob(pat):               # offered and never asked for
+                p.unlink(missing_ok=True)
         for p in sorted(self.rec_dir.glob("*.rec.gz"), key=lambda p: p.stat().st_mtime):
             self.submit(p)                                   # finished, not yet filmed
         self.thread.start()

@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.15
+# ExpanCE wire protocol, version 1.16
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -29,6 +29,7 @@ here and lands in both repos together.
 | 1.13 | Weapons and the workshop queue: weapons fire from their section's mount within an arc; ACTION 10 fire at will; power failure (STATUS `flags2` after `credits`); MARKET rows carry a category (`cat` after `max_buy`, up to 24 rows) and sell salvo rockets, heavy torpedoes and hardpoint kits (items 7–9); PARTS may span several frames (`total`, `first` before `count`); SYSTEMS carries `queued`, `kits`, `slot_plates`, `slot_mask` after `hull_build_s`; SYSTEMS_OP ops 4–7 (part stats, upgrade, load a munition, fit a hardpoint) and the PART message (0xA7); a design row may be longer than the frame's slot count by the hardpoints fitted |
 | 1.14 | Saved sign-in without sending secrets again: TOKENS carries a session ID (8 bytes) and a key (32 bytes); HELLO names the ID only, the server answers CHALLENGE (0x86, a nonce) and the client proves it holds the key with PROOF (0x04, an HMAC-SHA256). The provider's refresh token is no longer sent to the client |
 | 1.15 | MARKET also answers TRADE in space: `station` 0xFF, the hold's capacity and mass, and one row per item in the hold (prices 0), for the client's hold view; station modules include the launchers (rocket pod, torpedo tube, dart rack) |
+| 1.16 | ACTION 11 asks for the film of the battle the pilot was just in: a battle over is offered to its pilots (a MESSAGE) for 30 s, and filmed only if one of them asks |
 
 ## Transport
 
@@ -79,7 +80,7 @@ Trailing bytes after a known message's fields are ignored.
 
 | type | name   | payload |
 |------|--------|---------|
-| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=15), `str name` (1–16 chars), `u8 n` (0 or 8), `n` bytes session ID: the saved sign-in this client holds for this server, or none (below) |
+| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=16), `str name` (1–16 chars), `u8 n` (0 or 8), `n` bytes session ID: the saved sign-in this client holds for this server, or none (below) |
 | 0x02 | PING   | `u16 token` |
 | 0x03 | BYE    | — |
 | 0x04 | PROOF  | `32 bytes mac`: the answer to CHALLENGE (below) |
@@ -128,6 +129,15 @@ ACTION codes:
 | 8 | cancel the autopilot course |
 | 9 | dock / orbit: dock at a station in range, else orbit a planet in range; in orbit, leave it (below) |
 | 10 | fire at will at the locked target (below) |
+| 11 | film the battle just over (below) |
+
+**Battle films** (where the server makes them): when a battle a pilot
+fought in is over, each of its pilots gets a system MESSAGE, "Battle over:
+press [sto] within 30 s to film it." ACTION 11 within those 30 s queues the
+film (for the website's World Map page); the answer is a system MESSAGE
+("Filming it: ...", "That battle is being filmed already.", "No battle to
+film: ...", or "Battle films are off on this server."). A battle nobody asks
+for is deleted, never filmed. The client sends ACTION 11 on [sto->].
 
 Unknown codes are ignored. The sublight ladder is 0, 10, 25, 50, 100, 150,
 200, 300, 500 m/s, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000 km/s, then 0.01c,

@@ -53,7 +53,7 @@ def fight(sim, pid, s, vs, rec, ticks=3000, done=None):
         sim.step()
         sim.drain(pid)
         rec.observe(sim)
-        if done:
+        if done is not None and (done or rec.offers):
             return i
     return ticks
 
@@ -65,6 +65,8 @@ def recording(tmp_path_factory):
     sim, pid, s, vs = stage()
     rec = B.Recorder(d, done.append, "alpha", clock=lambda: 1_800_000_000)
     fight(sim, pid, s, vs, rec, done=done)
+    assert rec.offers and not done                 # offered, not filmed until asked for
+    assert rec.keep(pid, sim.ticks).startswith("Filming")
     assert len(done) == 1
     return done[0]
 
@@ -93,6 +95,46 @@ def test_a_fight_is_recorded_and_closed_when_quiet(recording):
     assert len(row) == 19 and row[1] in (1, 2, 3)      # stock model numbers only
     assert any(f["b"] for f in frames) and any(f["e"] for f in frames)
     assert all(len(b) == 12 for f in frames for b in f["b"])
+
+
+def test_a_battle_is_filmed_only_if_a_pilot_asks_in_time(tmp_path):
+    done = []
+    sim, pid, s, vs = stage()
+    rec = B.Recorder(tmp_path, done.append)
+    assert rec.keep(pid, sim.ticks).startswith("No battle")
+    fight(sim, pid, s, vs, rec, done=done)
+    assert rec.take_notices() == [(pid, B.OFFER_TEXT)] and rec.take_notices() == []
+    o = rec.offers[0]
+    assert o.path.name == f"{o.id}.held.gz" and o.path.exists() and not done
+    assert rec.keep(pid + 999, sim.ticks).startswith("No battle")   # not in it
+    # nobody asks: once the offer runs out the recording is gone
+    for _ in range(B.OFFER_TICKS + 1):
+        sim.step()
+        rec.observe(sim)
+    assert not rec.offers and not o.path.exists() and not done
+    assert rec.keep(pid, sim.ticks).startswith("No battle")
+    assert not list(tmp_path.glob("*.gz"))
+    # asked for in time: queued once, a second ask is told so
+    sim, pid, s, vs = stage()
+    rec = B.Recorder(tmp_path, done.append)
+    fight(sim, pid, s, vs, rec, done=[])
+    for _ in range(B.OFFER_TICKS - 10):
+        sim.step()
+        rec.observe(sim)
+    assert rec.keep(pid, sim.ticks).startswith("Filming")
+    assert done == [tmp_path / f"{rec.offers[0].id}.rec.gz"] and done[0].exists()
+    assert "already" in rec.keep(pid, sim.ticks)
+    for _ in range(20):
+        sim.step()
+        rec.observe(sim)
+    assert not rec.offers and done[0].exists()              # kept: the FilmMaker has it
+    # a server stopping drops the offers nobody took up
+    sim, pid, s, vs = stage()
+    rec = B.Recorder(tmp_path / "x", done.append)
+    fight(sim, pid, s, vs, rec, done=[])
+    held = rec.offers[0].path
+    rec.close()
+    assert not held.exists()
 
 
 def test_practice_and_slight_scraps_are_not_filmed(tmp_path):
@@ -135,18 +177,30 @@ def test_camera_moves_and_never_jumps(recording):
     assert step.max() <= (top + BF.CAM_SPEED) / fps + 1e-6
     # and its speed changes smoothly (no snap from one framing to the next)
     assert np.abs(np.diff(step)).max() < 6.0
-    # the hero is in view (in front of the camera, within the frame) most of the time
-    seen = 0
-    for i in range(0, len(eye), 3):
-        s = BF.sample_track(hero, i / 3)
-        if s is None:
-            continue
-        f, r, u = BF.camera_basis(eye[i], look[i], None)
-        d = s[0] - eye[i]
+    # the hero is always in the frame, and the ship it is fighting nearly
+    # always too (kill shots frame the blast instead)
+    def seen(p, f, r, u, e):
+        d = p - e
         z = float(np.dot(d, f))
         half = math.tan(math.radians(BF.FOV_Y) / 2) * z
-        seen += z > 0 and abs(np.dot(d, u)) < half and abs(np.dot(d, r)) < half * 16 / 9
-    assert seen >= 0.6 * (len(eye) / 3)
+        return z > 0 and abs(np.dot(d, u)) < half and abs(np.dot(d, r)) < half * 16 / 9
+    n = hero_in = foe_n = foe_in = 0
+    foe = None
+    for i in range(0, len(eye), 3):
+        tau = i / 3
+        s = BF.sample_track(hero, tau)
+        if s is None or shots[i] == BF.KILL:
+            continue
+        f, r, u = BF.camera_basis(eye[i], look[i], None)
+        n += 1
+        hero_in += seen(s[0], f, r, u, eye[i])
+        foe = BF._foe_of(rec, hero, min(rec.n - 1, int(tau)), s[0], foe)
+        fs = BF.sample_track(foe, tau) if foe is not None else None
+        if fs is not None:
+            foe_n += 1
+            foe_in += seen(fs[0], f, r, u, eye[i])
+    assert hero_in == n and foe_n > 0
+    assert foe_in >= 0.7 * foe_n, (foe_in, foe_n)
     assert {BF.CHASE, BF.WIDE} <= set(shots)
 
 
@@ -216,6 +270,7 @@ def test_film_maker_runs_the_compositor_and_files_the_film(tmp_path):
     good.write_bytes(b"x")
     bad.write_bytes(b"x")
     (rec_dir / "ffffffffffffffff.rec.gz.part").write_bytes(b"x")    # cut off by a restart
+    (rec_dir / "eeeeeeeeeeeeeeee.held.gz").write_bytes(b"x")       # offered, never asked for
     m = B.FilmMaker(lib, rec_dir, command=[sys.executable, str(script)])
     m.start()
     deadline = time.monotonic() + 20
@@ -344,3 +399,22 @@ def test_a_whole_film(recording, tmp_path):
                               "-of", "json", str(video)], capture_output=True, text=True).stdout
         st = json.loads(out)["streams"][0]
         assert st["codec_name"] == "h264" and st["width"] == 320
+
+
+def test_a_shielded_hit_flares_across_the_ships_bubble(recording):
+    rec = BF.load(str(recording))
+    row = next(e for e in rec.effects if int(e[2]) in rec.tracks
+               and BF.sample_track(rec.tracks[int(e[2])], float(e[0]) + 2) is not None)
+    tr = rec.tracks[int(row[2])]
+    eye = np.zeros(3)
+
+    class R:                                   # just what the flare reads
+        pass
+    r = R()
+    r.rec = rec
+    g = BF.Renderer._shield_flare(r, row, eye, float(row[0]) + 2, 5.0)
+    pos = BF.sample_track(tr, float(row[0]) + 2)[0]
+    assert g[4] == 3 and 0 < g[5] < 1                     # the flare kind, part-way through
+    assert np.allclose(g[0], pos - eye)                   # on the ship, riding with it
+    assert g[1] == pytest.approx(BF._radius(tr) * BF.SHIELD_BUBBLE)
+    assert np.linalg.norm(g[7]) == pytest.approx(1.0)     # toward where it was struck

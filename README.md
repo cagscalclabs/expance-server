@@ -37,7 +37,7 @@ expance_server/
   web.py        website on HTTP: serves site/ (home, world map, pilot's guide, legal) and
                 the contact form
   webmap.py     /map.json: the world map feed, two minutes behind the game
-  battles.py    battle films: records each fight, queues it for filming, keeps the films
+  battles.py    battle films: records each fight, offers it to its pilots, films those asked for
   battlefilm.py the film compositor: camera director, OpenGL renderer, ffmpeg encode
   helptables.py the guide's stat tables, built from the game data
   site/         the website's pages, styles, scripts and backdrops
@@ -188,17 +188,24 @@ name.
 
 ## Battle films
 
-Every fight a pilot is in is filmed: the server records the fight (who was
-where, every bolt, rocket and explosion, ten times a second) to a temporary
-file in `{data-dir}/battles/rec/`, and when it is over (10 s without a shot
-or a hit) a background thread composes it into a third-person video for the
+A fight is filmed when one of its pilots asks for it: the server records
+every fight (who was where, every bolt, rocket and explosion, ten times a
+second) to a temporary file in `{data-dir}/battles/rec/`. When it is over
+(10 s without a shot or a hit) its pilots are told "Battle over: press [sto]
+within 30 s to film it." If one of them presses [sto->] (ACTION 11) in
+time, a background thread composes it into a third-person video for the
 World Map page ("Battle films", under the map; `/battles.json`,
-`/battles/<id>.mp4` with byte ranges for seeking, `/battles/<id>.jpg`).
+`/battles/<id>.mp4` with byte ranges for seeking, `/battles/<id>.jpg`);
+if nobody does, the recording is deleted. Offers left open when the server
+stops are deleted too.
 
 - A virtual camera director follows the pilot who did the most fighting:
   over their shoulder toward the foe, a wide shot of both, a reverse shot
   from behind the foe, and the explosion when a ship is destroyed. The
   camera flies between framings (smoothed, speed-capped); it never cuts.
+  The hero stays in frame throughout, and the foe too wherever both fit.
+- Hits on shields flare blue across the struck ship's shield bubble
+  (hexagonal cells lit around the impact, a ripple running over it).
 - The compositor (`python -m expance_server.battlefilm`) runs as a child
   process at low priority, one film at a time, and waits while the
   container is above 80% of its CPU or memory, so it never slows the game.

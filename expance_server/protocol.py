@@ -16,7 +16,7 @@ from typing import ClassVar
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 15
+PROTO_MINOR = 16
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = 10
@@ -149,6 +149,7 @@ class Action(IntEnum):
     CANCEL_COURSE = 8
     DOCK_ORBIT = 9
     FIRE_AT_WILL = 10
+    FILM_BATTLE = 11
 
 
 class System(IntEnum):
