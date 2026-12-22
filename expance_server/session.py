@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 from collections import deque
 import logging
+import secrets
 import time
 
 from . import protocol as P
@@ -12,7 +13,7 @@ from .galaxy import Galaxy
 from .protocol import RejectReason
 from .sim import CONTACTS_EVERY, POWER_EVERY, Sim
 from .oidc import LoginError, LoginPending, OidcClient
-from .sessions import TOKEN_DAYS, SessionStore
+from .sessions import SessionStore, wrap_secret
 from .policy import AssetPolicy
 from . import raster as R
 from .load import ContainerLoad
@@ -88,9 +89,11 @@ class TokenBucket:
 
 
 class Session:
-    # HANDSHAKE until HELLO; LOGIN while the player signs in (servers with
-    # OIDC); PLAYING after WELCOME.
-    HANDSHAKE, LOGIN, PLAYING, CLOSED = "handshake", "login", "playing", "closed"
+    # HANDSHAKE until HELLO; on servers with OIDC, CHALLENGE while a saved
+    # sign-in is proven, LOGIN while the player signs in with the code;
+    # PLAYING after WELCOME.
+    HANDSHAKE, CHALLENGE, LOGIN, PLAYING, CLOSED = ("handshake", "challenge", "login",
+                                                   "playing", "closed")
 
     def __init__(self, server: "GameServer", reader: asyncio.StreamReader,
                  writer: asyncio.StreamWriter) -> None:
@@ -108,6 +111,7 @@ class Session:
         self.key = ""                    # pilot record: account key, or the callsign
         self.login_task: asyncio.Task | None = None
         self.login_deadline = 0.0
+        self.challenge: tuple[bytes, bytes] | None = None   # (session ID, nonce) sent
         self.last_status: bytes | None = None
         self.last_status_tick = -10_000
         self.launched = False
@@ -189,7 +193,7 @@ class Session:
         deadline = last_frame + self.server.idle_timeout
         if self.state == self.HANDSHAKE:
             deadline = min(deadline, self.connected_at + self.server.handshake_timeout)
-        elif self.state == self.LOGIN:
+        elif self.state in (self.LOGIN, self.CHALLENGE):
             deadline = min(deadline, self.login_deadline)
         return deadline
 
@@ -202,7 +206,8 @@ class Session:
                 remaining = self._deadline(last_frame) - time.monotonic()
                 if remaining <= 0:
                     log.info("%s: %s timeout", self.peer,
-                             {self.HANDSHAKE: "handshake", self.LOGIN: "sign-in"}
+                             {self.HANDSHAKE: "handshake", self.LOGIN: "sign-in",
+                              self.CHALLENGE: "sign-in"}
                              .get(self.state, "idle"))
                     break
                 try:
@@ -246,14 +251,14 @@ class Session:
         """Process one frame. Returns False if the connection must close."""
         if msg_type >= 0x80:
             # server->client types are "unknown" when received by the server
-            if self.state in (self.HANDSHAKE, self.LOGIN):
+            if self.state in (self.HANDSHAKE, self.CHALLENGE, self.LOGIN):
                 log.warning("%s: type 0x%02x before WELCOME", self.peer, msg_type)
                 return False
             return True
         try:
             msg = P.decode(msg_type, payload)
         except P.UnknownMessage:
-            if self.state in (self.HANDSHAKE, self.LOGIN):
+            if self.state in (self.HANDSHAKE, self.CHALLENGE, self.LOGIN):
                 log.warning("%s: unknown type 0x%02x before WELCOME", self.peer, msg_type)
                 return False
             return True                     # forward compatibility: skip
@@ -270,6 +275,10 @@ class Session:
             if isinstance(msg, P.Hello):
                 return self.handle_hello(msg)
             return True                      # gameplay before HELLO: ignored
+        if self.state == self.CHALLENGE:
+            if isinstance(msg, P.Proof):
+                return self.handle_proof(msg)
+            return True                      # waiting for PROOF: only PING/BYE count
         if self.state == self.LOGIN:
             return True                      # waiting for sign-in: only PING/BYE count
         sim = self.server.sim
@@ -332,21 +341,40 @@ class Session:
             return self.reject(RejectReason.SERVER_FULL, "Server full.")
         self.name = name
         if self.server.oidc is not None:
-            return self.begin_login(msg.session, msg.refresh)
+            return self.begin_login(msg.session_id)
         return self.welcome(name)
 
     # ---- sign-in (servers with OIDC)
-    # A HELLO's tokens are tried in turn: the session token (signs in at
-    # once), then the refresh token (redeemed at the provider), then the
-    # code (LOGIN). Signing in either of the last two ways issues TOKENS.
-    def begin_login(self, session: bytes = b"", refresh: str = "") -> bool:
+    # A HELLO naming a saved sign-in the server knows gets a CHALLENGE; a
+    # right PROOF signs in at once. Otherwise (no ID, unknown, expired, or a
+    # wrong proof) the player signs in with the code (LOGIN), which issues
+    # a new saved sign-in (TOKENS).
+    def begin_login(self, session_id: bytes = b"") -> bool:
         srv = self.server
-        if session:
-            key = srv.session_tokens.check(session)
-            if key is not None:
-                log.info("%s: %r signed in with a session token", self.peer, self.name)
-                return self.finish_login(key, "", None)
-            log.info("%s: %r: session token unknown or expired", self.peer, self.name)
+        if session_id:
+            if srv.session_tokens.known(session_id):
+                nonce = secrets.token_bytes(P.NONCE_LEN)
+                self.challenge = (session_id, nonce)
+                self.state = self.CHALLENGE
+                self.login_deadline = time.monotonic() + srv.handshake_timeout
+                self.send(P.Challenge(nonce))
+                return True
+            log.info("%s: %r: saved sign-in unknown or expired", self.peer, self.name)
+        return self.begin_code_login()
+
+    def handle_proof(self, msg: P.Proof) -> bool:
+        session_id, nonce = self.challenge
+        self.challenge = None
+        key = self.server.session_tokens.verify(session_id, nonce, self.name, msg.mac)
+        if key is not None:
+            log.info("%s: %r signed in with a saved sign-in", self.peer, self.name)
+            return self.finish_login(key, "", issue=False)
+        log.warning("%s: %r: wrong proof for a saved sign-in; asking for the code",
+                    self.peer, self.name)
+        return self.begin_code_login()
+
+    def begin_code_login(self) -> bool:
+        srv = self.server
         ip = self.peer.rsplit(":", 1)[0]
         if (srv.login_count() >= srv.max_logins
                 or srv.login_count(ip) >= MAX_LOGINS_PER_IP):
@@ -355,25 +383,12 @@ class Session:
         self.state = self.LOGIN
         # until the provider answers; then until the code expires
         self.login_deadline = time.monotonic() + srv.handshake_timeout + 20.0
-        self.login_task = asyncio.create_task(self.run_login(refresh))
+        self.login_task = asyncio.create_task(self.run_login())
         return True
 
-    async def run_login(self, refresh: str = "") -> None:
+    async def run_login(self) -> None:
         oidc = self.server.oidc
         try:
-            if refresh:
-                try:
-                    ident = await asyncio.to_thread(oidc.refresh, refresh)
-                except LoginError as e:
-                    log.info("%s: %r: saved sign-in refused (%s)", self.peer, self.name, e)
-                else:
-                    if self.state == self.LOGIN:
-                        log.info("%s: %r signed in with a refresh token", self.peer, self.name)
-                        self.finish_login(account_key(ident.subject), ident.username,
-                                          ident.refresh)
-                    return
-                if self.state != self.LOGIN:
-                    return
             dc = await asyncio.to_thread(oidc.start)
             url = dc.verification_uri.split("://", 1)[-1]      # shorter on the calculator
             if (len(url) > P.MAX_LOGIN_URL or len(dc.user_code) > P.MAX_LOGIN_CODE
@@ -397,8 +412,7 @@ class Session:
                         interval += 5
                     continue
                 if self.state == self.LOGIN:
-                    self.finish_login(account_key(ident.subject), ident.username,
-                                      ident.refresh)
+                    self.finish_login(account_key(ident.subject), ident.username)
                 return
         except LoginError as e:
             if self.state == self.LOGIN:
@@ -412,10 +426,9 @@ class Session:
                 self.reject(RejectReason.LOGIN_FAILED, "Sign-in failed. Try again later.")
                 self.close()
 
-    def finish_login(self, key: str, username: str, refresh: str | None) -> bool:
-        """Signed in as account `key`. refresh: None after a session token
-        (the calculator keeps its tokens), else the refresh token to send it
-        ("" if the provider gave none) with a new session token."""
+    def finish_login(self, key: str, username: str, issue: bool = True) -> bool:
+        """Signed in as account `key`. issue: send a new saved sign-in
+        (TOKENS); not after signing in with one (the calculator keeps it)."""
         srv, name = self.server, self.name
         bound = srv.store.callsign(key)
         owner = srv.store.callsign_owner(name)
@@ -437,13 +450,8 @@ class Session:
             srv.store.claim(key, name)
             log.info("%s: account %r claimed callsign %r", self.peer, username or "?", name)
         self.welcome(name, key)
-        if refresh is not None:
-            if len(refresh) > P.MAX_REFRESH or not all(0x21 <= ord(ch) <= 0x7E for ch in refresh):
-                log.warning("%s: the provider's refresh token does not fit TOKENS (%d chars); "
-                            "this calculator will sign in with the code after %d days",
-                            self.peer, len(refresh), TOKEN_DAYS)
-                refresh = ""
-            self.send(P.Tokens(srv.session_tokens.issue(key), refresh))
+        if issue:
+            self.send(P.Tokens(*srv.session_tokens.issue(key)))
         return True
 
     def welcome(self, name: str, key: str | None = None) -> bool:
@@ -651,18 +659,24 @@ def _wire(d: SH.Design) -> P.WireDesign:
     return P.WireDesign(int(d.frame), tuple(tuple(int(p) for p in r) for r in d.slots))
 
 
+PARTS_PER_FRAME = 12      # 12 x at most 61 bytes: well inside a frame
+
+
 def catalog_msgs(current: SH.Design | None, credits: int = SH.START_CREDITS) -> list[P.Message]:
-    """PARTS, FRAMES and TEMPLATES (+ the saved design) for the shipyard."""
-    parts = P.Parts([P.WirePart(int(p.id), p.name, p.abbr, int(p.cat), p.cost, p.mass,
-                                int(round(p.power * 10)), p.sections, p.blurb)
-                     for p in SH.PARTS.values()])
+    """PARTS (in frames of PARTS_PER_FRAME), FRAMES and TEMPLATES (+ the
+    saved design) for the shipyard."""
+    wire = [P.WirePart(int(p.id), p.name, p.abbr, int(p.cat), p.cost, p.mass,
+                       int(round(p.power * 10)), p.sections, p.blurb)
+            for p in SH.PARTS.values()]
+    parts = [P.Parts(wire[i:i + PARTS_PER_FRAME], i, len(wire))
+             for i in range(0, len(wire), PARTS_PER_FRAME)]
     frames = P.Frames(min(0xFFFFFFFF, credits), [
         P.WireFrame(int(f.id), f.name, f.slots, f.structure, f.keel, f.mass, f.cost)
         for f in SH.FRAMES.values() if f.player])
     temps = P.Templates([P.WireTemplate(t.name, t.blurb, _wire(t.design))
                          for t in SH.TEMPLATES],
                         _wire(current) if current is not None else None)
-    return [parts, frames, temps]
+    return [*parts, frames, temps]
 
 
 class GameServer:
@@ -686,7 +700,16 @@ class GameServer:
                        policy=self.policy, stock_only=stock_only)
         self.site_url = site_url
         self.store = PilotStore(f"{data_dir}/designs.json" if data_dir else None)
-        self.session_tokens = SessionStore(f"{data_dir}/sessions.json" if data_dir else None)
+        # saved sign-ins are masked with a secret kept out of the data dir: the
+        # sign-in client secret. Without one, a per-run secret (they end with
+        # the process).
+        if oidc is not None and oidc.client_secret:
+            wrap = wrap_secret(oidc.client_secret)
+        else:
+            if oidc is not None:
+                log.warning("no sign-in client secret: saved sign-ins end when the server stops")
+            wrap = secrets.token_bytes(32)
+        self.session_tokens = SessionStore(f"{data_dir}/sessions.json" if data_dir else None, wrap)
         if data_dir:
             log.info("pilot records: %s/designs.json (%d pilots)", data_dir,
                      len(self.store.data))

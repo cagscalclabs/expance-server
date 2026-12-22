@@ -37,7 +37,7 @@ Ship design, power, damage and balance: see **SHIPS.md**. Wire format:
   radii) around a planet, 0–2 asteroid fields, and sometimes a nebula. Every
   4 × 4 block of sectors has at least one station.
 - Sector (128,128) is **Home**: a station on Planet 1 (200 ls out), a Vex
-  garrison of two at Planet 2 (~190 ls from the station), a gas giant at
+  post of up to two at Planet 2 (~190 ls from the station), a gas giant at
   900 ls, and a small asteroid field 0.45 ls from the station.
 
 ### The alpha world (`--world alpha`, the default)
@@ -114,16 +114,17 @@ capacitor per shot. A capacitor buffers the difference.
 
 - [trace] opens the **power screen**: one row per system with its level
   (0–10), draw and supply. Lowering a level sheds load (and capability).
-- When demand exceeds generator output and the capacitor is empty, the ship
-  is in **brownout**: every system gets the same fraction (supply / demand).
-  Sublight speed, warp factor, turn rate, cooling, shield recharge and weapon
-  rate all drop. If the effective warp factor falls below 1, the ship drops
-  out of warp.
+- When demand exceeds generator output and the capacitor together, the
+  ship suffers a **power failure**: dead in the water. Every system but life
+  support goes down: shields collapse, no weapon fires, the ship cannot turn
+  or thrust and drops out of warp, coasting at sublight. The generators
+  refill the capacitor meanwhile, and at 25 % of capacity the systems come
+  back. The HUD shows POWER FAILURE until then.
 - A damaged generator produces less (25 % at 0 HP while still online, 100 %
   at full). An overheated generator section (≥ 150 heat) scrams to 0. So
   battle damage forces the pilot to pull power back from systems.
-- Some designs are meant to run short. A Skiff Patrol at warp 2 browns out to
-  about warp 1.5 unless you turn other systems down.
+- Some designs are meant to run short. A Skiff Patrol at warp 2 loses power
+  in about 10 s unless you turn other systems down and ease to warp 1.5.
 
 ## Sensors and the map
 
@@ -138,7 +139,8 @@ capacitor per shot. A capacitor buffers the difference.
   enemy (a Vex hostile to you, or a player who hit you in the last 60 s) or
   neutral. [alpha] locks the selected ship (TARGET); [enter] sets an
   **intercept**: the autopilot chases it and stops 2.5 km off, matching its
-  speed;
+  speed; [X,T,θ,n] locks it and **follows** it, keeping it in the selected
+  weapon's firing arc;
 - the sensor power level, and [2nd] for a LONGSCAN. Its radius is 1 sector,
   2 with sensors at ≥ 50 % power, and 3 with a sensor array fitted.
 
@@ -150,26 +152,44 @@ Pressing [graph] or [trace] again goes back to the space view.
 ## Combat
 
 [2nd] fires the selected weapon **group** (every weapon of that type; rocket
-pods alternate), [mode] cycles groups, and [alpha] cycles targets (nearest
-first). Laser mounts swivel up to 12° onto the selected target (other ships
-get a 2.5° aim assist). Lasers fire a bolt from the mount (the nose for fore lasers, the
+pods alternate), [mode] cycles groups, [X,T,θ,n] cycles targets (nearest
+first) and [alpha] orders **fire at will**: 5 PU from the capacitor, and
+every weapon with the locked hostile in its arc empties at it (a launcher
+its magazine, an energy weapon its volley). After a screen change [2nd]
+fires only once it has been released, so a key pressed on a menu never
+fires. Each weapon fires out of its section's mount (fore, aft, port,
+starboard, dorsal, ventral) and engages only within its arc: 12–40°
+depending on the weapon (SHIPS.md). Laser mounts swivel within the arc onto
+the selected target (other ships get a 2.5° aim assist). Lasers fire a bolt from the mount (the nose for fore lasers, the
 hull side for the others) with a small aim assist; it flies at 2 km/s (pulse),
 aimed where the target will be (lead), and bends only 1°/s after launch. It
 hits if its path passes within the target's radius + 4 m, so a target that
 jinks hard enough while the bolt is in flight makes it miss. Each shot needs 4 PU of capacitor.
 Rockets are slower (up to about 600 m/s). A pod fires from its 4-round
 magazine and reloads one round every 3 s from the cargo hold, until the hold
-runs out. Rockets home on the selected target if it is within 30° of the nose
-(otherwise the nearest hostile in that cone). Shield emitters absorb damage
+runs out. Rockets home on the selected target if it is within the pod's 30°
+arc (otherwise the nearest hostile in it). Launchers fire only rounds of
+their own family (rocket pods: homing or salvo rockets; torpedo tubes:
+torpedoes or heavy torpedoes; dart racks: darts), chosen per launcher on
+the part's stats screen. The energy weapons are lasers (thermal), the plasma
+cannon (thermal + explosive, heats the section it hits) and the disruptor
+bank (kinetic, half through shields, jolts modules). Shield emitters absorb damage
 first and recharge 2 s after the last hit. Details and numbers are in
 SHIPS.md.
 
-- A Vex post spawns its garrison when a pilot first comes within wake range
+- A Vex post wakes with **one Vex** when a pilot first comes within wake range
   of it (1.25 × the larger of the 120 km forget range and the pilot's own
   ship-detection range, so the ship is always there before it could be
   seen). A Vex with no pilot in wake range idles: it stops where it is and
   the sim stops stepping it until one comes back (checked once a second).
-  Unspawned posts still count in long-range scans and missions. Each Vex
+  Unspawned posts count as one Vex in long-range scans and missions.
+  **Reinforcements** come one at a time: every 2 minutes while a pilot is
+  near the post it rolls for one more, each roll less likely than the last
+  (35 % for a 2nd, 25 % for a 3rd, 10 % for a 4th, 2 % for a 5th; the post's
+  size is the cap), and a failed roll ends the chain. So one Vex is all but
+  certain, two happen about a third of the time, three rarely (~9 %), four
+  almost never (~1 %). Losing a Vex reopens the chain at the smaller
+  count's better odds. Each Vex
   roams waypoints within 40 km of its post (60 km leash). A ship that comes
   within 60 km draws one Vex in to **inspect** it: it closes to ~3 km and
   shadows the ship for 5–11 s, then either turns hostile (55 %) or withdraws
@@ -213,8 +233,9 @@ SHIPS.md.
   and range; launchers: a hostile inside lock range and cone). A round
   homing on the pilot within 4 km sets off an alert ("Incoming torpedo,
   3.2 km!"), at most one per 2 s.
-- Destroyed Vex respawn one at a time every 90 s back to garrison size, only
-  while no player is near the sector (alpha world: near the garrison post).
+- An emptied post gets its one Vex back 90 s after the last loss, only while
+  no player is near the sector (alpha world: near the post); more come as
+  reinforcements.
 - Player destroyed: STATUS flag `0x80` for 3 s, then respawn at the nearest
   station with a full refit. **Insurance covers the ship**: it costs nothing.
 - `--training-drones 1` (dev and harness only; compose `EXPANCE_TRAINING_DRONES`): each newly launched ship gets a weaker Vex drone just
@@ -235,13 +256,24 @@ SHIPS.md.
   plates (8 %). What does not fit in the hold is left behind.
 - Completing patrol orders pays **1,500 cr** and reloads the launchers'
   magazines.
-- Stations sell supplies into the cargo hold: homing rockets (50 cr, 60 kg),
-  torpedoes (400 cr, 500 kg) and darts (15 cr, 15 kg), and alloy plates
-  for the workshop: steel (25 cr, 98 kg) and titanium (150 cr, 55 kg). All
-  are bought back at half price; durasteel is not sold, only bought back.
+- Stations sell supplies into the cargo hold, listed by category: **ship
+  materials** (alloy plates for the workshop: steel 25 cr, 98 kg; titanium
+  150 cr, 55 kg), **ship modules** (below), **ammunition** (homing rockets
+  50 cr, 60 kg; salvo rockets 20 cr, 30 kg; torpedoes 400 cr, 500 kg; heavy
+  torpedoes 950 cr, 1.2 t; darts 15 cr, 15 kg), **upgrades** (hardpoint
+  kits, 2,500 cr, 1.2 t) and **services** (practice drones). All are bought
+  back at half price; durasteel is not sold, only bought back.
 - **Systems** ([window] in flight, when not in a fight): every part's alloy
-  and health. Repair one part at a time from the plates in the hold, or
-  rebuild it in a better alloy (SHIPS.md, Alloys).
+  and health. Repair a part from the plates in the hold, rebuild it in a
+  better alloy (SHIPS.md, Alloys), or fit a hardpoint kit to add a slot to a
+  section (near a station; it also takes plates of the frame's alloy).
+  Orders queue (up to 6) and run one at a time in the background: the pilot
+  can close the screen and fly on, and the console says when each one
+  starts, pauses and finishes. [stat] on a part opens its **stats**: hit
+  points, alloy and resistances, its numbers (damage, magazine, shield pool
+  and so on), the rounds a launcher can load (pick one), and, docked, its
+  **upgrades**: up to three levels per stat, for credits and station time
+  (SHIPS.md, Upgrades).
 - Stations also sell **modules**: a light shield (700 cr) fitted into the
   first free slot on purchase.
 - **Refit at the station**: docked, [window] on the Systems or Supplies
@@ -256,8 +288,8 @@ SHIPS.md.
   server stops without warning. Launching the same design again puts it back
   exactly so, at rest; a different design, or a ship that was destroyed,
   starts fresh at the home station. Leaving ends a practice (the ship as it
-  was before it) and stops a workshop job (a rebuild's plates go back into
-  the hold).
+  was before it) and empties the workshop queue (what the jobs took goes
+  back into the hold or the wallet).
 
 ## Docking and orbit
 
@@ -287,7 +319,7 @@ One key, [y=] (ACTION 9), and the pilot decides; nothing docks by itself.
 ## Missions (patrol)
 
 - After launch a player gets **patrol orders**: destroy *N* Vex (N = min(3,
-  garrison size)) at the nearest garrisoned body within 2 sectors, distance
+  the Vex at the post now; an unwoken post counts one)) at the nearest garrisoned body within 2 sectors, distance
   weighted by the post's level (so a new pilot is sent to the Moon first),
   for example "Destroy 2 Vex at Moon, sector 128,128. Set course on the map."
 - Only kills from that garrison count. Training drones never count.

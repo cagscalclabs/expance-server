@@ -116,6 +116,27 @@ class Frame:
         self._fix()
         return ang - step
 
+    def turn_axis_toward(self, body_axis: Vec, target_dir: Vec, max_ang: float) -> float:
+        """Rotate the frame by at most max_ang radians, the shortest way, so
+        that its body direction `body_axis` (fwd, right, up) swings toward a
+        world direction (a side-mounted weapon onto a target). Returns the
+        remaining angle."""
+        a = self.to_world(body_axis)
+        t = norm(target_dir, a)
+        ang = angle_between(a, t)
+        if ang < 1e-9:
+            return 0.0
+        axis = cross(a, t)
+        if length(axis) < 1e-9:                  # straight behind: any perpendicular
+            axis = self.up if abs(dot(self.up, a)) < 0.9 else self.right
+        axis = norm(axis)
+        step = min(ang, max_ang)
+        self.fwd = rotate(self.fwd, axis, step)
+        self.up = rotate(self.up, axis, step)
+        self.right = rotate(self.right, axis, step)
+        self._fix()
+        return ang - step
+
     def to_body(self, v: Vec) -> Vec:
         """World vector -> (fwd, right, up) components."""
         return (dot(v, self.fwd), dot(v, self.right), dot(v, self.up))

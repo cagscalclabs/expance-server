@@ -33,8 +33,9 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass, field
 
-from .ships import (ALLOYS, FRAMES, NSECT, PARTS, RADIATOR_COOLING, Alloy, Design,
+from .ships import (ALLOYS, FRAMES, NSECT, PARTS, Alloy, Design,
                     ADJACENT_PAIRS, PartId, Section, Stats, adjacent, derive, resist)
+from .tech import Tech
 
 TICK = 0.1
 
@@ -90,6 +91,7 @@ class Module:
     hp: float
     max_hp: float
     alloy: int = Alloy.STEEL
+    tech: Tech | None = None   # the part's tech as built (upgrades applied)
 
     @property
     def online(self) -> bool:
@@ -151,7 +153,8 @@ class Hull:
             if p.hp:
                 a = design.alloy(sec, slot)
                 hp = p.hp * ALLOYS[a].strength
-                self.modules.append(Module(p.id, int(sec), slot, hp, hp, a))
+                self.modules.append(Module(p.id, int(sec), slot, hp, hp, a,
+                                           design.tech_at(sec, slot)))
         # the modules of each part type (the list is fixed once built)
         self.by_part: dict[int, list[Module]] = {}
         for m in self.modules:
@@ -180,6 +183,26 @@ class Hull:
             m.alloy = design.alloy(s, slot)
             m.max_hp = PARTS[m.part].hp * ALLOYS[m.alloy].strength
             m.hp = m.max_hp
+
+    def refresh(self, design: Design) -> None:
+        """The same parts with new upgrades or an added (empty) slot: new
+        stats and module techs; armor maxima follow, damage stays."""
+        self.design = design
+        self.stats = derive(design)
+        for i, st in enumerate(self.sections):
+            gain = self.stats.armor[i] - st.max_armor
+            st.max_armor = float(self.stats.armor[i])
+            st.armor = max(0.0, min(st.max_armor, st.armor + max(0.0, gain)))
+        for m in self.modules:
+            m.tech = design.tech_at(m.section, m.slot)
+
+    def jolt(self, s: int, amount: float, rep: HitReport) -> None:
+        """Damage straight into the modules of section s (a disruptor), past
+        armor and structure."""
+        for m in self.in_section(s):
+            if m.online:
+                self._hurt_module(m, amount, rep)
+        self._check_dead(rep)
 
     def rebuild_hull(self, design: Design) -> None:
         """The hull frame was rebuilt in another alloy: new stats, and every
@@ -349,7 +372,7 @@ class Hull:
         for s in secs:
             s.heat = max(0.0, s.heat - HEAT_BASE_DISSIPATION * TICK)
         # radiators: a shared coolant loop that drains the hottest sections first
-        budget = sum(RADIATOR_COOLING * m.efficiency
+        budget = sum(m.tech.cooling * m.efficiency
                      for m in self.by_part.get(PartId.RADIATOR, ())) * TICK
         budget *= max(0.0, min(1.0, cooling_level))
         while budget > 1e-6:

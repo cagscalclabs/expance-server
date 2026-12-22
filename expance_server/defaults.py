@@ -17,6 +17,7 @@ import math
 import random
 from dataclasses import dataclass
 from functools import lru_cache
+from typing import Callable
 
 import numpy as np
 
@@ -153,97 +154,154 @@ class FlatLook:
     alpha: np.ndarray                        # (h, w)
 
 
-PLANET_KINDS = ("terran", "desert", "gas", "ice", "ember", "verdant")
-# looks only named bodies use (galaxy.SBody.look): the solar system
-NAMED_KINDS = ("barren", "venus", "gas_warm", "gas_cool", "gas_pale")
 TEX_W, TEX_H = 256, 128
+
+# ---- planet kinds: a registry -----------------------------------------------------
+# Each kind is a record (PlanetKind) with its texture as a function reference;
+# adding a world type is adding one entry. A texture function takes the
+# texture grid (Grid) and the seed and returns float RGB (h, w, 3).
+
+
+@dataclass(frozen=True)
+class Grid:
+    d: np.ndarray            # unit directions (h, w, 3)
+    lat: np.ndarray
+    lon: np.ndarray
+    alat: np.ndarray         # |latitude| / 90 deg
+
+
+def _tex_terran(g: Grid, seed: int) -> np.ndarray:
+    d = g.d
+    hgt = fbm(d * 2.2 + seed % 97, seed, 6)
+    sea = 0.53
+    ocean = _ramp(hgt / sea, [(0.0, (8, 24, 70)), (0.85, (20, 60, 140)), (1.0, (50, 120, 180))])
+    land = _ramp((hgt - sea) / (1 - sea), [(0.0, (70, 120, 50)), (0.25, (60, 100, 40)),
+                                           (0.5, (130, 110, 70)), (0.8, (120, 110, 100)),
+                                           (1.0, (230, 230, 235))])
+    col = np.where((hgt < sea)[..., None], ocean, land)
+    ice = g.alat + 0.25 * (fbm(d * 5, seed + 7, 3) - 0.5) > 0.8
+    col[ice] = (225, 235, 245)
+    cloud = np.clip((fbm(d * np.array([3.0, 3.0, 6.0]), seed + 13, 5) - 0.52) * 4, 0, 0.85)
+    return col * (1 - cloud[..., None]) + 240 * cloud[..., None]
+
+
+def _tex_desert(g: Grid, seed: int) -> np.ndarray:
+    d = g.d
+    n = fbm(d * 3 + 11, seed, 6)
+    col = _ramp(n, [(0.25, (110, 60, 30)), (0.45, (190, 120, 60)), (0.6, (220, 170, 100)),
+                    (0.75, (200, 140, 80)), (0.9, (240, 210, 160))])
+    cr = ridged(d * 7, seed + 3, 3)
+    col = col * (0.75 + 0.25 * cr[..., None])
+    cap = g.alat > 0.88
+    col[cap] = col[cap] * 0.4 + 140
+    return col
+
+
+def _gas(warm: bool | None, pale: bool = False):
+    """A banded giant with one big storm; warm None: warm or cool by the seed."""
+    def tex(g: Grid, seed: int) -> np.ndarray:
+        d, lat, lon = g.d, g.lat, g.lon
+        warp = fbm(d * np.array([2.0, 2.0, 1.0]) * 2.5, seed, 5)
+        band = np.sin(lat * (9 + seed % 5) + warp * 5.0) * 0.5 + 0.5
+        hot = (seed % 2 == 0) if warm is None else warm
+        if pale:                                            # Saturn: soft butterscotch
+            band = band * 0.6 + 0.2
+        stops = ([(0.0, (120, 70, 40)), (0.35, (200, 140, 90)), (0.6, (235, 205, 160)),
+                  (0.8, (180, 110, 70)), (1.0, (240, 225, 200))] if hot else
+                 [(0.0, (40, 70, 120)), (0.35, (90, 140, 190)), (0.6, (190, 215, 235)),
+                  (0.8, (70, 110, 160)), (1.0, (225, 235, 245))])
+        col = _ramp(band, stops)
+        c_lon, c_lat = (seed % 360) * math.pi / 180, -0.35
+        dd = ((lon - c_lon + math.pi) % (2 * math.pi) - math.pi) ** 2 / 0.09 \
+            + (lat - c_lat) ** 2 / 0.012
+        storm = np.clip(1.2 - dd, 0, 1)[..., None]
+        return col * (1 - storm) + np.array((230, 120, 80) if hot else (240, 250, 255)) * storm
+    return tex
+
+
+def _tex_barren(g: Grid, seed: int) -> np.ndarray:          # grey, cratered (the Moon)
+    d = g.d
+    n = fbm(d * 2.6, seed, 5)
+    col = _ramp(n, [(0.2, (70, 70, 72)), (0.5, (125, 123, 120)), (0.8, (185, 182, 176))])
+    cr = ridged(d * 6, seed + 3, 4)
+    col = col * (0.7 + 0.3 * cr[..., None])
+    maria = fbm(d * 1.3, seed + 17, 3) < 0.42
+    col[maria] = col[maria] * 0.6
+    return col
+
+
+def _tex_venus(g: Grid, seed: int) -> np.ndarray:           # thick pale-yellow cloud
+    warp = fbm(g.d * 2.0, seed, 4)
+    band = np.sin(g.lat * 5 + warp * 4.0) * 0.5 + 0.5
+    return _ramp(band, [(0.0, (190, 160, 100)), (0.5, (230, 205, 150)), (1.0, (245, 230, 190))])
+
+
+def _tex_ice(g: Grid, seed: int) -> np.ndarray:
+    n = fbm(g.d * 2.5, seed, 5)
+    col = _ramp(n, [(0.2, (150, 190, 215)), (0.5, (205, 228, 240)), (0.8, (245, 250, 255))])
+    cr = ridged(g.d * 4, seed + 5, 4)
+    return col * (1 - 0.45 * (cr[..., None] > 0.9))
+
+
+def _tex_ember(g: Grid, seed: int) -> np.ndarray:
+    n = fbm(g.d * 2.8, seed, 5)
+    col = _ramp(n, [(0.2, (30, 22, 24)), (0.5, (60, 45, 45)), (0.8, (95, 80, 75))])
+    cr = ridged(g.d * 3.5, seed + 9, 4)
+    glow = np.clip((cr - 0.86) * 9, 0, 1)[..., None]
+    return col * (1 - glow) + np.array((255, 130, 40)) * glow
+
+
+def _tex_verdant(g: Grid, seed: int) -> np.ndarray:         # violet flora, teal seas
+    d = g.d
+    hgt = fbm(d * 2.4 + 5, seed, 6)
+    sea = 0.47
+    ocean = _ramp(hgt / sea, [(0.0, (10, 50, 60)), (1.0, (40, 150, 150))])
+    land = _ramp((hgt - sea) / (1 - sea), [(0.0, (120, 60, 140)), (0.4, (90, 40, 110)),
+                                           (0.8, (150, 120, 150)), (1.0, (220, 210, 225))])
+    col = np.where((hgt < sea)[..., None], ocean, land)
+    cloud = np.clip((fbm(d * 4, seed + 31, 4) - 0.58) * 4, 0, 0.7)
+    return col * (1 - cloud[..., None]) + 235 * cloud[..., None]
+
+
+@dataclass(frozen=True)
+class PlanetKind:
+    name: str                                  # galaxy.SBody.look
+    texture: Callable[[Grid, int], np.ndarray]
+    atmosphere: tuple[int, int, int] | None
+    random: bool = True                        # dealt to unnamed planets by the seed
+
+
+PLANETS: dict[str, PlanetKind] = {k.name: k for k in (
+    PlanetKind("terran", _tex_terran, (110, 170, 255)),
+    PlanetKind("desert", _tex_desert, (240, 170, 110)),
+    PlanetKind("gas", _gas(None), (230, 210, 180)),
+    PlanetKind("ice", _tex_ice, (190, 230, 255)),
+    PlanetKind("ember", _tex_ember, None),
+    PlanetKind("verdant", _tex_verdant, (120, 230, 210)),
+    # looks only named bodies use (galaxy.SBody.look): the solar system
+    PlanetKind("barren", _tex_barren, None, random=False),
+    PlanetKind("venus", _tex_venus, (250, 225, 160), random=False),
+    PlanetKind("gas_warm", _gas(True), (230, 210, 180), random=False),
+    PlanetKind("gas_cool", _gas(False), (170, 210, 240), random=False),
+    PlanetKind("gas_pale", _gas(True, pale=True), (240, 220, 170), random=False),
+)}
+PLANET_KINDS = tuple(k for k, v in PLANETS.items() if v.random)
+NAMED_KINDS = tuple(k for k, v in PLANETS.items() if not v.random)
+ATMOSPHERE = {k: v.atmosphere for k, v in PLANETS.items()}
 
 
 def _planet_tex(kind: str, seed: int) -> np.ndarray:
     d, lat, lon = _sphere_dirs(TEX_W, TEX_H)
-    alat = np.abs(lat) / (math.pi / 2)
-    if kind == "terran":
-        hgt = fbm(d * 2.2 + seed % 97, seed, 6)
-        sea = 0.53
-        ocean = _ramp(hgt / sea, [(0.0, (8, 24, 70)), (0.85, (20, 60, 140)), (1.0, (50, 120, 180))])
-        land = _ramp((hgt - sea) / (1 - sea), [(0.0, (70, 120, 50)), (0.25, (60, 100, 40)),
-                                               (0.5, (130, 110, 70)), (0.8, (120, 110, 100)),
-                                               (1.0, (230, 230, 235))])
-        col = np.where((hgt < sea)[..., None], ocean, land)
-        ice = alat + 0.25 * (fbm(d * 5, seed + 7, 3) - 0.5) > 0.8
-        col[ice] = (225, 235, 245)
-        cloud = np.clip((fbm(d * np.array([3.0, 3.0, 6.0]), seed + 13, 5) - 0.52) * 4, 0, 0.85)
-        col = col * (1 - cloud[..., None]) + 240 * cloud[..., None]
-    elif kind == "desert":
-        n = fbm(d * 3 + 11, seed, 6)
-        col = _ramp(n, [(0.25, (110, 60, 30)), (0.45, (190, 120, 60)), (0.6, (220, 170, 100)),
-                        (0.75, (200, 140, 80)), (0.9, (240, 210, 160))])
-        cr = ridged(d * 7, seed + 3, 3)
-        col = col * (0.75 + 0.25 * cr[..., None])
-        cap = alat > 0.88
-        col[cap] = col[cap] * 0.4 + 140
-    elif kind in ("gas", "gas_warm", "gas_cool", "gas_pale"):
-        warp = fbm(d * np.array([2.0, 2.0, 1.0]) * 2.5, seed, 5)
-        band = np.sin(lat * (9 + seed % 5) + warp * 5.0) * 0.5 + 0.5
-        warm = kind in ("gas_warm", "gas_pale") or (kind == "gas" and seed % 2 == 0)
-        if kind == "gas_pale":                              # Saturn: soft butterscotch
-            band = band * 0.6 + 0.2
-        stops = ([(0.0, (120, 70, 40)), (0.35, (200, 140, 90)), (0.6, (235, 205, 160)),
-                  (0.8, (180, 110, 70)), (1.0, (240, 225, 200))] if warm else
-                 [(0.0, (40, 70, 120)), (0.35, (90, 140, 190)), (0.6, (190, 215, 235)),
-                  (0.8, (70, 110, 160)), (1.0, (225, 235, 245))])
-        col = _ramp(band, stops)
-        # one big storm
-        c_lon, c_lat = (seed % 360) * math.pi / 180, -0.35
-        dd = ((lon - c_lon + math.pi) % (2 * math.pi) - math.pi) ** 2 / 0.09 + (lat - c_lat) ** 2 / 0.012
-        storm = np.clip(1.2 - dd, 0, 1)[..., None]
-        col = col * (1 - storm) + np.array((230, 120, 80) if warm else (240, 250, 255)) * storm
-    elif kind == "barren":                                  # grey, cratered (the Moon)
-        n = fbm(d * 2.6, seed, 5)
-        col = _ramp(n, [(0.2, (70, 70, 72)), (0.5, (125, 123, 120)), (0.8, (185, 182, 176))])
-        cr = ridged(d * 6, seed + 3, 4)
-        col = col * (0.7 + 0.3 * cr[..., None])
-        maria = fbm(d * 1.3, seed + 17, 3) < 0.42
-        col[maria] = col[maria] * 0.6
-    elif kind == "venus":                                   # thick pale-yellow cloud
-        warp = fbm(d * 2.0, seed, 4)
-        band = np.sin(lat * 5 + warp * 4.0) * 0.5 + 0.5
-        col = _ramp(band, [(0.0, (190, 160, 100)), (0.5, (230, 205, 150)), (1.0, (245, 230, 190))])
-    elif kind == "ice":
-        n = fbm(d * 2.5, seed, 5)
-        col = _ramp(n, [(0.2, (150, 190, 215)), (0.5, (205, 228, 240)), (0.8, (245, 250, 255))])
-        cr = ridged(d * 4, seed + 5, 4)
-        col = col * (1 - 0.45 * (cr[..., None] > 0.9))
-    elif kind == "ember":
-        n = fbm(d * 2.8, seed, 5)
-        col = _ramp(n, [(0.2, (30, 22, 24)), (0.5, (60, 45, 45)), (0.8, (95, 80, 75))])
-        cr = ridged(d * 3.5, seed + 9, 4)
-        glow = np.clip((cr - 0.86) * 9, 0, 1)[..., None]
-        col = col * (1 - glow) + np.array((255, 130, 40)) * glow
-    else:                                                    # verdant: violet flora, teal seas
-        hgt = fbm(d * 2.4 + 5, seed, 6)
-        sea = 0.47
-        ocean = _ramp(hgt / sea, [(0.0, (10, 50, 60)), (1.0, (40, 150, 150))])
-        land = _ramp((hgt - sea) / (1 - sea), [(0.0, (120, 60, 140)), (0.4, (90, 40, 110)),
-                                               (0.8, (150, 120, 150)), (1.0, (220, 210, 225))])
-        col = np.where((hgt < sea)[..., None], ocean, land)
-        cloud = np.clip((fbm(d * 4, seed + 31, 4) - 0.58) * 4, 0, 0.7)
-        col = col * (1 - cloud[..., None]) + 235 * cloud[..., None]
-    return _rgb8(col)
-
-
-ATMOSPHERE = {"terran": (110, 170, 255), "desert": (240, 170, 110), "gas": (230, 210, 180),
-              "ice": (190, 230, 255), "ember": None, "verdant": (120, 230, 210),
-              "barren": None, "venus": (250, 225, 160), "gas_warm": (230, 210, 180),
-              "gas_cool": (170, 210, 240), "gas_pale": (240, 220, 170)}
+    g = Grid(d, lat, lon, np.abs(lat) / (math.pi / 2))
+    return _rgb8(PLANETS[kind].texture(g, seed))
 
 
 @lru_cache(maxsize=48)
 def planet(seed: int, kind: str = "") -> SphereLook:
-    """A planet's look: `kind` (PLANET_KINDS or NAMED_KINDS) or one from the seed."""
-    if kind not in ATMOSPHERE:
+    """A planet's look: `kind` (a PLANETS entry) or one dealt from the seed."""
+    if kind not in PLANETS:
         kind = PLANET_KINDS[seed % len(PLANET_KINDS)]
-    return SphereLook(f"planet:{kind}:{seed}", _planet_tex(kind, seed), ATMOSPHERE[kind])
+    return SphereLook(f"planet:{kind}:{seed}", _planet_tex(kind, seed), PLANETS[kind].atmosphere)
 
 
 STAR_KINDS = ((255, 226, 150), (255, 176, 96), (205, 222, 255), (255, 128, 80))

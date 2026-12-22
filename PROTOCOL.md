@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.12
+# ExpanCE wire protocol, version 1.14
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -26,6 +26,8 @@ here and lands in both repos together.
 | 1.10 | Alloys and the ship's workshop: SYSTEMS_OP / SYSTEMS (repair a part from alloy plates in the hold, rebuild it in a better alloy); MARKET items 4–6 (steel, titanium and durasteel plates; durasteel is not sold). A destroyed Vex pays its bounty and salvage plates straight to the killer: credit caches (CONTACTS kind 7, credits reason 4) are no longer sent |
 | 1.11 | SECTOR bodies carry a name (`str`, at most 12 chars; empty = the client names it). The alpha world is the solar system |
 | 1.12 | The hull frame has an alloy too: SYSTEMS carries the hull row's `hull_alloy`, `hull_plates` and `hull_build_s` after `hull`, and SYSTEMS_OP op 2 (rebuild) takes section 0xFF. Hull repairs are paid in the frame's alloy |
+| 1.13 | Weapons and the workshop queue: weapons fire from their section's mount within an arc; ACTION 10 fire at will; power failure (STATUS `flags2` after `credits`); MARKET rows carry a category (`cat` after `max_buy`, up to 24 rows) and sell salvo rockets, heavy torpedoes and hardpoint kits (items 7–9); PARTS may span several frames (`total`, `first` before `count`); SYSTEMS carries `queued`, `kits`, `slot_plates`, `slot_mask` after `hull_build_s`; SYSTEMS_OP ops 4–7 (part stats, upgrade, load a munition, fit a hardpoint) and the PART message (0xA7); a design row may be longer than the frame's slot count by the hardpoints fitted |
+| 1.14 | Saved sign-in without sending secrets again: TOKENS carries a session ID (8 bytes) and a key (32 bytes); HELLO names the ID only, the server answers CHALLENGE (0x86, a nonce) and the client proves it holds the key with PROOF (0x04, an HMAC-SHA256). The provider's refresh token is no longer sent to the client |
 
 ## Transport
 
@@ -76,9 +78,10 @@ Trailing bytes after a known message's fields are ignored.
 
 | type | name   | payload |
 |------|--------|---------|
-| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=11), `str name` (1–16 chars), `u8 s` (0 or 32), `s` bytes session token, `u16 r` (≤ 960), `r` bytes refresh token (printable ASCII, no spaces): the TOKENS of an earlier sign-in to this server, or empty (below) |
+| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=14), `str name` (1–16 chars), `u8 n` (0 or 8), `n` bytes session ID: the saved sign-in this client holds for this server, or none (below) |
 | 0x02 | PING   | `u16 token` |
 | 0x03 | BYE    | — |
+| 0x04 | PROOF  | `32 bytes mac`: the answer to CHALLENGE (below) |
 | 0x10 | INPUT  | `u8 seq`, `u16 controls` (bitfield below), `u16 t`: the client's clock when it sent this (ms, wrapping) |
 | 0x12 | SCAN   | — (request LONGSCAN of the surrounding sectors) |
 | 0x13 | ACTION | `u8 action` (below), one-shot |
@@ -87,7 +90,7 @@ Trailing bytes after a known message's fields are ignored.
 | 0x16 | COURSE | `u8 sx`, `u8 sy`, `u8 body` (index into that sector's SECTOR list, 0xFF = the sector centre) |
 | 0x17 | TRADE | `u8 item`, `i16 count`: buy (> 0) or sell (< 0) at the station the ship is docked at; 0 asks for the MARKET. Answered with MARKET |
 | 0x18 | TARGET | `u16 id` (a CONTACTS ship id, 0 = clear the lock), `u8 flags` (`0x01` also set an intercept course, `0x02` follow it; other bits 0) |
-| 0x19 | SYSTEMS_OP | `u8 op` (0 query, 1 repair, 2 rebuild, 3 stop the job), `u8 section` (0–5, 0xFF = the hull), `u8 slot`, `u8 alloy` (op 2: 0 steel, 1 titanium, 2 durasteel; else 0). Answered with SYSTEMS (below) |
+| 0x19 | SYSTEMS_OP | `u8 op` (0 query, 1 repair, 2 rebuild, 3 stop the current job, 4 part stats, 5 upgrade a stat, 6 load a munition, 7 fit a hardpoint), `u8 section` (0–5, 0xFF = the hull), `u8 slot`, `u8 alloy` (op 2: 0 steel, 1 titanium, 2 durasteel; op 5: the stat; op 6: the MARKET item; else 0). Ops 0–3 and 7 are answered with SYSTEMS, ops 4–6 with PART (below) |
 | 0x20 | DESIGN | `u8 mode` (0 check, 1 commission), `design` (below) |
 | 0x21 | ASSET  | `u8 tag`, `u16 total`, `u16 at`, bytes: one chunk of an asset value (below) |
 | 0x22 | ASSET_MANIFEST | `u8 count` (≤ 32), `count` × `{u8 tag, u8 format}` |
@@ -123,6 +126,7 @@ ACTION codes:
 | 7 | warp toggle: engage at the warp setting, or drop to sublight |
 | 8 | cancel the autopilot course |
 | 9 | dock / orbit: dock at a station in range, else orbit a planet in range; in orbit, leave it (below) |
+| 10 | fire at will at the locked target (below) |
 
 Unknown codes are ignored. The sublight ladder is 0, 10, 25, 50, 100, 150,
 200, 300, 500 m/s, 1, 2, 5, 10, 20, 50, 100, 200, 500, 1000 km/s, then 0.01c,
@@ -130,6 +134,21 @@ Unknown codes are ignored. The sublight ladder is 0, 10, 25, 50, 100, 150,
 current maximum. Warp is refused without a working warp-capable engine, in
 a weapons lock (firing in the last second) or while docked. No weapon fires
 in warp.
+
+**Firing arcs.** A weapon fires out of its section's mount: fore along the
+nose, aft behind, port to the left, starboard to the right, dorsal up and
+ventral down. It engages a target only within its arc (half-angle about
+that axis): pulse laser 20°, burst laser 25°, beam laser 12°, plasma cannon
+15°, disruptor bank 20°, rocket pod 30°, torpedo tube 20°, dart rack 40°.
+Guided rounds turn toward their target after launch.
+
+**Fire at will** (ACTION 10) needs a locked hostile target and takes 5 PU
+from the capacitor (refused with a MESSAGE otherwise). Every weapon that is
+ready and has the target in its arc then empties: an energy weapon fires
+its volley (its Volley stat, PART), a launcher its magazine, one shot per
+weapon every 0.2 s while the target stays in its arc and the power holds.
+STATUS `flags2` 0x02 is set while a volley is under way. Ordinary fire
+(controls 0x0100) still works meanwhile.
 
 COURSE engages the autopilot: the ship turns toward the target, picks its own
 sublight speed or warp factor (never above the pilot's limits and what the
@@ -146,8 +165,10 @@ body 0xFF). A lost contact cancels the course with a MESSAGE. Intercept is
 refused while docked. The lock drops when the ship leaves sensor range.
 
 With flag 0x02 (it wins over 0x01) the ship follows the locked ship instead:
-the autopilot keeps the nose on it, turning no faster than the ship's own
-turn rate, and paces it about 2 km back at sublight (dropping out of warp).
+the autopilot keeps it in the firing arc of the selected weapon group (the
+nose, for a fore mount; the ship turns its side or back to it for a side
+or aft mount; a ship without weapons, the nose), leading it by its
+velocity and turning no faster than the ship's own turn rate, and paces it about 2 km back at sublight (dropping out of warp).
 It never arrives; it needs the ship's sensors above 50 % effectiveness
 (refused with a MESSAGE otherwise). STATUS shows it as an autopilot course
 (flag 0x04) and VIEW `turn` is 0. It ends, with a MESSAGE, on pitch, yaw,
@@ -184,7 +205,8 @@ a full-screen menu may simply stop acking: it then gets 1 VIEW/s.)
 
 ```
 u8 frame_id
-6 × { u8 n (0..4, must equal the frame's slot count), n × u8 part_id (0 = empty) }
+6 × { u8 n (0..4, must equal the frame's slot count plus the hardpoints fitted
+         to that section), n × u8 part_id (0 = empty) }
 ```
 
 ### Assets
@@ -280,7 +302,8 @@ ASSET_MANIFEST replaces the earlier one; an asset is kept until replaced.
 | 0x82 | REJECT        | `u8 reason`, `str text`, then the server closes |
 | 0x83 | PONG          | `u16 token` |
 | 0x84 | LOGIN         | `u16 expires` (seconds), `str url` (≤ 96 chars), `str code` (≤ 16 chars): sign in before WELCOME (below) |
-| 0x85 | TOKENS        | `u8 s` (= 32), `s` bytes session token, `u16 r` (≤ 960), `r` bytes refresh token (may be empty): keep them for this server (below) |
+| 0x85 | TOKENS        | `8 bytes id`, `32 bytes key`: a saved sign-in; keep both for this server (below) |
+| 0x86 | CHALLENGE     | `16 bytes nonce`: HELLO's session ID is known; prove the key with PROOF (below) |
 | 0x90 | SECTOR        | sector chart, on launch and whenever the ship enters another sector (below) |
 | 0x92 | STATUS        | own ship (below), on change (≤ 5/s) and at least 1/s |
 | 0x93 | EVENT         | `u8 kind`, `u16 a`, `u16 b` (below) |
@@ -298,7 +321,8 @@ ASSET_MANIFEST replaces the earlier one; an asset is kept until replaced.
 | 0xA3 | TEMPLATES     | starter designs + the player's saved design (below) |
 | 0xA4 | ASSET_RESULT  | `u8 tag`, `u8 ok` (1 accepted), `str text` |
 | 0xA5 | MARKET        | the docked station's supplies and the ship's hold, answer to TRADE (below) |
-| 0xA6 | SYSTEMS       | every part's alloy and health, the plates in the hold and the workshop job, answer to SYSTEMS_OP (below) |
+| 0xA6 | SYSTEMS       | every part's alloy and health, the plates in the hold and the workshop jobs, answer to SYSTEMS_OP (below) |
+| 0xA7 | PART          | one part's stats, upgrades and munitions, answer to SYSTEMS_OP ops 4–6 (below) |
 
 WELCOME flags: `0x01` the player has a saved design (TEMPLATES carries it).
 The server sends PALETTE right after WELCOME, before any sprite.
@@ -324,28 +348,39 @@ belong to the account. A server without accounts (development) sends
 WELCOME straight away and callsigns are not authenticated (and ignores
 HELLO's tokens).
 
-**Saved sign-in.** After a sign-in with the code, or with a refresh token,
-the server follows WELCOME and the catalog with TOKENS: a session token (32
-random bytes) and the login provider's refresh token (empty if the provider
-gave none). The client keeps both with that server's entry, replacing any
-earlier ones, and sends them in every later HELLO to that server. The
-server tries them in turn:
+**Saved sign-in.** After a sign-in with the code, the server follows
+WELCOME and the catalog with TOKENS: a session ID (8 random bytes, not a
+secret) and a key (32 random bytes, a secret). The client keeps both with
+that server's entry, replacing any earlier ones. The key crosses the wire
+only that once: the connection is plain TCP, so later sign-ins prove the
+key instead of sending it.
 
-1. The session token: if the server knows it, the player is signed in at
-   once (WELCOME, no LOGIN) and keeps the tokens it has (no TOKENS).
-   Session tokens survive server restarts (the server stores only their
-   SHA-256) and expire after 7 days unused; an account keeps its 8 most
-   recently used.
-2. Otherwise the refresh token, redeemed at the provider: if it is still
-   valid, the player is signed in without the code and gets new TOKENS (a
-   provider may rotate refresh tokens, so the old one is then spent). How
-   long it lasts is the provider's setting.
-3. Otherwise, or with no tokens, LOGIN as above.
+The client names the ID in every later HELLO to that server. If the server
+knows it, it answers CHALLENGE with a fresh random nonce, and the client
+answers PROOF:
 
-The callsign rules apply whichever way the player signs in. The connection
-is plain TCP, so the tokens are as private as the network. A refresh token
-alone signs no one in: only the server, with its client secret, can redeem
-it. A client that forgets a server forgets its tokens too.
+    mac = HMAC-SHA256(key, "EXPANCE-PROOF" | nonce | id | u8 len | name)
+
+where `"EXPANCE-PROOF"` is those 13 ASCII bytes, `|` is concatenation and
+`name` is the callsign exactly as sent in HELLO, after its length byte. A
+right proof signs the player in at once (WELCOME, no LOGIN; no TOKENS: the
+client keeps what it has). Meanwhile the client may only send PING and BYE,
+and must answer within the handshake timeout.
+
+The server sends LOGIN instead (the code, as above) when HELLO names no
+ID, an ID it does not know, or one that expired, and after a wrong proof.
+A wrong proof does not cancel the saved sign-in (anyone can see the ID, so
+it must not let them sign its owner out). A proof is good for its nonce
+only, so a recorded login cannot be replayed, and for its callsign only.
+
+Saved sign-ins survive server restarts and expire after 30 days unused; an
+account keeps its 8 most recently used. The server stores each key masked
+with a secret that is not kept with its data. A client that forgets a
+server forgets its saved sign-in too.
+
+Test vector: key = bytes 0x00..0x1F, nonce = 0xA0..0xAF, id = 0xC0..0xC7,
+name `Kai` give mac
+`f705224476ac2e34734eb3b5e6dc278e28eb41d984fcf9d6641518ef33e580d4`.
 
 ### SECTOR
 
@@ -397,6 +432,8 @@ u16   target_id     // 0 = no target
 u32   target_range  // m
 u8    target_hull   // 0..100
 u32   credits
+u8    flags2        // 0x01 power failure (everything down, below), 0x02 a fire-at-will
+                    // volley is under way
 ```
 
 Selecting a weapon group selects every weapon with the same `part_id`. Fire
@@ -601,10 +638,21 @@ Surplus charges the capacitor; a deficit drains it. When it is empty every
 system gets supply/demand of its request (brownout) until the pilot lowers
 levels or the generator is repaired.
 
+**Power failure.** When the systems ask for more than the generators and
+the capacitor together can give, the ship loses power: STATUS `flags2`
+0x01, an alert MESSAGE, and every system but life support goes down. The
+shields collapse, no weapon fires (a fire-at-will volley ends), the ship
+cannot turn or thrust and drops out of warp, coasting at no more than its
+sublight rating. The generators recharge the capacitor meanwhile; when it is
+back at 25 % of capacity power returns (a system MESSAGE) at the levels
+the pilot set, so the pilot should shed load first or it fails again.
+
 ### PARTS
 
 ```
-u8 count
+u8 total            // parts in the whole catalog
+u8 first            // index of this frame's first part
+u8 count            // parts in this frame (first + count <= total)
 count × { u8 id, str name (≤16), str abbr (≤4), u8 category, u16 cost, u8 mass_t,
           i16 power, u8 section_mask, str blurb (≤30) }
 ```
@@ -613,6 +661,10 @@ count × { u8 id, str name (≤16), str abbr (≤4), u8 category, u16 cost, u8 m
 < 0 the part's draw at full level (engines: at full speed). `section_mask`
 bit n = allowed in section n. Categories: 1 command, 2 power, 3 engine,
 4 maneuver, 5 weapon, 6 armor, 7 thermal, 8 utility, 9 shield, 10 sensor.
+
+The catalog takes as many PARTS frames as it needs, in order, `first`
+counting up from 0; it is complete once `first + count` reaches `total`.
+The client keeps the rows of each frame at `first`.
 
 ### FRAMES
 
@@ -664,18 +716,22 @@ u8  station         // index in the sector's SECTOR list, 0xFF = not docked
 u32 credits         // the pilot's wallet
 u32 hold_kg         // capacity of the working cargo holds, kg
 u32 cargo_kg        // mass of everything in the hold, kg
-u8  count           // <= 16
+u8  count           // <= 24
 count × { u8 item, str name (≤16), u16 mass_kg, u16 price, u16 sell,
-          u16 have, u16 max_buy }
+          u16 have, u16 max_buy, u8 cat }
 str text            // result of the last TRADE, or "" (≤ 60 chars)
 ```
 
 `mass_kg` is per unit; cargo counts toward the ship's mass (slower
 acceleration and turning). `price` is what the station charges per unit and
 `sell` what it pays back. `have` is the count in the hold; `max_buy` how many
-fit in the hold and the wallet now. Items: 1 homing rocket (60 kg), the
-ammo of rocket pods; 2 torpedo; 3 dart; 4 steel plate (98 kg), 5 titanium
-plate (55 kg) and 6 durasteel plate (100 kg), the alloys of SYSTEMS. Durasteel
+fit in the hold and the wallet now. `cat` groups the rows, which come
+sorted by it: 1 ship materials, 2 ship modules, 3 ammunition, 4 upgrades,
+5 services. Items: 1 homing rocket (60 kg) and 8 salvo rocket (30 kg,
+unguided), for rocket pods; 2 torpedo (500 kg) and 9 heavy torpedo
+(1200 kg), for torpedo tubes; 3 dart (15 kg), for dart racks; 4 steel plate
+(98 kg), 5 titanium plate (55 kg) and 6 durasteel plate (100 kg), the alloys
+of SYSTEMS; 7 hardpoint kit (1200 kg), a slot for SYSTEMS op 7. Durasteel
 is not sold (`max_buy` 0, buying it is refused): it comes only from Vex
 salvage, and stations buy it back. A trade that cannot happen (not
 docked, hold full, no credits) changes nothing and says why in `text`.
@@ -701,13 +757,18 @@ pilot is not destroyed. Killed by anything else, they are, as usual.
 ```
 u8  flags           // 0x01 in a fight, 0x02 near a station (or docked), 0x04 docked
 u16 steel, titanium, durasteel   // plates in the hold
-u8  job             // 0 none, 1 repair, 2 rebuild
+u8  job             // the current job: 0 none, 1 repair, 2 rebuild, 3 upgrade
+                    // (job_alloy: the stat), 4 hardpoint (job_slot: the new slot)
 u8  job_section, job_slot, job_alloy   // what it works on (section 0xFF: the hull)
 u16 job_left        // s, estimate
 u8  hull            // 0..100 %: section structure and keel together
 u8  hull_alloy      // the frame's alloy (0 steel, 1 titanium, 2 durasteel)
 u16 hull_plates     // plates of the new alloy a frame rebuild takes
 u16 hull_build_s    // s a frame rebuild would take from here
+u8  queued          // jobs waiting behind the current one
+u16 kits            // hardpoint kits in the hold
+u16 slot_plates     // plates of the frame's alloy a hardpoint takes
+u8  slot_mask       // bit n: section n can take another slot
 u8  count           // <= 24
 count × { u8 section, u8 slot, u8 part, u8 alloy, u8 health, u8 plates,
           u16 build_s }
@@ -731,10 +792,18 @@ changes the frame's mass. `hull_plates` and `hull_build_s` are what a frame
 rebuild takes. Refitting keeps the frame's alloy if the frame stays the
 same; a new frame is steel.
 
-The ship runs one job at a time:
+The ship works through a **queue** of up to 6 jobs, one at a time, in the
+background: the pilot flies on and may leave the screen, and finishing,
+pausing and the next job starting are reported on MESSAGE channel 0. An
+order joins the end of the queue (the same job twice is refused); `job`
+describes the one under way and `queued` counts the rest. A job that has to
+wait for a dock or a station (below) lets the first one that does not go
+ahead of it. Op 3 stops the current job, giving back what it took, and the
+next one starts. A refit empties the queue the same way.
 
 * **Repair** (op 1) mends the part 1 hit point (or armor point) per 5 s,
-  paid in plates of the part's own alloy as it goes; the hull row (section
+  paid in plates of the part's own alloy as it goes (a plate's worth of
+  repair, once paid, stays paid for that part, even if the job is stopped); the hull row (section
   0xFF) mends structure and keel 1 point/s, paid in plates of the frame's
   alloy, 10 points per plate times the alloy's strength. It stops when the part is whole or the plates run out. Docked,
   repair is refused: the station repairs the ship itself.
@@ -745,11 +814,67 @@ The ship runs one job at a time:
   station. The part keeps working meanwhile and comes back whole in its new
   alloy, which is saved with the ship's design. A rebuilt frame comes back
   with every section's structure and the keel whole.
+* **Upgrade** (op 5, PART) raises one stat of a module a level (up to 3);
+  docked only. It is paid in credits when ordered (refunded if stopped) and
+  takes 15 s per tonne of the part times the new level, at the station
+  rate. It pauses if the ship undocks.
+* **Hardpoint** (op 7, `section` 0–5) fits a hardpoint kit from the hold
+  to the section: one more slot (a section holds at most 4), for
+  `slot_plates` plates of the frame's alloy taken when ordered (kit and
+  plates come back if stopped). Docked or within 50 km of a station; it
+  takes 60 s there and pauses elsewhere. The new slot is empty: the pilot
+  fills it with a refit. Each hardpoint adds 1.2 t to the frame. Hardpoints
+  are part of the design: its row for that section is longer than the
+  frame's slot count by the hardpoints fitted, and they stay through refits
+  of the same frame.
 
-During a fight (`flags` 0x01) jobs pause, and repair and rebuild are refused.
+During a fight (`flags` 0x01) jobs pause and new orders are refused.
 A refused or finished order says why in `text`; the server also reports
 finishing, pausing and running out of plates on MESSAGE channel 0. A client
 showing this screen sends op 0 about once a second to refresh it.
+
+### PART
+
+The stats of one fitted part, answer to SYSTEMS_OP ops 4–6 (`section`,
+`slot` as in SYSTEMS):
+
+```
+u8  section, slot, part, alloy
+u8  health          // 0..100 %
+u16 hp, max_hp      // hit points now and at full (an armor plate: its section's armor)
+3 × u8 resist       // % of thermal, kinetic, explosive damage that reaches it
+u8  n               // <= 12
+n × { str label (≤12), str value (≤16) }       // stat lines, to show as they are
+u8  m               // <= 4
+m × { u8 stat, str name (≤12), u8 level, u8 max_level, u32 cost, u16 seconds }
+                    // upgradable stats; cost and seconds of the next level
+                    // (0 and 0 at the top), seconds at the station rate
+u8  munition        // the MARKET item a launcher is loaded with, 0 = not a launcher
+u8  k               // <= 4
+k × { u8 item, str name (≤16), u16 have }      // the rounds it can fire, and the hold's
+str text            // result of op 5 or 6, or "" (≤ 60 chars)
+```
+
+Upgradable stats (each +1 level up to 3; per level): 1 damage (+10 %), 2 fire
+rate (−10 % cooldown), 3 efficiency (−10 % energy a shot), 4 volley (+1 shot
+at will) for energy weapons; 5 magazine (+1 round), 6 reload (−15 % time)
+for launchers; 7 shield pool (+15 %), 8 recharge (+15 %) for shields; 9
+thrust (+10 %) for engines; 10 output (+10 %) for generators; 11 cooling
+(+15 %) for radiators; 12 range (+15 %) for sensors; 13 capacity (+20 %)
+for capacitors and cargo holds; 14 turning (+10 %) for RCS. A level costs
+35 % of the part's price times the level (at least 50 credits). Upgrades
+are part of the design and stay with the part through refits that keep it
+in its slot.
+
+**Weapon families.** A launcher fires only rounds of its own family:
+rocket pods homing and salvo rockets, torpedo tubes torpedoes and heavy
+torpedoes, dart racks darts. Op 6 loads the launcher with `alloy` (a MARKET
+item of its family; anything else is refused): the rounds in its magazine go
+back to the hold and it reloads with the new ones. The choice is saved with
+the ship. Energy weapons need no rounds: lasers (thermal), the plasma
+cannon (thermal and explosive, and heats the section it hits) and the
+disruptor bank (kinetic; half of it passes through shields, and it jolts
+the modules of the section it hits).
 
 When a pilot's fight goes quiet (10 s without a shot fired or taken), the
 server sends a summary on MESSAGE channel 0, e.g. "Fight over, 42s: 31
@@ -760,8 +885,8 @@ shots, 12 hits (38%), dealt 240, took 85, 1 kill."
 ```
 C: HELLO        S: [LOGIN ... player signs in elsewhere ...]   (servers with accounts;
                    meanwhile C: PING / BYE only)
-                S: WELCOME, PALETTE, PARTS, FRAMES, TEMPLATES   (or REJECT + close)
-                   [TOKENS]   (after a sign-in with the code or a refresh token)
+                S: WELCOME, PALETTE, PARTS..., FRAMES, TEMPLATES   (or REJECT + close)
+                   [TOKENS]   (after a sign-in with the code)
 C: ASSET_MANIFEST, ASSET...  S: NOTICE, [PALETTE], ASSET_RESULT...   (optional, any time)
 C: DESIGN(0)... S: DESIGN_RESULT                          (shipyard, any number)
 C: DESIGN(1)    S: DESIGN_RESULT(ok), EVENT(launched), SECTOR, MESSAGE..., STATUS
@@ -770,7 +895,7 @@ C: DESIGN(1)    S: DESIGN_RESULT(ok), EVENT(launched), SECTOR, MESSAGE..., STATU
 C: INPUT/ACTION S: VIEW / STATUS / EVENT / MESSAGE as they happen
 C: VIEW_ACK     (after each VIEW the client takes in)
 C: COURSE       S: ... EVENT(entered sector), SECTOR ... EVENT(course complete)
-C: SYSTEMS_OP   S: SYSTEMS                                (any time in flight)
+C: SYSTEMS_OP   S: SYSTEMS or PART                        (any time in flight)
 C: DESIGN(0/1)  S: DESIGN_RESULT                  (docked only: refit in place; mode 1
                    rebuilds the ship where it is docked, no EVENT(launched); in
                    flight it is refused with "Dock at a station to refit.")

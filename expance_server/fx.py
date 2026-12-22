@@ -107,7 +107,9 @@ def bolt_length(px: float) -> int:
 # laser looks (ships.LaserSpec.style): glow width, core width
 BOLT_STYLES = {0: (2.6, 1.1),     # pulse
                1: (1.7, 0.8),     # burst: thin and quick
-               2: (3.6, 1.7)}     # beam: a thick, hot lance
+               2: (3.6, 1.7),     # beam: a thick, hot lance
+               3: (4.6, 2.4),     # plasma: a fat, glowing slug
+               4: (2.0, 0.6)}     # disruptor: a needle with a faint halo
 
 
 @lru_cache(maxsize=2048)

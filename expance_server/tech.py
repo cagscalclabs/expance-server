@@ -1,0 +1,391 @@
+"""Ship technology as data: what every interchangeable part *is* and *does*.
+
+Each kind of part is a small frozen object (a "tech") that carries its
+numbers and points at the functions that act for it. The code that uses a
+part never asks "is this a laser? a launcher? a shield?": it looks the part
+up and calls what the part says, e.g.
+
+    part = PARTS[pid]                      # ships.PARTS
+    part.tech.fire(sim, ship, weapon)      # actions.fire_emitter / fire_launcher
+    munition.hit(sim, target, ...)         # actions.hit_warhead / ...
+    part.tech.contribute(stats, fit)       # its share of the derived stats
+
+Adding a weapon is adding an entry (and, if it behaves in a new way, one
+function in actions.py), not another branch somewhere in the simulation.
+
+* :class:`Family` groups weapons by what they fire. A mount fires only its
+  own family: a rocket pod fires rockets (homing or salvo), never torpedoes;
+  a disruptor bank fires disruptor bolts, never laser pulses.
+* :class:`StatId` / :data:`STATS`: the stats a docked pilot can upgrade on a
+  module (Systems, [stat]); each tech class lists which of its fields an
+  upgrade raises (``BOOST``) and :meth:`Tech.upgraded` returns the improved
+  copy that the ship actually flies with.
+* :class:`Munition`: a round (an item in the hold) for a launcher family.
+
+Behaviour lives in actions.py (fire, hit); these objects only refer to it.
+"""
+from __future__ import annotations
+
+import dataclasses
+from dataclasses import dataclass
+from enum import IntEnum
+from typing import Callable, ClassVar
+
+from . import actions as A
+
+C = 299_792_458.0             # m/s
+
+
+# ---- weapon families ------------------------------------------------------------
+
+
+class Family(IntEnum):
+    LASER = 1
+    PLASMA = 2
+    DISRUPTOR = 3
+    ROCKET = 4
+    TORPEDO = 5
+    DART = 6
+
+
+FAMILY_NAMES = {Family.LASER: "Laser", Family.PLASMA: "Plasma", Family.DISRUPTOR: "Disruptor",
+                Family.ROCKET: "Rocket", Family.TORPEDO: "Torpedo", Family.DART: "Dart"}
+ENERGY_FAMILIES = frozenset({Family.LASER, Family.PLASMA, Family.DISRUPTOR})
+PROJECTILE_FAMILIES = frozenset({Family.ROCKET, Family.TORPEDO, Family.DART})
+
+
+# ---- upgradeable stats --------------------------------------------------------------
+
+
+class StatId(IntEnum):
+    DAMAGE = 1
+    RATE = 2          # shorter cooldown
+    EFFICIENCY = 3    # less energy a shot
+    BANK = 4          # shots in a fire-at-will volley
+    MAGAZINE = 5      # rounds ready in a launcher
+    RELOAD = 6        # faster reload from the hold
+    POOL = 7          # shield points
+    RECHARGE = 8      # shield points a second
+    THRUST = 9        # engine thrust
+    OUTPUT = 10       # generator output
+    COOLING = 11      # radiator heat a second
+    RANGE = 12        # sensor range
+    CAPACITY = 13     # capacitor charge / hold space
+    TURN = 14         # RCS turning
+
+
+@dataclass(frozen=True)
+class StatSpec:
+    id: int
+    name: str                 # <= 12 chars (wire)
+    step: float               # per level: fraction (mul / less) or units (add)
+    mode: str                 # "mul": x (1 + step L), "less": x (1 - step L), "add": + step L
+    max_level: int = 3
+
+
+STATS: dict[int, StatSpec] = {s.id: s for s in (
+    StatSpec(StatId.DAMAGE, "Damage", 0.10, "mul"),
+    StatSpec(StatId.RATE, "Fire rate", 0.10, "less"),
+    StatSpec(StatId.EFFICIENCY, "Efficiency", 0.10, "less"),
+    StatSpec(StatId.BANK, "Volley", 1, "add"),
+    StatSpec(StatId.MAGAZINE, "Magazine", 1, "add"),
+    StatSpec(StatId.RELOAD, "Reload", 0.15, "less"),
+    StatSpec(StatId.POOL, "Shield pool", 0.15, "mul"),
+    StatSpec(StatId.RECHARGE, "Recharge", 0.15, "mul"),
+    StatSpec(StatId.THRUST, "Thrust", 0.10, "mul"),
+    StatSpec(StatId.OUTPUT, "Output", 0.10, "mul"),
+    StatSpec(StatId.COOLING, "Cooling", 0.15, "mul"),
+    StatSpec(StatId.RANGE, "Range", 0.15, "mul"),
+    StatSpec(StatId.CAPACITY, "Capacity", 0.20, "mul"),
+    StatSpec(StatId.TURN, "Turning", 0.10, "mul"),
+)}
+UPGRADE_COST_SHARE = 0.35     # credits per level: this x the part's price x the level
+UPGRADE_S_PER_TONNE = 15.0    # s per tonne of the part x the level (station rate)
+
+
+def boosted(value: float, stat: int, level: int) -> float:
+    spec = STATS[stat]
+    if spec.mode == "add":
+        return value + spec.step * level
+    if spec.mode == "less":
+        return value * max(0.1, 1.0 - spec.step * level)
+    return value * (1.0 + spec.step * level)
+
+
+def upgrade_cost(part_cost: int, level: int) -> int:
+    """Credits to take a stat from level - 1 to `level`."""
+    return max(50, round(part_cost * UPGRADE_COST_SHARE * level))
+
+
+def upgrade_seconds(mass_t: float, level: int) -> float:
+    """Work (s at the base rate) to take a stat to `level`."""
+    return mass_t * UPGRADE_S_PER_TONNE * level
+
+
+# ---- techs --------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Fit:
+    """Where a part sits (for its contribution to the derived stats)."""
+    section: int
+    alloy_strength: float = 1.0
+
+
+def _fmt_m(m: float) -> str:
+    return f"{m / 1000:.1f} km" if m >= 1000 else f"{m:.0f} m"
+
+
+@dataclass(frozen=True)
+class Tech:
+    """What a part is. Subclasses add numbers, the stats they upgrade
+    (BOOST: stat -> (fields, integer?)) and how they add to Stats."""
+    BOOST: ClassVar[dict[int, tuple[tuple[str, ...], bool]]] = {}
+
+    @property
+    def upgrades(self) -> tuple[int, ...]:
+        return tuple(self.BOOST)
+
+    def upgraded(self, levels: dict[int, int] | None) -> "Tech":
+        """This tech with upgrade levels {stat: level} applied."""
+        if not levels:
+            return self
+        changes = {}
+        for stat, lvl in levels.items():
+            spec = self.BOOST.get(stat)
+            if spec is None or lvl <= 0:
+                continue
+            fields, whole = spec
+            for f in fields:
+                v = boosted(getattr(self, f), stat, lvl)
+                changes[f] = max(1, int(round(v))) if whole else v
+        return dataclasses.replace(self, **changes) if changes else self
+
+    def contribute(self, st, fit: Fit) -> None:
+        """Add this part's share to ships.Stats."""
+
+    def lines(self) -> list[tuple[str, str]]:
+        """(label, value) rows for the part's stats screen."""
+        return []
+
+
+@dataclass(frozen=True)
+class Bridge(Tech):
+    def lines(self):
+        return [("Role", "Command")]
+
+
+@dataclass(frozen=True)
+class Generator(Tech):
+    output: float                       # PU/s at full health
+    BOOST: ClassVar = {StatId.OUTPUT: (("output",), False)}
+
+    def contribute(self, st, fit):
+        st.gen += self.output
+
+    def lines(self):
+        return [("Output", f"{self.output:.1f} PU/s")]
+
+
+@dataclass(frozen=True)
+class Drive(Tech):
+    thrust: float                       # N
+    sublight: float                     # fraction of c
+    warp: float                         # max warp factor, 0 = none
+    BOOST: ClassVar = {StatId.THRUST: (("thrust",), False)}
+
+    def contribute(self, st, fit):
+        st.thrust += self.thrust
+        st.sublight = max(st.sublight, self.sublight * C)
+        st.warp = max(st.warp, self.warp)
+
+    def lines(self):
+        return [("Thrust", f"{self.thrust / 1e6:.2f} MN"), ("Sublight", f"{self.sublight:.2f} c"),
+                ("Warp", f"{self.warp:.0f}" if self.warp else "none")]
+
+
+@dataclass(frozen=True)
+class Rcs(Tech):
+    turn_k: float = 6000.0              # deg/s x t of turning
+    BOOST: ClassVar = {StatId.TURN: (("turn_k",), False)}
+
+    def contribute(self, st, fit):
+        st.turn_k += self.turn_k
+
+    def lines(self):
+        return [("Turning", f"{self.turn_k:.0f} deg t/s")]
+
+
+@dataclass(frozen=True)
+class ArmorPlate(Tech):
+    points: int = 20                    # armor on its section, x the alloy's strength
+
+    def contribute(self, st, fit):
+        st.armor[fit.section] += round(self.points * fit.alloy_strength)
+
+    def lines(self):
+        return [("Armor", f"+{self.points}")]
+
+
+@dataclass(frozen=True)
+class Radiator(Tech):
+    cooling: float                      # heat/s at full cooling level
+    BOOST: ClassVar = {StatId.COOLING: (("cooling",), False)}
+
+    def contribute(self, st, fit):
+        st.cooling += self.cooling
+
+    def lines(self):
+        return [("Cooling", f"{self.cooling:.1f} heat/s")]
+
+
+@dataclass(frozen=True)
+class Hold(Tech):
+    kg: float                           # cargo capacity
+    BOOST: ClassVar = {StatId.CAPACITY: (("kg",), False)}
+
+    def contribute(self, st, fit):
+        st.hold_kg += int(self.kg)
+
+    def lines(self):
+        return [("Capacity", f"{self.kg / 1000:.1f} t")]
+
+
+@dataclass(frozen=True)
+class Shield(Tech):
+    pool: float                         # points
+    recharge: float                     # points/s at full shield power
+    draw: float                         # PU/s while recharging
+    BOOST: ClassVar = {StatId.POOL: (("pool",), False), StatId.RECHARGE: (("recharge",), False)}
+
+    def contribute(self, st, fit):
+        st.shields += self.pool
+
+    def lines(self):
+        return [("Absorbs", f"{self.pool:.0f} pts"), ("Recharge", f"{self.recharge:.1f}/s"),
+                ("Draw", f"{self.draw:.1f} PU/s")]
+
+
+@dataclass(frozen=True)
+class Sensor(Tech):
+    range: float                        # m added to the sensor range
+    BOOST: ClassVar = {StatId.RANGE: (("range",), False)}
+
+    def contribute(self, st, fit):
+        st.sensor_range += self.range
+
+    def lines(self):
+        return [("Range", f"+{self.range / C:.2f} ls")]
+
+
+@dataclass(frozen=True)
+class Capacitor(Tech):
+    charge: float                       # PU stored
+    BOOST: ClassVar = {StatId.CAPACITY: (("charge",), False)}
+
+    def contribute(self, st, fit):
+        st.capacitor += self.charge
+
+    def lines(self):
+        return [("Stores", f"{self.charge:.0f} PU")]
+
+
+@dataclass(frozen=True)
+class Mount(Tech):
+    """A weapon mount: what it fires (family), where it can aim (arc, a
+    half-angle about its section's facing) and how it fires (fire)."""
+    family: int
+    arc: float                          # deg off its section's facing
+    fire: Callable                      # (sim, ship, weapon, salvo=False) -> bool
+
+    @property
+    def energy_weapon(self) -> bool:
+        return self.family in ENERGY_FAMILIES
+
+
+@dataclass(frozen=True)
+class Emitter(Mount):
+    """An energy weapon: each shot is a charge from the capacitor, flown as
+    a bolt that `hit` applies to whatever it strikes."""
+    cooldown: float = 5.0               # ticks between shots (fractions carry over)
+    energy: float = 4.0                 # PU a shot (from the capacitor)
+    damage: float = 20.0                # inside `full`
+    damage_far: float = 8.0             # at `range` (linear in between)
+    full: float = 1200.0                # m
+    range: float = 4000.0               # m
+    heat: float = 3.0                   # into its own section a shot
+    speed: float = 2000.0               # bolt, m/s
+    streak: float = 600.0               # m: drawn length (motion blur)
+    style: int = 0                      # look (fx.BOLT_STYLES)
+    bank: int = 3                       # shots in a fire-at-will volley
+    hit: Callable = A.hit_laser         # (sim, target, from_world, tech, amount, attacker, name)
+    BOOST: ClassVar = {StatId.DAMAGE: (("damage", "damage_far"), False),
+                       StatId.RATE: (("cooldown",), False),
+                       StatId.EFFICIENCY: (("energy",), False),
+                       StatId.BANK: (("bank",), True)}
+
+    # the pre-1.13 name of `damage`, for the balance notes and old tests
+    @property
+    def thermal(self) -> float:
+        return self.damage
+
+    @property
+    def thermal_far(self) -> float:
+        return self.damage_far
+
+    def lines(self):
+        return [("Family", FAMILY_NAMES[self.family]),
+                ("Damage", f"{self.damage:.0f}-{self.damage_far:.0f}"),
+                ("Range", f"{_fmt_m(self.full)}-{_fmt_m(self.range)}"),
+                ("Cooldown", f"{self.cooldown / 10:.1f} s"), ("Energy", f"{self.energy:.1f} PU"),
+                ("Arc", f"{self.arc:.0f} deg"), ("Volley", f"{self.bank} shots")]
+
+
+@dataclass(frozen=True)
+class Launcher(Mount):
+    """A launcher: fires rounds of its family (Munition) from a magazine
+    that reloads one round at a time from the hold."""
+    mag: int = 4                        # rounds ready
+    reload: int = 30                    # ticks per round brought up from the hold
+    cooldown: float = 15.0              # ticks between launches
+    BOOST: ClassVar = {StatId.MAGAZINE: (("mag",), True), StatId.RELOAD: (("reload",), True)}
+
+    def lines(self):
+        return [("Family", FAMILY_NAMES[self.family]), ("Magazine", f"{self.mag} rounds"),
+                ("Reload", f"{self.reload / 10:.1f} s/round"),
+                ("Cooldown", f"{self.cooldown / 10:.1f} s"), ("Arc", f"{self.arc:.0f} deg")]
+
+
+@dataclass(frozen=True)
+class Munition:
+    """A round for a launcher family (an item in the hold)."""
+    item: int
+    family: int
+    kinetic: float
+    explosive: float
+    launch_speed: float                 # m/s added along the mount's facing
+    accel: float                        # m/s^2
+    max_speed: float                    # m/s relative to the launch velocity
+    turn: float                         # deg/s homing; 0 = unguided
+    burn: int                           # ticks of motor
+    ttl: int                            # ticks before it self-destructs
+    fuse: float                         # m proximity fuse (+ the target's radius)
+    lock_range: float                   # m; 0 = never locks
+    blast: float                        # m: the explosion's size
+    style: int                          # look (fx.MOTOR_RGB)
+    hit: Callable = A.hit_warhead
+
+    @property
+    def guided(self) -> bool:
+        return self.turn > 0 and self.lock_range > 0
+
+    def lines(self):
+        return [("Warhead", f"{self.kinetic:.0f} kin, {self.explosive:.0f} exp"),
+                ("Guidance", f"{self.turn:.0f} deg/s" if self.guided else "none"),
+                ("Lock", _fmt_m(self.lock_range) if self.guided else "-")]
+
+
+__all__ = ["ArmorPlate", "Bridge", "Capacitor", "Drive", "ENERGY_FAMILIES", "Emitter",
+           "FAMILY_NAMES", "Family", "Fit", "Generator", "Hold", "Launcher", "Munition",
+           "PROJECTILE_FAMILIES", "Radiator", "Rcs", "STATS", "Sensor", "Shield", "StatId",
+           "StatSpec", "Tech", "Mount", "boosted", "upgrade_cost", "upgrade_seconds"]

@@ -63,6 +63,8 @@ draws.
 | Pulse laser | 1,400 | 6 t | −0.5 | not aft | 20 | thermal beam; 4 PU from the capacitor per shot |
 | Burst laser | 1,100 | 5 t | −0.4 | not aft | 18 | rapid light thermal bolts; 1.5 PU per shot |
 | Beam laser | 2,600 | 11 t | −1 | not aft | 24 | slow heavy thermal bolt, long reach; 12 PU per shot |
+| Plasma cannon | 2,200 | 12 t | −1 | not aft | 22 | slow hot slug: thermal + explosive, heats the section; 9 PU per shot |
+| Disruptor bank | 2,000 | 9 t | −0.8 | not aft | 20 | kinetic bolt, half pierces shields, jolts modules; 7 PU per shot |
 | Rocket pod | 1,000 | 8 t | −0.5 | not aft | 20 | 4-round magazine; reloads 1 round per 3 s from the cargo hold |
 | Torpedo tube | 2,400 | 14 t | −0.5 | not aft | 24 | one heavy torpedo; reloads in 10 s |
 | Dart rack | 1,200 | 6 t | −0.5 | not aft | 18 | 8 small agile darts; 1 s per round |
@@ -88,20 +90,54 @@ Derived performance:
 
 ### Weapons and shields
 
-Eight types (`ships.py LASERS / LAUNCHERS / SHIELDS`), all for sale in the
-shipyard and refittable at a docked Waypoint station. Ticks are 0.1 s.
+Ten types, all for sale in the shipyard and refittable at a docked
+Waypoint station. Ticks are 0.1 s.
 
-| Laser | Cooldown | PU/shot | Thermal (≤ full → at range) | Full / range | Heat/shot | Bolt speed |
+**Tech records.** Every part carries a tech record (`tech.py`): an
+`Emitter`, `Launcher`, `Shield`, `Generator`, `Drive`… with its stats and
+its actions as function references (`fire`, and each round's `hit`) defined
+in `actions.py`. A weapon fires as `w.tech.fire(sim, ship, w)`; a bolt or
+round hits as `spec.hit(...)`. Adding a weapon is adding a record that
+points at existing actions (or a new one). `ships.py EMITTERS / LAUNCHERS /
+SHIELDS / MUNITIONS` are views of those records. Upgrades (below) are the
+same record with boosted fields (`Tech.upgraded`).
+
+**Mounts and arcs.** A weapon fires out of its section: fore along the nose,
+aft behind, port left, starboard right, dorsal up, ventral down. It engages
+only within its arc (half-angle about that axis, in the tables below), the
+target's silhouette counting. The starters mount their guns fore. Follow
+mode turns the ship to put the target in the selected weapon's arc.
+
+| Energy weapon | Family | Cooldown | PU/shot | Damage (≤ full → at range) | Full / range | Heat/shot | Bolt speed | Arc | Volley |
+|---|---|---|---|---|---|---|---|---|---|
+| Pulse laser | laser | 0.5 s | 4 | 20 → 8 thermal | 1.2 / 4.0 km | 3 | 2.0 km/s | 20° | 3 |
+| Burst laser | laser | 0.2 s | 1.5 | 8 → 3 thermal | 0.9 / 3.0 km | 1.5 | 2.4 km/s | 25° | 6 |
+| Beam laser | laser | 1.2 s | 12 | 60 → 30 thermal | 2.5 / 6.0 km | 8 | 3.5 km/s | 12° | 1 |
+| Plasma cannon | plasma | 1.0 s | 9 | 48 → 24: 70 % thermal, 30 % explosive, + half as heat | 1.5 / 3.5 km | 6 | 1.4 km/s | 15° | 2 |
+| Disruptor bank | disruptor | 0.8 s | 7 | 22 → 12 kinetic; half passes shields; 0.6 × into the section's modules | 1.5 / 3.5 km | 4 | 2.6 km/s | 20° | 3 |
+
+| Launcher | Family | Magazine | Reload/round | Cooldown | Arc |
+|---|---|---|---|---|---|
+| Rocket pod | rocket | 4 | 3 s | 1.5 s | 30° |
+| Torpedo tube | torpedo | 1 | 10 s | 3 s | 20° |
+| Dart rack | dart | 8 | 1 s | 0.3 s | 40° |
+
+**Families.** A launcher fires only rounds of its family, and several
+rounds share a family; the pilot picks one per launcher (PART screen, op 6;
+saved with the ship). A new launcher loads its family's first round.
+
+| Round | Family | Kinetic + explosive | Top speed | Turn | Lock range | Notes |
 |---|---|---|---|---|---|---|
-| Pulse laser | 0.5 s | 4 | 20 → 8 | 1.2 / 4.0 km | 3 | 2.0 km/s |
-| Burst laser | 0.2 s | 1.5 | 8 → 3 | 0.9 / 3.0 km | 1.5 | 2.4 km/s |
-| Beam laser | 1.2 s | 12 | 60 → 30 | 2.5 / 6.0 km | 8 | 3.5 km/s |
+| Homing rocket | rocket | 8 + 32 | 600 m/s | 90 °/s | 8 km | the pod's default |
+| Salvo rocket | rocket | 14 + 22 | 900 m/s | — | — | unguided, fast and cheap: for fire at will at close range |
+| Torpedo | torpedo | 30 + 140 | 350 m/s | 25 °/s | 12 km | the tube's default |
+| Heavy torpedo | torpedo | 45 + 260 | 250 m/s | 15 °/s | 14 km | slower still, breaks a corvette |
+| Dart | dart | 3 + 9 | 900 m/s | 180 °/s | 5 km | |
 
-| Launcher | Round | Magazine | Reload/round | Cooldown | Kinetic + explosive | Top speed | Turn | Lock range / cone |
-|---|---|---|---|---|---|---|---|---|
-| Rocket pod | Homing rocket | 4 | 3 s | 1.5 s | 8 + 32 | 600 m/s | 90 °/s | 8 km / 30° |
-| Torpedo tube | Torpedo | 1 | 10 s | 3 s | 30 + 140 | 350 m/s | 25 °/s | 12 km / 20° |
-| Dart rack | Dart | 8 | 1 s | 0.3 s | 3 + 9 | 900 m/s | 180 °/s | 5 km / 40° |
+**Fire at will** (ACTION 10, 5 PU from the capacitor, a hostile lock):
+every weapon with the target in its arc empties at it, one shot or round
+every 0.2 s: an energy weapon its volley (above, each shot paid as usual),
+a launcher its magazine.
 
 | Shield | Pool | Recharge | Draw while recharging |
 |---|---|---|---|
@@ -130,6 +166,9 @@ every part, frame and item has one.
 | Homing rocket | 60 kg | 50 cr | 25 cr | Rocket pod | between a 15 kg unguided 70 mm rocket and an 85 kg short-range air-to-air missile |
 | Torpedo | 500 kg | 400 cr | 200 cr | Torpedo tube | between a 150 kg medium-range air-to-air missile and a 690 kg anti-ship missile |
 | Dart | 15 kg | 15 cr | 7 cr | Dart rack | a laser-guided 70 mm rocket (about 15 kg) |
+| Salvo rocket | 30 kg | 20 cr | 10 cr | Rocket pod | between a 15 kg unguided 70 mm rocket and a 48 kg unguided 127 mm rocket; no seeker |
+| Heavy torpedo | 1,200 kg | 950 cr | 475 cr | Torpedo tube | between a 690 kg anti-ship missile and a 1.7 t heavyweight torpedo |
+| Hardpoint kit | 1,200 kg | 2,500 cr | 1,250 cr | SYSTEMS op 7 | a prefabricated mount bay: frame ring, rails, power and data trunking (a fighter's weapons bay and racks are about a tonne) |
 | Steel plate | 98 kg | 25 cr | 12 cr | repairs, rebuilds | 1 m × 0.5 m × 25 mm of structural steel (7,850 kg/m³) |
 | Titanium plate | 55 kg | 150 cr | 75 cr | repairs, rebuilds | the same plate in Ti-6Al-4V (4,430 kg/m³) |
 | Durasteel plate | 100 kg | not sold | 200 cr | repairs, rebuilds | the same plate in maraging / armor steel (about 8,000 kg/m³); Vex salvage only |
@@ -153,11 +192,11 @@ every part, frame and item has one.
 
 | Template | Layout (F / A / P / S / D / V) | Price | Mass | Gen / draw | Sublight / warp | Turn | Rockets | Armor F/A/P/S/D/V |
 |---|---|---|---|---|---|---|---|---|
-| **Skiff Patrol** (default) | LASR ARMR / FDRV COOL / RCKT RCS / HOLD ARMR / BRDG / FISN | 7,300 | 166 t | 12 / 11.5 | 0.3c / W2 | 61 | 4 + hold | 28/8/8/28/8/8 |
-| Skiff Lancer | LASR ARMR / FDRV COOL / LASR RCS / COOL ARMR / BRDG / FUSN | 8,300 | 167 t | 20 / 12 | 0.3c / W2 | 61 | 0 | 28/8/8/28/8/8 |
-| Skiff Courier | SENS ARMR / WARP COOL / LASR RCS / BATT ARMR / BRDG / FUSN | 9,200 | 174 t | 20 / 17 | 0.2c / W6 | 59 | 0 | 28/8/8/28/8/8 |
-| Corvette Warden | LASR ARMR SHLD / FDRV FDRV COOL / RCKT ARMR / RCKT ARMR / BRDG RCS / FUSN HOLD | 13,700 | 300 t | 20 / 23 | 0.3c / W2 | 45 | 8 + hold | 28/8/28/28/8/8, 40 shield |
-| Vex raider (AI) | LASR ARMR / FDRV COOL / RCKT / RCS / BRDG / FISN | — | 155 t | 12 / 11.5 | 0.3c / W2 | 64 | 4 | 25/5/5/5/5/5 |
+| **Skiff Patrol** (default) | LASR RCKT / FDRV COOL / ARMR RCS / HOLD ARMR / BRDG / FISN | 7,300 | 166 t | 12 / 11.5 | 0.3c / W2 | 61 | 4 + hold | 8/8/28/28/8/8 |
+| Skiff Lancer | LASR LASR / FDRV COOL / ARMR RCS / COOL ARMR / BRDG / FUSN | 8,300 | 167 t | 20 / 12 | 0.3c / W2 | 61 | 0 | 8/8/28/28/8/8 |
+| Skiff Courier | LASR SENS / WARP COOL / ARMR RCS / BATT ARMR / BRDG / FUSN | 9,200 | 174 t | 20 / 17 | 0.2c / W6 | 59 | 0 | 8/8/28/28/8/8 |
+| Corvette Warden | LASR RCKT RCKT / FDRV FDRV COOL / SHLD ARMR / ARMR ARMR / BRDG RCS / FUSN HOLD | 13,700 | 300 t | 20 / 23 | 0.3c / W2 | 45 | 8 + hold | 8/8/28/48/8/8, 40 shield |
+| Vex raider (AI) | LASR RCKT / FDRV COOL / ARMR / RCS / BRDG / FISN | — | 155 t | 12 / 11.5 | 0.3c / W2 | 64 | 4 | 5/5/25/5/5/5 |
 
 Patrol is the all-rounder and fits a new pilot's budget with room for a
 refit. Lancer trades rockets for a second laser, a second radiator and a big
@@ -184,18 +223,24 @@ power level 0–10:
 
 Supply = Σ generators × (0.25 + 0.75 × health), or 0 while the generator's
 section is ≥ 150 heat (scram). Surplus charges the capacitor. A deficit drains
-it. With the capacitor empty, every system gets **ratio = supply / demand**
-(brownout, STATUS flag 0x20). A system's effect is level × ratio:
+it. A system's effect is its level (engines: sublight speed and warp factor;
+shields: recharge rate; sensors: contact range and LONGSCAN radius; weapons:
+rate of fire; cooling: radiator capacity; RCS: turn rate above the 25 °/s
+base).
 
-- engines: sublight speed × ratio; warp factor N × ratio (drop out below 1)
-- shields: recharge rate; sensors: contact range and LONGSCAN radius
-- weapons: rate of fire (no fire below 5 %); cooling: radiator capacity
-- RCS: turn rate above the 25 °/s base
+**Power failure.** When demand outruns the generators and the capacitor
+together, the ship goes dead in the water (STATUS `flags2` 0x01): every
+system but life support is down, the shields collapse, no weapon fires, it
+cannot turn or thrust, and a warp bubble collapses to sublight momentum (at
+most the sublight rating); it coasts. The generators refill the capacitor
+meanwhile, and at 25 % of capacity the systems come back at the levels the
+pilot set. So a pilot sheds load before the capacitor runs dry, or after
+the restart, or it fails again.
 
 Examples at level 10: a Patrol cruising at 0.3c draws ~12 PU/s against
 12. At warp 2 the fusion drive alone wants 12, so the capacitor runs dry in
-about 10 s and the ship browns out to roughly warp 1.5. Turning sensors,
-weapons, RCS and cooling down and easing the factor to 1.5 clears it. A
+about 10 s and the ship loses power. Turning sensors, weapons, RCS and
+cooling down and easing the factor to 1.5 keeps it running. A
 generator at half HP gives 62.5 % output, which is how battle damage makes
 pilots pull power back.
 
@@ -305,6 +350,45 @@ and weighs 55 t instead of 60.
   a new frame is steel, and the old one is bought back at the usual half of
   its steel price.
 - Jobs pause during a fight.
+
+### Upgrades
+
+Docked, the PART screen (SYSTEMS [stat]) upgrades a module's stats, each
+up to level 3. A level costs 35 % of the part's price × the level (at least
+50 cr) and 15 s of work per tonne of the part × the level at the station
+rate. Upgrades are part of the design (`Design.mods`) and stay with the part
+through refits that keep it in its slot.
+
+| Part | Stats (per level) |
+|---|---|
+| Energy weapons | damage +10 %, fire rate −10 % cooldown, efficiency −10 % PU/shot, volley +1 |
+| Launchers | magazine +1, reload −15 % |
+| Shields | pool +15 %, recharge +15 % |
+| Engines | thrust +10 % |
+| Generators | output +10 % |
+| Radiator | cooling +15 % |
+| Sensor array | range +15 % |
+| Capacitor bank, cargo hold | capacity +20 % |
+| RCS cluster | turning +10 % |
+
+Bridge and armor plates have none (armor improves with its alloy).
+
+### Hardpoints
+
+A **hardpoint kit** (2,500 cr, 1.2 t, MARKET "Upgrades") fitted in the
+workshop (SYSTEMS op 7, docked or near a station, 60 s there) adds one slot
+to a section, up to 4. It also takes plates of the frame's alloy: 25 % of
+a frame rebuild's, at least 2 (a Skiff 8, a Corvette 18). Each hardpoint
+adds 1.2 t to the frame. The new slot is empty until a refit fills it; the
+hardpoints stay with the frame through refits (`Design.extra`).
+
+### The workshop queue
+
+Repairs, rebuilds, upgrades and hardpoints queue (6 jobs) and run one at a
+time in the background; each start, pause and finish is a console message.
+A job that has to wait for a dock (upgrade) or a station (hardpoint) lets
+the first one that doesn't go ahead. A repair's plate, once taken, stays
+credited to that part: switching jobs never loses it.
 
 ### Repair
 

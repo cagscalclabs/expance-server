@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#000000">
+  <meta name="description" content="ExpanCE — deep-space combat and exploration on the TI-84 Plus CE. An online universe that pushes the limits of the calculator.">
+  <title>ExpanCE — TI-84+ CE space combat and exploration</title>
+  <link rel="stylesheet" href="/index.css">
+</head>
+<body>
+<div class="universe" id="universe" aria-hidden="true"></div><div class="bh-glow" id="bh-glow" aria-hidden="true"></div><div class="sky-window" id="sky-window" aria-hidden="true"></div><div class="surge" id="surge" aria-hidden="true"></div><canvas class="sparks" id="sparks" aria-hidden="true"></canvas>
+<header class="topbar"><nav class="shell nav" aria-label="Main navigation">
+  <a class="brand" href="#top" aria-label="ExpanCE home"><span class="brand-icon" aria-hidden="true"></span><span><span class="brand-name">EXPAN<span>CE</span></span><span class="brand-sub">DEEP SPACE COMBAT & EXPLORATION</span></span></a>
+  <div class="navlinks"><a href="/map">World Map</a><a href="/help">Help</a><a href="/legal">Legal</a></div>
+</nav></header>
+<div class="scroller" id="scroller"></div>
+<main id="top" class="stage">
+  <div class="scene" data-align="top"><div class="shell"><section class="hero" id="hero" aria-labelledby="hero-title">
+    <h1 id="hero-title" class="tagline">Boldly going where no <em>TI-84+&nbsp;CE</em> has gone before&hellip;</h1>
+    <div class="hero-copy">
+      <p class="lead">&hellip;which somehow includes simulated space, in a calculator-controlled ship, with missions, enemies, and other players&hellip; and the calculator not achieving nuclear fusion as a result.</p>
+      <p class="homage">ExpanCE is an original, standalone game, not a reproduction of any existing franchise. It is, however, intended to pay homage to the many works of space-based science fiction that have inspired generations of fans, including members of our own community.</p>
+      <dl class="specs">
+        <div><dt>Platform</dt><dd>TI-84+ CE or CE Python</dd></div>
+        <div><dt>Game Type</dt><dd>Real-Time MMO</dd></div>
+        <div><dt>Status</dt><dd>Early Alpha</dd></div>
+        <div><dt>Dependencies</dt><dd><a href="https://cagscalclabs.github.io/lwip-ce/getting-started.html" target="_blank" rel="noopener">lwIP-CE&nbsp;↗</a>, <a href="https://github.com/CE-Programming/libraries/releases/latest" target="_blank" rel="noopener">C libraries&nbsp;↗</a></dd></div>
+        <div><dt>Test Server</dt><dd><button type="button" class="copy" data-copy="expance.apps.cagscalclabs.net:20002" title="Copy address">expance.apps.<wbr>cagscalclabs.net:20002<span class="copy-hint" aria-live="polite">copy</span></button></dd></div>
+      </dl>
+      <div class="hero-actions"><a class="btn btn-primary" href="https://github.com/cagscalclabs/expance-client/releases/tag/expance-dev" target="_blank" rel="noopener">Download Game <span class="arrow">↗</span></a><a class="btn btn-secondary" href="https://github.com/cagscalclabs/expance-client" target="_blank" rel="noopener">Client source <span class="arrow">↗</span></a><a class="btn btn-secondary" href="https://github.com/cagscalclabs/expance-server" target="_blank" rel="noopener">Server source <span class="arrow">↗</span></a></div>
+    </div>
+    <div class="visual" aria-label="ExpanCE in-game footage framed in a sci-fi space scene">
+      <div class="hero-frame"><div class="frame-bar"><span>◈ &nbsp; FLIGHT FEED / COMBAT DEMO</span><b>REC ●</b></div><img src="https://cagscalclabs.net/projects/content/expance/demo/00-combat-demo.png" width="320" height="240" alt="ExpanCE combat demo recorded on a TI-84 Plus CE"><div class="frame-status"><span>LIVE GAMEPLAY CAPTURE</span><span>320 × 240 PIXEL DISPLAY</span></div></div>
+    </div>
+  </section></div></div>
+  <section class="scene gscene" id="gscene" data-fill aria-label="Gallery">
+    <div class="shell gs-head"><span class="section-num">01 // GALLERY</span></div>
+    <div class="reel-band"><div class="reel" id="reel"><div class="reel-track" id="reel-track">
+      <button type="button" class="reel-item" data-img="https://cagscalclabs.net/projects/content/expance/demo/00-combat-demo.png" data-title="Combat demo"><img src="https://cagscalclabs.net/projects/content/expance/demo/00-combat-demo.png" width="320" height="240" alt="Combat demo" loading="lazy"><span class="reel-cap">Combat demo</span></button>
+    </div></div></div>
+  </section>
+  <div class="scene" data-align="top">
+  <div class="ticker"><div class="shell ticker-row">
+    <div class="tick"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 2l8 20-8-5-8 5 8-20z"/></svg><span><strong>BUILD</strong> YOUR SHIP</span></div><span class="tick-sep"></span>
+    <div class="tick"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="3"/><path d="M12 1v5M12 18v5M1 12h5M18 12h5"/></svg><span><strong>FIGHT</strong> FOR SURVIVAL</span></div><span class="tick-sep"></span>
+    <div class="tick"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 20L20 4M8 5H4v4M16 19h4v-4"/><circle cx="12" cy="12" r="3"/></svg><span><strong>EXPLORE</strong> THE FRONTIER</span></div><span class="tick-sep"></span>
+    <div class="tick"><svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 4h16v16H4zM8 8h8v8H8z"/></svg><span><strong>BUILT FOR</strong> A CALCULATOR</span></div>
+  </div></div>
+  <section class="experience" id="mission"><div class="shell experience-grid"><div><span class="section-num">02 // GAMEPLAY</span><div class="feature-list">
+      <div class="feature"><span>01</span><div><strong>Customizable ship designs</strong><p>Players can customize the offensive, defensive, and technological capabilities of their ships to suit their playstyle.</p></div></div>
+      <div class="feature"><span>02</span><div><strong>Support for custom models</strong><p>Players can create custom models for their ship to suit their preferences. Other players can see your appearance; models and stills are not retained by the server once your session closes.</p></div></div>
+      <div class="feature"><span>03</span><div><strong>Fast paced action</strong><p>Imagine being surrounded by two hostiles, taking constant fire, and needing to manage combat, ship systems, power, and navigation at the same time. And then suddenly the star next to you decides to go supernova.</p></div></div>
+    </div></div>
+    <div class="diagram" aria-label="Stylized wireframe ship blueprint"><span class="diag-label one">SCHEMATIC // SHIP CLASS</span><span class="diag-label two">EXPANCE / VESSEL DESIGN</span>
+    <svg viewBox="0 0 460 360" role="img" aria-label="Decorative spaceship blueprint"><g fill="none" stroke="#70dce9" stroke-width="1.5" opacity=".9"><path d="M230 20L288 165L350 242L302 258L270 338L230 303L190 338L158 258L110 242L172 165Z"/><path d="M230 20L230 303M172 165L288 165M158 258L302 258M110 242L350 242M190 338L230 250L270 338"/><path d="M205 164L205 215L230 250L255 215L255 164Z"/><path d="M230 20L207 94L230 117L253 94Z"/><path d="M180 171L129 242M280 171L331 242" stroke-dasharray="4 6"/><ellipse cx="230" cy="186" rx="30" ry="35"/><path d="M206 301L186 346M254 301L274 346" stroke="#ff9964" stroke-width="2"/></g><g stroke="#42768a" stroke-width="1"><path d="M230 4v18M230 310v40M83 242h50M330 242h50M100 185h30M330 185h30"/><circle cx="230" cy="186" r="128" fill="none" stroke-dasharray="2 6" opacity=".45"/></g><g fill="#70dce9"><circle cx="230" cy="20" r="3"/><circle cx="110" cy="242" r="3"/><circle cx="350" cy="242" r="3"/><circle cx="230" cy="186" r="3"/></g><g fill="#86a4bb" font-size="9" font-family="monospace"><text x="243" y="32">FORE</text><text x="358" y="235">STBD</text><text x="54" y="235">PORT</text><text x="243" y="328">AFT</text></g></svg></div></section>
+  </div>
+</main>
+<dialog id="viewer" aria-label="Gameplay screenshot viewer"><div class="modal-title"><span id="viewer-title">GAMEPLAY CAPTURE</span><button type="button" class="close" id="viewer-close" aria-label="Close image">×</button></div><img id="viewer-img" src="https://cagscalclabs.net/projects/content/expance/demo/00-combat-demo.png" alt="Enlarged gameplay screenshot"></dialog>
+<script src="/site.js" defer></script>
+</body></html>

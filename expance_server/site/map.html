@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>World Map — ExpanCE</title>
+  <meta name="description" content="A live chart of the ExpanCE world: the system, the pilots flying it, and the Vex.">
+  <link rel="stylesheet" href="/map.css">
+</head>
+<body>
+<div class="universe" aria-hidden="true"></div>
+<header class="topbar"><nav class="shell nav" aria-label="Main navigation">
+  <a class="brand" href="/" aria-label="ExpanCE home"><span class="brand-icon" aria-hidden="true"></span><span><span class="brand-name">EXPAN<span>CE</span></span><span class="brand-sub">DEEP SPACE COMBAT & EXPLORATION</span></span></a>
+  <div class="navlinks"><a href="/map" aria-current="page">World Map</a><a href="/help">Help</a><a href="/legal">Legal</a></div>
+</nav></header>
+<main class="shell page">
+  <div class="page-head">
+    <div>
+      <div class="section-num" id="kicker">World map // live</div>
+      <h1 id="title">Connecting…</h1>
+      <p class="deck">A chart of the game world: every pilot in flight, and the Vex they are up against. Select a pilot to see the space around them. Ships are shown two minutes late, so the map can't be used to hunt anyone down.</p>
+    </div>
+    <div class="live wait" id="live" role="status"><i></i><span id="live-text">Waiting for the server</span></div>
+  </div>
+  <noscript><p>The live map needs JavaScript.</p></noscript>
+  <div class="map-grid">
+    <section class="panel" aria-labelledby="sys-h">
+      <div class="panel-bar"><span id="sys-h">System chart</span><b id="sys-sector"></b></div>
+      <svg id="sys" viewBox="0 0 1000 1000" role="img" aria-labelledby="sys-h"></svg>
+      <div class="foot"><div class="legend"><span><i class="k pilot"></i>Pilot</span><span><i class="k post"></i>Vex outpost: alive/posted, strength</span></div><span>Distances log-scaled</span></div>
+    </section>
+    <div class="col">
+      <section class="panel" aria-labelledby="loc-h">
+        <div class="panel-bar"><span id="loc-h">Local</span>
+          <div class="tools"><button class="tool" id="zoom-out" aria-label="Zoom out">−</button><button class="tool" id="zoom-in" aria-label="Zoom in">+</button><button class="tool" id="home">Home</button></div>
+        </div>
+        <svg id="local" viewBox="0 0 400 400" role="img" aria-labelledby="loc-h"></svg>
+        <div class="foot"><div class="legend"><span><i class="k pilot"></i>Pilot</span><span><i class="k vex"></i>Vex</span><span><i class="k drone"></i>Drone</span></div><span id="loc-scale"></span></div>
+      </section>
+      <section class="panel" aria-labelledby="pil-h">
+        <div class="panel-bar"><span id="pil-h">Pilots online</span><b id="pil-n"></b></div>
+        <ul class="roster" id="roster"></ul>
+      </section>
+      <section class="panel" aria-labelledby="posts-h">
+        <div class="panel-bar"><span id="posts-h">Vex outposts</span><b>Weakest first</b></div>
+        <table>
+          <thead><tr><th scope="col">Location</th><th scope="col">Ships</th><th scope="col">Strength</th><th scope="col">From home</th></tr></thead>
+          <tbody id="posts"></tbody>
+        </table>
+      </section>
+    </div>
+  </div>
+</main>
+<script src="/map.js" defer></script>
+</body>
+</html>

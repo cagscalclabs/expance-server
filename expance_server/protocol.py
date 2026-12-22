@@ -6,6 +6,8 @@ All integers are little-endian. A frame is ``u16 length`` (type + payload,
 """
 from __future__ import annotations
 
+import hashlib
+import hmac
 import struct
 from dataclasses import dataclass, field
 from enum import IntEnum, IntFlag
@@ -14,7 +16,7 @@ from typing import ClassVar
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 12
+PROTO_MINOR = 14
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = 10
@@ -75,6 +77,7 @@ class MsgType(IntEnum):
     HELLO = 0x01
     PING = 0x02
     BYE = 0x03
+    PROOF = 0x04
     INPUT = 0x10
     SCAN = 0x12
     ACTION = 0x13
@@ -92,6 +95,7 @@ class MsgType(IntEnum):
     PONG = 0x83
     LOGIN = 0x84
     TOKENS = 0x85
+    CHALLENGE = 0x86
     SECTOR = 0x90
     STATUS = 0x92
     EVENT = 0x93
@@ -110,6 +114,7 @@ class MsgType(IntEnum):
     ASSET_RESULT = 0xA4
     MARKET = 0xA5
     SYSTEMS = 0xA6
+    PART = 0xA7
 
 
 class RejectReason(IntEnum):
@@ -143,6 +148,7 @@ class Action(IntEnum):
     WARP = 7
     CANCEL_COURSE = 8
     DOCK_ORBIT = 9
+    FIRE_AT_WILL = 10
 
 
 class System(IntEnum):
@@ -197,6 +203,13 @@ class StatusFlags(IntFlag):
     BROWNOUT = 0x20
     ORBIT = 0x40
     DESTROYED = 0x80
+
+
+class StatusFlags2(IntFlag):
+    """STATUS `flags2` (after `credits`)."""
+    NONE = 0
+    BLACKOUT = 0x01      # out of power: every system down until the capacitor is at 25 %
+    SALVO = 0x02         # fire at will under way
 
 
 class WelcomeFlags(IntFlag):
@@ -460,57 +473,67 @@ class WireDesign:
 
 # ---- client -> server -----------------------------------------------------
 
-SESSION_TOKEN_LEN = 32   # TOKENS / HELLO session token bytes
-MAX_REFRESH = 960        # TOKENS / HELLO refresh token bytes (a HELLO fits one frame)
+# Saved sign-in (1.14): TOKENS gives the client a session ID and a session
+# key. HELLO names the ID; the server answers with a CHALLENGE nonce and the
+# client proves it holds the key (PROOF) without sending it. The key crosses
+# the wire once, in TOKENS.
+SESSION_ID_LEN = 8       # HELLO / TOKENS: which saved sign-in (not a secret)
+SESSION_KEY_LEN = 32     # TOKENS: the saved sign-in's key (secret)
+NONCE_LEN = 16           # CHALLENGE
+PROOF_LEN = 32           # PROOF: an HMAC-SHA256
+PROOF_LABEL = b"EXPANCE-PROOF"
 
 
-def _read_tokens(r, what: str) -> tuple[bytes, str]:
-    n = r.u8()
-    if n not in (0, SESSION_TOKEN_LEN):
-        raise ProtocolError(f"{what}: bad session token length")
-    session = r.raw(n)
-    m = r.u16()
-    if m > MAX_REFRESH:
-        raise ProtocolError(f"{what}: refresh token too long")
-    refresh = r.raw(m)
-    if not all(0x21 <= b <= 0x7E for b in refresh):
-        raise ProtocolError(f"{what}: refresh token not printable")
-    return session, refresh.decode("ascii")
-
-
-def _write_tokens(w, session: bytes, refresh: str, what: str) -> None:
-    raw = refresh.encode("ascii")
-    if len(session) not in (0, SESSION_TOKEN_LEN) or len(raw) > MAX_REFRESH:
-        raise ValueError(f"{what}: bad token length")
-    w.u8(len(session)).raw(session).u16(len(raw)).raw(raw)
+def session_proof(key: bytes, nonce: bytes, session_id: bytes, name: str) -> bytes:
+    """PROOF's mac: HMAC-SHA256 keyed with the session key over
+    "EXPANCE-PROOF" | nonce | session ID | u8 name length | name."""
+    raw = name.encode("ascii")
+    return hmac.new(key, PROOF_LABEL + nonce + session_id + bytes([len(raw)]) + raw,
+                    hashlib.sha256).digest()
 
 
 @dataclass
 class Hello(Message):
-    """HELLO, with the tokens of an earlier sign-in to this server (if any):
-    the session token, then the refresh token (saved sign-in)."""
+    """HELLO, naming the saved sign-in this client holds for the server (if
+    any). The ID is not a secret: the key behind it is proven with PROOF."""
     TYPE: ClassVar[int] = MsgType.HELLO
     major: int = PROTO_MAJOR
     minor: int = PROTO_MINOR
     name: str = ""
-    session: bytes = b""
-    refresh: str = ""
-
-    def __repr__(self) -> str:              # never log the secrets
-        return (f"Hello({self.major}.{self.minor}, {self.name!r}, session="
-                f"{len(self.session)} B, refresh={len(self.refresh)} B)")
+    session_id: bytes = b""
 
     def write(self, w):
         w.u8(self.major).u8(self.minor).str(self.name)
-        if (self.major, self.minor) == PROTO_VERSION:     # (older HELLOs had no tokens)
-            _write_tokens(w, self.session, self.refresh, "HELLO")
+        if (self.major, self.minor) == PROTO_VERSION:     # (older HELLOs differ)
+            if len(self.session_id) not in (0, SESSION_ID_LEN):
+                raise ValueError("HELLO: bad session ID length")
+            w.u8(len(self.session_id)).raw(self.session_id)
 
     @classmethod
     def read(cls, r):
         major, minor, name = r.u8(), r.u8(), r.str()
         if (major, minor) != PROTO_VERSION:
             return cls(major, minor, name)       # answered with REJECT 1 either way
-        return cls(major, minor, name, *_read_tokens(r, "HELLO"))
+        n = r.u8()
+        if n not in (0, SESSION_ID_LEN):
+            raise ProtocolError("HELLO: bad session ID length")
+        return cls(major, minor, name, r.raw(n))
+
+
+@dataclass
+class Proof(Message):
+    """PROOF: the answer to CHALLENGE (see session_proof)."""
+    TYPE: ClassVar[int] = MsgType.PROOF
+    mac: bytes = b""
+
+    def write(self, w):
+        if len(self.mac) != PROOF_LEN:
+            raise ValueError("PROOF: bad length")
+        w.raw(self.mac)
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.raw(PROOF_LEN))
 
 
 @dataclass
@@ -649,7 +672,10 @@ class Target(Message):
 class SystemsOp(Message):
     """SYSTEMS_OP (0x19): the ship's workshop. op 0 query, 1 repair the
     part at (section, slot) (section 0xFF: the hull), 2 rebuild it in
-    `alloy`, 3 stop the job. Answered with SYSTEMS."""
+    `alloy`, 3 stop the current job, 7 fit a hardpoint kit in `section`:
+    answered with SYSTEMS. op 4 the part's stats, 5 upgrade its stat
+    `alloy` (a tech.StatId), 6 load its launcher with item `alloy`:
+    answered with PART."""
     TYPE: ClassVar[int] = MsgType.SYSTEMS_OP
     op: int = 0
     section: int = 0
@@ -858,26 +884,40 @@ class Login(Message):
 
 @dataclass
 class Tokens(Message):
-    """After a sign-in (with the code or a refresh token): keep these for
-    this server and send them in the next HELLO. Secrets."""
+    """After a sign-in with the code: keep these for this server; name the
+    ID in the next HELLO and prove the key with PROOF. The key is a secret."""
     TYPE: ClassVar[int] = MsgType.TOKENS
-    session: bytes = b""
-    refresh: str = ""
+    session_id: bytes = b""
+    key: bytes = b""
 
-    def __repr__(self) -> str:              # never log the secrets
-        return f"Tokens(session={len(self.session)} B, refresh={len(self.refresh)} B)"
+    def __repr__(self) -> str:              # never log the key
+        return f"Tokens(id={self.session_id.hex()}, key={len(self.key)} B)"
 
     def write(self, w):
-        if len(self.session) != SESSION_TOKEN_LEN:
-            raise ValueError("TOKENS: bad session token length")
-        _write_tokens(w, self.session, self.refresh, "TOKENS")
+        if len(self.session_id) != SESSION_ID_LEN or len(self.key) != SESSION_KEY_LEN:
+            raise ValueError("TOKENS: bad length")
+        w.raw(self.session_id).raw(self.key)
 
     @classmethod
     def read(cls, r):
-        session, refresh = _read_tokens(r, "TOKENS")
-        if len(session) != SESSION_TOKEN_LEN:
-            raise ProtocolError("TOKENS: bad session token length")
-        return cls(session, refresh)
+        return cls(r.raw(SESSION_ID_LEN), r.raw(SESSION_KEY_LEN))
+
+
+@dataclass
+class Challenge(Message):
+    """CHALLENGE: the server knows HELLO's session ID; prove the key with
+    PROOF over this nonce."""
+    TYPE: ClassVar[int] = MsgType.CHALLENGE
+    nonce: bytes = b""
+
+    def write(self, w):
+        if len(self.nonce) != NONCE_LEN:
+            raise ValueError("CHALLENGE: bad nonce length")
+        w.raw(self.nonce)
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.raw(NONCE_LEN))
 
 
 @dataclass
@@ -985,6 +1025,7 @@ class Status(Message):
     target_range: int = 0   # m
     target_hull: int = 0
     credits: int = 0
+    flags2: int = 0         # StatusFlags2 (1.13)
 
     def write(self, w):
         if len(self.sections) != NSECT or len(self.weapons) > MAX_WEAPONS:
@@ -1001,7 +1042,7 @@ class Status(Message):
             w.u8(wp.part).u8(wp.section).u8(wp.state).u8(wp.ammo).u8(wp.ready)
             w.u16(wp.reserve)
         w.u16(self.target_id).u32(self.target_range).u8(self.target_hull)
-        w.u32(self.credits)
+        w.u32(self.credits).u8(int(self.flags2))
 
     @classmethod
     def read(cls, r):
@@ -1016,6 +1057,7 @@ class Status(Message):
                      for _ in range(n)]
         m.target_id, m.target_range, m.target_hull = r.u16(), r.u32(), r.u8()
         m.credits = r.u32()
+        m.flags2 = r.u8()
         return m
 
 
@@ -1226,10 +1268,15 @@ class WirePart:
 
 @dataclass
 class Parts(Message):
+    """PARTS (0xA0): the parts catalog, in one or more frames (1.13): this
+    frame holds parts first .. first + count - 1 of `total`."""
     TYPE: ClassVar[int] = MsgType.PARTS
     parts: list[WirePart] = field(default_factory=list)
+    first: int = 0
+    total: int | None = None        # None: just these
 
     def write(self, w):
+        w.u8(len(self.parts) if self.total is None else self.total).u8(self.first)
         w.u8(len(self.parts))
         for p in self.parts:
             w.u8(p.id).str(p.name).str(p.abbr).u8(p.cat).u16(p.cost).u8(p.mass)
@@ -1237,9 +1284,11 @@ class Parts(Message):
 
     @classmethod
     def read(cls, r):
-        n = r.u8()
+        total, first, n = r.u8(), r.u8(), r.u8()
+        if first + n > total:
+            raise ProtocolError("PARTS: past the total")
         return cls([WirePart(r.u8(), r.str(), r.str(), r.u8(), r.u16(), r.u8(), r.i16(),
-                             r.u8(), r.str()) for _ in range(n)])
+                             r.u8(), r.str()) for _ in range(n)], first, total)
 
 
 @dataclass(frozen=True)
@@ -1450,7 +1499,7 @@ class AssetResult(Message):
         return cls(r.u8(), r.u8(), r.str())
 
 
-MAX_MARKET_ITEMS = 16
+MAX_MARKET_ITEMS = 24
 
 
 @dataclass(frozen=True)
@@ -1462,6 +1511,7 @@ class MarketItem:
     sell: int        # what the station pays per unit
     have: int        # units in the hold
     max_buy: int     # units that fit and are affordable now
+    cat: int = 0     # 1 materials, 2 modules, 3 ammunition, 4 upgrades, 5 services (1.13)
 
 
 @dataclass
@@ -1480,7 +1530,7 @@ class Market(Message):
         w.u8(len(self.items[:MAX_MARKET_ITEMS]))
         for it in self.items[:MAX_MARKET_ITEMS]:
             w.u8(it.item).str(it.name).u16(it.mass_kg).u16(it.price).u16(it.sell)
-            w.u16(it.have).u16(it.max_buy)
+            w.u16(it.have).u16(it.max_buy).u8(it.cat)
         w.str(self.text[:60])
 
     @classmethod
@@ -1489,8 +1539,8 @@ class Market(Message):
         n = r.u8()
         if n > MAX_MARKET_ITEMS:
             raise ProtocolError("MARKET: too many items")
-        m.items = [MarketItem(r.u8(), r.str(), r.u16(), r.u16(), r.u16(), r.u16(), r.u16())
-                   for _ in range(n)]
+        m.items = [MarketItem(r.u8(), r.str(), r.u16(), r.u16(), r.u16(), r.u16(), r.u16(),
+                              r.u8()) for _ in range(n)]
         m.text = r.str()
         return m
 
@@ -1528,6 +1578,11 @@ class Systems(Message):
     hull_alloy: int = 0                  # the frame's alloy
     hull_plates: int = 0                 # plates (of the new alloy) a frame rebuild takes
     hull_build_s: int = 0                # seconds a frame rebuild takes from here, now
+    # (1.13) the job queue and hardpoints, after hull_build_s
+    queued: int = 0                      # jobs waiting after the current one
+    kits: int = 0                        # hardpoint kits in the hold
+    slot_plates: int = 0                 # plates of the frame's alloy a hardpoint takes
+    slot_mask: int = 0                   # bit n: section n can take another slot
 
     def write(self, w):
         w.u8(self.flags)
@@ -1536,6 +1591,7 @@ class Systems(Message):
         w.u8(self.job).u8(self.job_section).u8(self.job_slot).u8(self.job_alloy)
         w.u16(self.job_left).u8(self.hull)
         w.u8(self.hull_alloy).u16(self.hull_plates).u16(self.hull_build_s)
+        w.u8(self.queued).u16(self.kits).u16(self.slot_plates).u8(self.slot_mask)
         rows = self.rows[:MAX_SYSTEM_ROWS]
         w.u8(len(rows))
         for x in rows:
@@ -1548,11 +1604,97 @@ class Systems(Message):
         m = cls(r.u8(), (r.u16(), r.u16(), r.u16()), r.u8(), r.u8(), r.u8(), r.u8(),
                 r.u16(), r.u8())
         m.hull_alloy, m.hull_plates, m.hull_build_s = r.u8(), r.u16(), r.u16()
+        m.queued, m.kits, m.slot_plates, m.slot_mask = r.u8(), r.u16(), r.u16(), r.u8()
         n = r.u8()
         if n > MAX_SYSTEM_ROWS:
             raise ProtocolError("SYSTEMS: too many rows")
         m.rows = [SystemRow(r.u8(), r.u8(), r.u8(), r.u8(), r.u8(), r.u8(), r.u16())
                   for _ in range(n)]
+        m.text = r.str()
+        return m
+
+
+MAX_PART_LINES = 12       # PART stat rows
+MAX_PART_UPGRADES = 4
+MAX_PART_MUNITIONS = 4
+PART_LABEL_MAX = 12
+PART_VALUE_MAX = 16
+
+
+@dataclass(frozen=True)
+class PartUpgrade:
+    stat: int        # tech.StatId
+    name: str        # <= 12 chars
+    level: int
+    max_level: int
+    cost: int        # credits for the next level (0: at the top)
+    seconds: int     # work for the next level, at the station rate (0: at the top)
+
+
+@dataclass(frozen=True)
+class PartMunition:
+    item: int        # a MARKET item id (a round of this launcher's family)
+    name: str        # <= 16 chars
+    have: int        # in the hold
+
+
+@dataclass
+class PartInfo(Message):
+    """PART (0xA7): one fitted part's stats (SYSTEMS_OP ops 4-6)."""
+    TYPE: ClassVar[int] = MsgType.PART
+    section: int = 0
+    slot: int = 0
+    part: int = 0                        # PARTS id
+    alloy: int = 0
+    health: int = 0                      # 0..100
+    hp: int = 0                          # hit points now / at full (0 / 0: not a module)
+    max_hp: int = 0
+    resist: tuple[int, int, int] = (100, 100, 100)   # % of thermal / kinetic / explosive taken
+    lines: list[tuple[str, str]] = field(default_factory=list)
+    upgrades: list[PartUpgrade] = field(default_factory=list)
+    munition: int = 0                    # the round it loads (launchers), 0 = n/a
+    munitions: list[PartMunition] = field(default_factory=list)
+    text: str = ""                       # result of the last op (<= 60 chars)
+
+    def write(self, w):
+        w.u8(self.section).u8(self.slot).u8(self.part).u8(self.alloy).u8(self.health)
+        w.u16(self.hp).u16(self.max_hp)
+        for k in self.resist:
+            w.u8(k)
+        lines = self.lines[:MAX_PART_LINES]
+        w.u8(len(lines))
+        for label, value in lines:
+            w.str(label[:PART_LABEL_MAX]).str(value[:PART_VALUE_MAX])
+        ups = self.upgrades[:MAX_PART_UPGRADES]
+        w.u8(len(ups))
+        for u in ups:
+            w.u8(u.stat).str(u.name[:PART_LABEL_MAX]).u8(u.level).u8(u.max_level)
+            w.u32(u.cost).u16(u.seconds)
+        w.u8(self.munition)
+        muns = self.munitions[:MAX_PART_MUNITIONS]
+        w.u8(len(muns))
+        for m in muns:
+            w.u8(m.item).str(m.name[:MAX_NAME]).u16(m.have)
+        w.str(self.text[:60])
+
+    @classmethod
+    def read(cls, r):
+        m = cls(r.u8(), r.u8(), r.u8(), r.u8(), r.u8(), r.u16(), r.u16(),
+                (r.u8(), r.u8(), r.u8()))
+        n = r.u8()
+        if n > MAX_PART_LINES:
+            raise ProtocolError("PART: too many lines")
+        m.lines = [(r.str(), r.str()) for _ in range(n)]
+        n = r.u8()
+        if n > MAX_PART_UPGRADES:
+            raise ProtocolError("PART: too many upgrades")
+        m.upgrades = [PartUpgrade(r.u8(), r.str(), r.u8(), r.u8(), r.u32(), r.u16())
+                      for _ in range(n)]
+        m.munition = r.u8()
+        n = r.u8()
+        if n > MAX_PART_MUNITIONS:
+            raise ProtocolError("PART: too many munitions")
+        m.munitions = [PartMunition(r.u8(), r.str(), r.u16()) for _ in range(n)]
         m.text = r.str()
         return m
 

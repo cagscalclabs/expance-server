@@ -80,14 +80,24 @@ class Client:
             return False
 
     async def join(self, name="Tester"):
-        """HELLO -> WELCOME, PALETTE, PARTS, FRAMES, TEMPLATES (the
-        PALETTE is checked and dropped)."""
+        """HELLO -> WELCOME, PALETTE, PARTS..., FRAMES, TEMPLATES (the
+        PALETTE is checked and dropped; the PARTS frames are checked for
+        order and merged into one)."""
         self.send(P.Hello(P.PROTO_MAJOR, P.PROTO_MINOR, name))
-        msgs = [await self.recv() for _ in range(5)]
-        if isinstance(msgs[0], P.Welcome):
-            assert isinstance(msgs[1], P.Palette) and len(msgs[1].rgb) == 3 * P.ART_COLORS
-            del msgs[1]
-        return msgs
+        w = await self.recv()
+        if not isinstance(w, P.Welcome):
+            return [w] + [await self.recv() for _ in range(4)]
+        pal = await self.recv()
+        assert isinstance(pal, P.Palette) and len(pal.rgb) == 3 * P.ART_COLORS
+        rows = []
+        while True:
+            m = await self.recv()
+            assert isinstance(m, P.Parts) and m.first == len(rows) and m.parts
+            rows += m.parts
+            if len(rows) >= m.total:
+                assert len(rows) == m.total
+                break
+        return [w, P.Parts(rows, 0, len(rows)), await self.recv(), await self.recv()]
 
     async def launch(self, design=PATROL):
         self.send(P.DesignMsg(1, design))
@@ -295,8 +305,8 @@ def test_ping_pong_before_and_after_welcome():
 
 @pytest.mark.parametrize("hello,reason", [
     (P.Hello(2, 0, "Kai"), P.RejectReason.BAD_VERSION),
-    (P.Hello(1, 11, "Kai"), P.RejectReason.BAD_VERSION),       # old revision
-    (P.Hello(1, 13, "Kai"), P.RejectReason.BAD_VERSION),       # newer revision
+    (P.Hello(1, P.PROTO_MINOR - 1, "Kai"), P.RejectReason.BAD_VERSION),   # old revision
+    (P.Hello(1, P.PROTO_MINOR + 1, "Kai"), P.RejectReason.BAD_VERSION),   # newer revision
     (P.Hello(name=""), P.RejectReason.BAD_NAME),
     (P.Hello(name="x" * 17), P.RejectReason.BAD_NAME),
     (P.Hello(name=" Kai"), P.RejectReason.BAD_NAME),
@@ -789,7 +799,8 @@ def test_trade_answers_with_market_and_cargo_is_saved(tmp_path):
         await c.until(lambda x: isinstance(x, P.Event) and x.kind == EventKind.DOCKED)
         c.send(P.Trade(1, 3))
         m, _ = await c.until(lambda x: isinstance(x, P.Market) and x.text.startswith("Bought"))
-        assert m.station == idx and m.items[0].have == 3 and m.cargo_kg == 180
+        row = next(r for r in m.items if r.item == 1)
+        assert m.station == idx and row.have == 3 and m.cargo_kg == 180
         await asyncio.sleep(0.1)
         assert server.store.cargo("trader") == {1: 3}
     run(t, data_dir=str(tmp_path))

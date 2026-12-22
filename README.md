@@ -34,7 +34,11 @@ expance_server/
                 Vex AI, missions, credits, client assets
   store.py      per-pilot records: saved design + credits (JSON file)
   policy.py     takedown strikes / repeat-infringer records + operator CLI
-  web.py        website on HTTP: home, content & IP policy, contact form
+  web.py        website on HTTP: serves site/ (home, world map, pilot's guide, legal) and
+                the contact form
+  webmap.py     /map.json: the world map feed, two minutes behind the game
+  helptables.py the guide's stat tables, built from the game data
+  site/         the website's pages, styles, scripts and backdrops
   session.py    per-connection state machine, shipyard, VIEW flow control, rate limit,
                 idle drop; GameServer + tick loop
   __main__.py   CLI
@@ -133,11 +137,26 @@ The server also serves a small website (`--http-port`, default 8080; compose
 publishes it on host port 80, or `EXPANCE_HTTP_PORT`; `--no-http` turns it
 off):
 
-- `/`: what ExpanCE is, how the split rendering works, how to connect.
-- `/assets`: the "User-Generated Content and Intellectual Property" policy.
+- `/`: what ExpanCE is, with gameplay footage and download links.
+- `/map`: a live chart of the star system and every pilot in flight, fed by
+  `/map.json` (`webmap.py`). It runs two minutes behind the game, so it can't
+  be used to hunt players.
+- `/help`: the pilot's guide: installing the game and lwIP-CE, every key,
+  the map, and the stat tables for frames, parts, weapons, rounds, shields,
+  alloys and items. The tables are built from the game data when the server
+  starts (`helptables.py`), so they always match the server.
+- `/legal`: terms of service, privacy policy, and the "User-Generated Content
+  and Intellectual Property" policy (`/assets` and `/dmca` redirect there).
 - `/contact`: a form for copyright notices (the 17 U.S.C. §512(c)(3)
   elements), counter-notices and questions. Submissions go to
   `{data-dir}/notices.jsonl`.
+
+The pages are files in `expance_server/site/`, read once at start-up and
+served from a fixed table. The CSP allows scripts, styles and fetches from
+the site itself only (no inline code), plus images from cagscalclabs.net.
+`{{contact}}`, `{{agent}}`, `{{game_host}}` and `{{game_port}}` in a page
+are filled in from the settings below (the contact address defaults to
+info@cagscalclabs.net).
 
 Operator details shown on the site: `--site-operator`, `--contact-email`,
 `--dmca-agent "Name|Address|Phone|Email"` (compose: `EXPANCE_SITE_OPERATOR`,

@@ -41,7 +41,7 @@ def test_patrol_stats():
     st = SH.validate(PATROL)
     assert (st.price, st.mass, st.rockets, st.hold_kg) == (7300, 166, 4, 10_000)
     assert (st.gen, st.draw) == (12.0, 11.5)
-    assert st.armor == [28, 8, 8, 28, 8, 8]          # frame base 8 + plates
+    assert st.armor == [8, 8, 28, 28, 8, 8]          # frame base 8 + plates (port, stbd)
     assert st.sublight == pytest.approx(0.3 * SH.C) and st.warp == 2.0
     assert round(st.accel) == 27 and round(st.turn) == 61
     assert st.capacitor == 40.0 and st.shields == 0.0
@@ -153,3 +153,16 @@ def test_adjacency_excludes_opposite():
 
 def test_design_json_roundtrip():
     assert SH.Design.from_json(PATROL.to_json()) == PATROL
+
+
+def test_weapon_blurbs_match_their_stats():
+    """The shipyard's one-line description quotes the real damage and range."""
+    for pid, e in SH.EMITTERS.items():
+        b = SH.PARTS[pid].blurb
+        assert f"{e.damage:g} dmg" in b and f"{e.range / 1000:g} km" in b, b
+        if f"PU" in b:
+            assert f"{e.energy:g} PU" in b, b
+    for pid, l in SH.LAUNCHERS.items():
+        b = SH.PARTS[pid].blurb
+        assert str(l.mag) in b or "1 per" in b, b
+        assert f"{l.reload / 10:g}s" in b or (l.reload == 10 and "1 per s" in b), b

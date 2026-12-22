@@ -1,5 +1,14 @@
-"""The server's public website: what ExpanCE is, the User-Generated Content
-and Intellectual Property policy, and a form for copyright notices, counter-notices and questions.
+"""The server's public website: the home page, the live world map
+(``/map``, fed by ``/map.json``, see webmap.py), the user's guide (``/help``),
+the legal page (terms, privacy, and the User-Generated Content and
+Intellectual Property policy) and a form for copyright notices,
+counter-notices and questions.
+
+The pages, styles and scripts are files in ``site/``, read once at start-up
+and served from a fixed table (no path from a request ever reaches the file
+system). ``{{name}}`` in a page is replaced with an escaped operator setting,
+and ``{{table:name}}`` with a stat table built from the game data
+(helptables.py), so the guide always matches the server.
 
 A deliberately small HTTP/1.1 server on asyncio streams (stdlib only, no new
 dependencies). It is exposed to the internet, so it is strict:
@@ -10,7 +19,8 @@ dependencies). It is exposed to the internet, so it is strict:
   Content-Length of at most MAX_BODY; the whole request must arrive within
   REQUEST_TIMEOUT; at most MAX_CONNECTIONS at once.
 * Everything from the request that is echoed back is HTML-escaped; pages set
-  a strict Content-Security-Policy and no cookies.
+  a strict Content-Security-Policy (scripts, styles and fetches from this
+  site only, no inline code) and no cookies.
 * Form posts are rate limited per IP, and the notices file is capped.
 
 Submissions are appended to ``{data_dir}/notices.jsonl`` for the operator to
@@ -32,6 +42,7 @@ from typing import Callable
 
 from . import __version__
 from . import protocol as P
+from .helptables import TABLES
 
 log = logging.getLogger("expance.web")
 
@@ -47,16 +58,31 @@ MAX_NOTICES_BYTES = 8 * 1024 * 1024
 MAX_FIELD = 4000
 MAX_SHORT = 200
 
+MEDIA = "https://cagscalclabs.net"   # gameplay recordings shown on the home page
 SECURITY_HEADERS = (
     ("Content-Security-Policy",
-     "default-src 'none'; style-src 'self'; img-src 'self'; form-action 'self'; "
+     "default-src 'none'; script-src 'self'; style-src 'self'; "
+     f"img-src 'self' {MEDIA}; connect-src 'self'; form-action 'self'; "
      "base-uri 'none'; frame-ancestors 'none'"),
     ("X-Content-Type-Options", "nosniff"),
     ("X-Frame-Options", "DENY"),
     ("Referrer-Policy", "no-referrer"),
-    ("Cache-Control", "no-store"),
 )
-REASONS = {200: "OK", 303: "See Other", 400: "Bad Request", 404: "Not Found",
+SITE_DIR = Path(__file__).resolve().parent / "site"
+DEFAULT_CONTACT = "info@cagscalclabs.net"
+STATIC_CACHE = "public, max-age=3600"
+TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
+         ".js": "text/javascript; charset=utf-8", ".webp": "image/webp"}
+# URL -> file in SITE_DIR
+PAGES = {"/": "index.html", "/map": "map.html", "/help": "help.html", "/legal": "legal.html"}
+FILES = {"/index.css": "index.css", "/map.css": "map.css", "/doc.css": "doc.css",
+         "/site.js": "site.js", "/map.js": "map.js",
+         "/assets/sky-wide.webp": "assets/sky-wide.webp",
+         "/assets/sky-tall.webp": "assets/sky-tall.webp"}
+# old addresses -> where that content lives now
+MOVED = {"/assets": "/legal#content", "/dmca": "/legal#content", "/policy": "/legal#content",
+         "/privacy": "/legal#privacy", "/terms": "/legal#terms"}
+REASONS = {200: "OK", 301: "Moved Permanently", 303: "See Other", 400: "Bad Request", 404: "Not Found",
            405: "Method Not Allowed", 408: "Request Timeout", 411: "Length Required",
            413: "Content Too Large", 415: "Unsupported Media Type",
            429: "Too Many Requests", 500: "Internal Server Error", 431: "Request Header Fields Too Large",
@@ -99,13 +125,15 @@ class Response:
     body: bytes = b""
     ctype: str = "text/html; charset=utf-8"
     extra: tuple[tuple[str, str], ...] = ()
+    cache: str = "no-store"
 
     def encode(self, head_only: bool = False) -> bytes:
         lines = [f"HTTP/1.1 {self.status} {REASONS.get(self.status, 'OK')}",
                  f"Content-Type: {self.ctype}",
                  f"Content-Length: {len(self.body)}",
                  "Connection: close",
-                 f"Server: expance/{__version__}"]
+                 f"Server: expance/{__version__}",
+                 f"Cache-Control: {self.cache}"]
         lines += [f"{k}: {v}" for k, v in SECURITY_HEADERS + self.extra]
         out = ("\r\n".join(lines) + "\r\n\r\n").encode("ascii")
         return out if head_only else out + self.body
@@ -211,35 +239,32 @@ class RateLimiter:
 
 
 # --------------------------------------------------------------------- pages
-CSS = """
-:root{color-scheme:dark}
-body{margin:0;background:#05070d;color:#d8dee9;font:16px/1.55 system-ui,sans-serif}
-header{background:#0b1020;border-bottom:2px solid #1e9bd7;padding:14px 0}
-header .in,main{max-width:860px;margin:0 auto;padding:0 20px}
-header a.brand{color:#5ad1ff;font-weight:700;font-size:22px;text-decoration:none;
-  letter-spacing:2px}
-nav{display:inline-block;margin-left:24px}
-nav a{color:#9fb3c8;margin-right:16px;text-decoration:none}
-nav a:hover,nav a.on{color:#fff}
-main{padding-top:20px;padding-bottom:40px}
-h1{color:#5ad1ff;font-size:28px}h2{color:#ffd166;font-size:20px;margin-top:32px}
-h3{color:#9fe3b5;font-size:17px}
-a{color:#5ad1ff}code,kbd{background:#141a2e;padding:1px 5px;border-radius:3px}
-table{border-collapse:collapse;width:100%}td,th{border:1px solid #24304d;padding:6px 8px;
-  text-align:left;vertical-align:top}th{background:#0f1528}
-.note{background:#101830;border-left:4px solid #1e9bd7;padding:10px 14px}
-.warn{background:#2a1414;border-left:4px solid #e05a5a;padding:10px 14px}
-.ok{background:#102a1a;border-left:4px solid #4fd17a;padding:10px 14px}
-form label{display:block;margin-top:12px;font-weight:600}
-input[type=text],input[type=email],textarea,select{width:100%;box-sizing:border-box;
-  background:#0b1020;color:#e8eef6;border:1px solid #2c3a5c;padding:7px;font:inherit}
-textarea{min-height:90px}.check{font-weight:400;display:flex;gap:8px}
-button{margin-top:18px;background:#1e9bd7;color:#fff;border:0;padding:10px 22px;
-  font:inherit;font-weight:700;cursor:pointer}
-footer{color:#6b7a90;font-size:13px;border-top:1px solid #1a2238;padding:14px 0;
-  text-align:center}
-small{color:#8a99b0}
-"""
+def load_site(info: SiteInfo, root: Path = SITE_DIR) -> dict[str, tuple[bytes, str]]:
+    """URL -> (body, content type) for every page and file, with the operator's
+    settings filled in."""
+    contact = info.contact_email or DEFAULT_CONTACT
+    values = {"contact": esc(contact),
+              "agent": esc(info.dmca_agent or contact).replace("|", "<br>"),
+              "game_host": esc(info.game_host or "the server's address"),
+              "game_port": str(int(info.game_port))}
+    out = {}
+    for url, name in (PAGES | FILES).items():
+        path = root / name
+        ctype = TYPES[path.suffix]
+        if ctype.startswith("text/html"):
+            text = path.read_text("utf-8")
+            for k, v in values.items():
+                text = text.replace("{{" + k + "}}", v)
+            for k, table in TABLES.items():            # the guide's stat tables
+                if "{{table:" + k + "}}" in text:
+                    text = text.replace("{{table:" + k + "}}", table())
+            out[url] = (text.encode("utf-8"), ctype)
+        else:
+            out[url] = (path.read_bytes(), ctype)
+    return out
+
+
+NAV = (("/map", "World Map"), ("/help", "Help"), ("/legal", "Legal"))
 
 
 class Site:
@@ -247,198 +272,66 @@ class Site:
 
     def __init__(self, info: SiteInfo, data_dir: str | None = None,
                  status: Callable[[], dict] | None = None,
-                 clock: Callable[[], float] = time.monotonic) -> None:
+                 clock: Callable[[], float] = time.monotonic,
+                 world_map: Callable[[], bytes] | None = None) -> None:
         self.info = info
         self.notices_path = Path(data_dir) / "notices.jsonl" if data_dir else None
         self.status = status or (lambda: {})
+        self.world_map = world_map
         self.limiter = RateLimiter(POSTS_PER_WINDOW, POST_WINDOW, clock)
         self.memory_notices: list[dict] = []          # without a data dir (tests, dev)
+        self.files = load_site(info)
 
     # ---- routing
     def handle(self, req: Request) -> Response:
         path = req.path.rstrip("/") or "/"
-        routes = {"/": self.home, "/assets": self.policy, "/dmca": self.policy,
-                  "/contact": self.contact, "/style.css": self.css,
-                  "/robots.txt": self.robots}
-        page = routes.get(path)
-        if page is None:
-            return self.page(404, "Not found", "<h1>Not found</h1><p>No such page. "
-                             "<a href=\"/\">Home</a></p>")
         if req.method == "POST" and path != "/contact":
             return Response(405, b"", "text/plain", (("Allow", "GET, HEAD"),))
+        if path in MOVED:
+            return Response(301, b"", "text/plain", (("Location", MOVED[path]),))
+        if path in self.files:
+            body, ctype = self.files[path]
+            return Response(200, body, ctype,
+                            cache="no-cache" if path in PAGES else STATIC_CACHE)
+        page = {"/contact": self.contact, "/map.json": self.map_json,
+                "/status.json": self.status_json, "/robots.txt": self.robots}.get(path)
+        if page is None:
+            return self.page(404, "Not found", "<h2>Not found</h2><p>No such page. "
+                             "<a href=\"/\">Back to the home page</a>.</p>")
         return page(req)
 
-    # ---- layout
+    # ---- layout (server-rendered pages share the legal page's look)
     def page(self, status: int, title: str, body: str, nav: str = "") -> Response:
-        links = [("/", "Home"), ("/assets", "Content & IP"), ("/contact", "Contact")]
-        navhtml = "".join(f'<a href="{h}"{" class=on" if h == nav else ""}>{t}</a>'
-                          for h, t in links)
+        links = "".join(f'<a href="{h}"{" aria-current=page" if h == nav else ""}>{t}</a>'
+                        for h, t in NAV)
         op = f" Operated by {esc(self.info.operator)}." if self.info.operator else ""
         doc = f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{esc(title)} | ExpanCE</title><link rel="stylesheet" href="/style.css"></head>
-<body><header><div class="in"><a class="brand" href="/">EXPANCE</a><nav>{navhtml}</nav>
-</div></header><main>{body}</main>
-<footer>ExpanCE server {esc(__version__)}, protocol {P.PROTO_MAJOR}.{P.PROTO_MINOR}.{op}
- Not affiliated with Texas Instruments.</footer></body></html>"""
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{esc(title)} — ExpanCE</title><link rel="stylesheet" href="/doc.css"></head>
+<body><div class="universe" aria-hidden="true"></div>
+<header class="topbar"><nav class="shell nav" aria-label="Main navigation">
+<a class="brand" href="/" aria-label="ExpanCE home"><span class="brand-icon" aria-hidden="true"></span><span><span class="brand-name">EXPAN<span>CE</span></span><span class="brand-sub">DEEP SPACE COMBAT &amp; EXPLORATION</span></span></a>
+<div class="navlinks">{links}</div></nav></header>
+<main class="shell page" id="top"><div class="doc"><section class="part">{body}
+<p><small>ExpanCE server {esc(__version__)}, protocol {P.PROTO_MAJOR}.{P.PROTO_MINOR}.{op}
+Not affiliated with Texas Instruments.</small></p></section></div></main></body></html>"""
         return Response(status, doc.encode("utf-8"))
 
-    def css(self, req: Request) -> Response:
-        return Response(200, CSS.encode(), "text/css; charset=utf-8")
-
     def robots(self, req: Request) -> Response:
-        return Response(200, b"User-agent: *\nDisallow: /contact\n", "text/plain; charset=utf-8")
+        return Response(200, b"User-agent: *\nDisallow: /contact\nDisallow: /map.json\n",
+                        "text/plain; charset=utf-8")
 
-    # ---- home
-    def home(self, req: Request) -> Response:
+    def map_json(self, req: Request) -> Response:
+        if self.world_map is None:
+            raise HttpError(404, "no world map on this server")
+        return Response(200, self.world_map(), "application/json")
+
+    def status_json(self, req: Request) -> Response:
         st = self.status()
-        online = ""
-        if st:
-            online = (f'<p class="note">Server online: <b>{int(st.get("players", 0))}</b> / '
-                      f'{int(st.get("max_players", 0))} pilots in space.</p>')
-        host = esc(self.info.game_host) if self.info.game_host else "this server's address"
-        body = f"""
-<h1>ExpanCE</h1>
-<p><b>ExpanCE</b> is a multiplayer space game for the <b>TI-84 Plus CE</b> graphing
-calculator. Design a ship in the shipyard, launch from a Waypoint station, explore a
-procedurally generated galaxy of stars, planets, asteroid fields and nebulae, take
-missions, and fight off raiders of the Vex, all with other pilots on the same server.</p>
-{online}
-<h2>How it works</h2>
-<p>A calculator has a 48&nbsp;MHz eZ80 processor, about 150&nbsp;KB of free RAM, a
-320&times;240 screen and no graphics or floating-point hardware: far too little to draw
-a lit 3D scene at a playable frame rate. ExpanCE splits the work:</p>
-<ul>
-<li>The <b>server</b> runs the game world and renders each pilot's view: it lights and
-rasterises the 3D ship and station models, planets and nebulae into small, compressed
-16-colour sprites, and sends a compact list of what to draw.</li>
-<li>The <b>calculator</b> blits those sprites (in hand-written eZ80 assembly), draws the
-cockpit HUD and sends your controls back ten times a second.</li>
-</ul>
-<p>Sprites are cached per connection, so a scene costs only a few kilobytes once warmed
-up.</p>
-<h2>What you need</h2>
-<ul>
-<li>A TI-84 Plus CE (or the CEbox emulator) with the CE C libraries installed.</li>
-<li>A USB Ethernet adapter supported by lwIP-CE, on a network with DHCP.</li>
-<li>The ExpanCE client program, and optionally an asset pack (<code>EXPASSET</code>)
-with your own ship and palette.</li>
-</ul>
-<h2>Connecting</h2>
-<p>From the title screen choose <b>Servers</b>, add a new server, and enter
-<code>{host}</code>, port <code>{self.info.game_port}</code>, and your callsign. The
-calculator remembers the last five servers you joined.</p>
-<h2>Controls (flight)</h2>
-<table>
-<tr><th>Key</th><th>Action</th></tr>
-<tr><td>Arrows / 4, 6</td><td>Pitch and yaw / roll</td></tr>
-<tr><td>+ / &minus;</td><td>Set speed (warp factor while in warp)</td></tr>
-<tr><td>Window</td><td>Engage or drop warp</td></tr>
-<tr><td>2nd / Mode</td><td>Fire / next weapon group</td></tr>
-<tr><td>Alpha</td><td>Next target</td></tr>
-<tr><td>Zoom</td><td>First or third person</td></tr>
-<tr><td>Graph / Trace</td><td>Sector map / power management</td></tr>
-<tr><td>Del / Clear</td><td>All stop / sign off</td></tr>
-</table>
-<h2>Custom assets</h2>
-<p>Players may bring their own ship design and colours in an asset pack. Other pilots
-near you see your chosen appearance during the session; submitted assets and the frames
-rendered from them are discarded when the session no longer needs them. Public
-recordings use only CagsCalcLabs' own art. See the
-<a href="/assets">User-Generated Content and Intellectual Property</a> policy.</p>
-"""
-        return self.page(200, "Home", body, "/")
-
-    # ---- the legal page
-    def policy(self, req: Request) -> Response:
-        agent = ""
-        if self.info.dmca_agent:
-            agent = ("<p>Designated agent for notices of claimed infringement:</p>"
-                     f"<p class=\"note\">{esc(self.info.dmca_agent).replace('|', '<br>')}</p>")
-        contact = (f"<p>General contact: {esc(self.info.contact_email)}</p>"
-                   if self.info.contact_email else "")
-        body = f"""
-<h1>User-Generated Content and Intellectual Property</h1>
-
-<h2>How player customization works</h2>
-<p>CagsCalcLabs' space-combat game allows players to define their own spacecraft
-appearances using independently supplied graphical assets and 3D models.</p>
-<p>CagsCalcLabs does not provide, endorse, or distribute third-party franchise spacecraft
-as part of the game's standard content.</p>
-<p>Players are responsible for the assets they choose to submit and must have the
-necessary rights or permissions to use and share them.</p>
-
-<h2>Why the server processes player models</h2>
-<p>The game runs on the TI-84 Plus CE graphing calculator, a device powered by a
-48&nbsp;MHz eZ80 processor.</p>
-<p>Although the calculator can execute gameplay logic and communicate with the
-multiplayer server, rendering a complex 3D environment locally would place substantial
-demands on its limited computing resources.</p>
-<p>Consequently, the server performs graphical processing on behalf of connected
-players.</p>
-<p>User-submitted models are temporarily processed to generate the visual
-representations displayed during multiplayer sessions. These assets and generated frames
-are not retained as a permanent content library and are discarded when no longer
-required by the session.</p>
-<p>This processing supports the player's chosen visual identity; it does not represent
-an official selection, endorsement, or distribution of the underlying design by
-CagsCalcLabs.</p>
-
-<h2>Public recordings</h2>
-<p>The server may record gameplay events for replay or publication.</p>
-<p>Public recordings are rendered using CagsCalcLabs' own assets or other assets
-appropriately licensed for that purpose, rather than retaining players' custom graphical
-submissions.</p>
-<p>A player's chosen appearance therefore does not automatically become part of
-publicly distributed promotional material.</p>
-
-<h2>Relationship to other user-content platforms</h2>
-<p>User-generated customization is a longstanding feature of multiplayer gaming,
-including platforms such as Minecraft and Fortnite.</p>
-<p>CagsCalcLabs follows a similar general principle: players choose the appearance of
-their own in-game identities, while the game provides the technical means to display
-those choices.</p>
-<p>Our implementation requires additional server-side graphical processing because of
-the calculator's limited hardware capabilities.</p>
-<p>We recognize that the copyright implications of any particular use depend on the
-facts and applicable law. We do not claim that all user submissions are necessarily
-authorized or that transient processing automatically exempts a service from copyright
-obligations.</p>
-<p>We intend to operate in accordance with applicable intellectual-property law,
-including relevant online-service-provider protections where their requirements are
-satisfied.</p>
-
-<h2>Copyright concerns and contact</h2>
-<p>We welcome good-faith communications from intellectual-property rights holders.</p>
-<p>If you believe user-submitted content infringes your rights, please
-<a href="/contact">contact us</a> with sufficient information to identify the material
-or relevant session.</p>
-<p>Because player-supplied graphical assets are transient, a reported appearance may no
-longer exist on the server when a complaint is received.</p>
-<p>Nevertheless, we will investigate actionable complaints and take appropriate measures
-within our technical capabilities, including disabling disputed appearances,
-substituting default models, and addressing repeated violations.</p>
-<p>We welcome information identifying any specific technical or legal concern arising
-from our rendering process that differs materially from other services supporting
-user-generated multiplayer content.</p>
-<p>CagsCalcLabs is not affiliated with, sponsored by, or endorsed by any third-party
-franchise represented through independently submitted player content.</p>
-
-<h2>Reporting procedure</h2>
-<p>The <a href="/contact">contact form</a> accepts copyright notices, counter-notices and
-general questions. A notice should identify the work, the player's callsign and when
-the appearance was seen, and include your contact details, a good-faith statement, a
-statement of accuracy and authority made under penalty of perjury, and your signature
-(the elements listed in 17 U.S.C. &sect;512(c)(3)).</p>
-<p>When we act on a notice, the callsign's custom appearance is replaced with a default
-model for every other player, effective within seconds if the player is online. A
-callsign subject to repeated valid complaints loses the ability to use custom assets.
-A player who believes an appearance was disabled by mistake may send a counter-notice
-through the same form.</p>
-{agent}{contact}
-"""
-        return self.page(200, "User-Generated Content and Intellectual Property", body, "/assets")
+        body = {"players": int(st.get("players", 0)), "max_players": int(st.get("max_players", 0)),
+                "version": __version__, "protocol": f"{P.PROTO_MAJOR}.{P.PROTO_MINOR}"}
+        return Response(200, json.dumps(body).encode(), "application/json")
 
     # ---- contact
     def contact(self, req: Request) -> Response:
@@ -449,15 +342,15 @@ through the same form.</p>
 
     def contact_page(self, status: int, form: dict[str, str], problems: list[str] = (),
                      done: str = "") -> Response:
-        parts = ["<h1>Contact</h1>"]
+        parts = ["<header><h2>Contact</h2><span>NOTICES &amp; QUESTIONS</span></header>"]
         if done:
             parts.append(f'<p class="ok">Received. Your reference is <b>{esc(done)}</b>. '
                          "Keep it for any follow-up. We review every submission.</p>")
-            return self.page(status, "Contact", "".join(parts), "/contact")
+            return self.page(status, "Contact", "".join(parts))
         parts.append(
             "<p>Use this form to send a copyright notice about a custom asset, a "
             "counter-notice, or any other question about assets. Read the "
-            "<a href=\"/assets\">User-Generated Content and Intellectual Property</a> policy first. Fields "
+            "<a href=\"/legal#content\">User-Generated Content and Intellectual Property</a> policy first. Fields "
             "required for a notice are marked *.</p>"
             "<p><small>We store what you submit, with your network address and the time, "
             "so that we can review it and prevent abuse. To act on a notice or "
@@ -490,7 +383,7 @@ through the same form.</p>
                     parts.append(f'<label class="check"><input type="checkbox" name="{key}" '
                                  f'value="yes"{chk}><span>{esc(text)}</span></label>')
         parts.append("<button type=\"submit\">Send</button></form>")
-        return self.page(status, "Contact", "".join(parts), "/contact")
+        return self.page(status, "Contact", "".join(parts))
 
     def submit(self, req: Request) -> Response:
         ctype = req.headers.get("content-type", "").split(";")[0].strip().lower()

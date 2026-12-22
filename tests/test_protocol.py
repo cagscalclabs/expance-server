@@ -24,10 +24,11 @@ VECTORS = [
     # client -> server
     (P.Hello(1, 3, "Kai"), bytes([0x07, 0x00, 0x01, 0x01, 0x03, 0x03]) + b"Kai"),
     (P.Hello(name="Kai"), frame(0x01, bytes([P.PROTO_MAJOR, P.PROTO_MINOR, 3]) + b"Kai"
-                                + bytes([0, 0, 0]))),
-    (P.Hello(name="Kai", session=bytes(range(32)), refresh="rt-1"),
-     frame(0x01, bytes([P.PROTO_MAJOR, P.PROTO_MINOR, 3]) + b"Kai" + bytes([32])
-           + bytes(range(32)) + bytes([4, 0]) + b"rt-1")),
+                                + bytes([0]))),
+    (P.Hello(name="Kai", session_id=bytes(range(8))),
+     frame(0x01, bytes([P.PROTO_MAJOR, P.PROTO_MINOR, 3]) + b"Kai" + bytes([8])
+           + bytes(range(8)))),
+    (P.Proof(bytes(range(32))), frame(0x04, bytes(range(32)))),
     (P.Ping(0xBEEF), bytes([0x03, 0x00, 0x02, 0xEF, 0xBE])),
     (P.Bye(), bytes([0x01, 0x00, 0x03])),
     (P.Input(7, 0x0121, 0xBEEF), bytes([0x06, 0x00, 0x10, 0x07, 0x21, 0x01, 0xEF, 0xBE])),
@@ -55,16 +56,25 @@ VECTORS = [
     (P.Reject(4, "Name in use."),
      bytes([0x0F, 0x00, 0x82, 0x04, 0x0C]) + b"Name in use."),
     (P.Pong(0x0001), bytes([0x03, 0x00, 0x83, 0x01, 0x00])),
-    (P.Tokens(bytes(range(32)), "rt-2"),
-     frame(0x85, bytes([32]) + bytes(range(32)) + bytes([4, 0]) + b"rt-2")),
-    (P.Tokens(bytes(32), ""), frame(0x85, bytes([32]) + bytes(32) + bytes([0, 0]))),
+    (P.Tokens(bytes(range(8)), bytes(range(100, 132))),
+     frame(0x85, bytes(range(8)) + bytes(range(100, 132)))),
+    (P.Challenge(bytes(range(16))), frame(0x86, bytes(range(16)))),
     (P.Systems(0x03, (5, 0x0102, 0), 2, 1, 4, 2, 300, 87,
                [P.SystemRow(1, 4, 0x95, 1, 50, 6, 0x0201)], "Ok",
-               hull_alloy=1, hull_plates=30, hull_build_s=0x0496),
+               hull_alloy=1, hull_plates=30, hull_build_s=0x0496,
+               queued=2, kits=1, slot_plates=8, slot_mask=0x3D),
      frame(0xA6, bytes([0x03, 5, 0, 0x02, 0x01, 0, 0, 2, 1, 4, 2]) + struct.pack("<H", 300)
-           + bytes([87, 1, 30, 0, 0x96, 0x04])
+           + bytes([87, 1, 30, 0, 0x96, 0x04]) + bytes([2, 1, 0, 8, 0, 0x3D])
            + bytes([1, 1, 4, 0x95, 1, 50, 6, 0x01, 0x02, 2]) + b"Ok")),
-    (P.Systems(), frame(0xA6, bytes(19) + bytes([0, 0]))),
+    (P.Systems(), frame(0xA6, bytes(25) + bytes([0, 0]))),
+    (P.PartInfo(2, 1, 6, 1, 80, 16, 20, (75, 85, 90), [("Mass", "8 t")],
+                [P.PartUpgrade(5, "Magazine", 1, 3, 700, 120)], 8,
+                [P.PartMunition(1, "Rkt", 4)], "Ok"),
+     frame(0xA7, bytes([2, 1, 6, 1, 80, 16, 0, 20, 0, 75, 85, 90, 1, 4]) + b"Mass"
+           + bytes([3]) + b"8 t" + bytes([1, 5, 8]) + b"Magazine" + bytes([1, 3])
+           + struct.pack("<IH", 700, 120) + bytes([8, 1, 1, 3]) + b"Rkt" + bytes([4, 0, 2])
+           + b"Ok")),
+    (P.PartInfo(), frame(0xA7, bytes(9) + bytes([100, 100, 100]) + bytes(5))),
     (P.Sector(128, 9, 0xA1B2, [P.Body(1, 0, -65536, 32768, 700000, "Earth"),
                                P.Body(3, -1, 2, 3, 1)]),
      frame(0x90, bytes([128, 9, 0xB2, 0xA1, 2])
@@ -74,12 +84,12 @@ VECTORS = [
     (P.Status(0x0203, 4, 5, 65536, -32768, 7, 64, 0x2D, 300, 250, 89_937_737, 23, 60, 19,
               70, 255, 99, SECS, 0,
               [P.WeaponStatus(5, 0, 1, 255, 100), P.WeaponStatus(6, 2, 0, 3, 40, 20)],
-              0x0010, 123_456, 77, 15_000),
+              0x0010, 123_456, 77, 15_000, 0x01),
      frame(0x92, struct.pack("<HBBiiiBBIIIBBBBBB", 0x0203, 4, 5, 65536, -32768, 7, 64, 0x2D,
                              300, 250, 89_937_737, 23, 60, 19, 70, 255, 99)
            + bytes([100, 80, 5, 90, 0, 120] + [0] * 12
                    + [0, 2, 5, 0, 1, 255, 100, 0xFF, 0xFF, 6, 2, 0, 3, 40, 20, 0])
-           + struct.pack("<HIBI", 0x0010, 123_456, 77, 15_000))),
+           + struct.pack("<HIBIB", 0x0010, 123_456, 77, 15_000, 0x01))),
     (P.Event(4, (128 << 8) | 7, 0), bytes([0x06, 0x00, 0x93, 0x04, 0x07, 0x80, 0x00, 0x00])),
     (P.Msg(1, "Go"), bytes([0x05, 0x00, 0x94, 0x01, 0x02]) + b"Go"),
     (P.LongScan([P.ScanEntry(1, 2, 3, 0, 1), P.ScanEntry(255, 15, 0, 1, 0)]),
@@ -109,8 +119,8 @@ VECTORS = [
                                       P.SystemPower(6, 10, 10, 75)]),
      frame(0x98, struct.pack("<HHHHHB", 120, 120, 95, 400, 400, 2)
            + bytes([0, 10, 80, 0, 100, 6, 10, 10, 0, 75]))),
-    (P.Parts([P.WirePart(5, "Laser", "LSR", 5, 1400, 6, -5, 0x3D, "Hot")]),
-     bytes([0x18, 0x00, 0xA0, 0x01, 0x05, 0x05]) + b"Laser" + bytes([0x03]) + b"LSR"
+    (P.Parts([P.WirePart(5, "Laser", "LSR", 5, 1400, 6, -5, 0x3D, "Hot")], 12, 23),
+     bytes([0x1A, 0x00, 0xA0, 23, 12, 0x01, 0x05, 0x05]) + b"Laser" + bytes([0x03]) + b"LSR"
      + bytes([5, 0x78, 0x05, 6, 0xFB, 0xFF, 0x3D, 0x03]) + b"Hot"),
     (P.DesignResult(0, 1, 7300, -150, 14850, 166, 120, 115, 89_937_737, 20, 27, 60, 8,
                     0, 400, (28, 8, 8, 28, 8, 8), "OK", 10_000),
@@ -124,9 +134,9 @@ VECTORS = [
      bytes([0x14, 0x00, 0xA3, 0x01, 0x01]) + b"A" + bytes([0x01]) + b"b" + D_BYTES + b"\x00"),
     (P.Templates([], D), bytes([0x10, 0x00, 0xA3, 0x00, 0x01]) + D_BYTES),
     (P.AssetResult(4, 1, "ok"), bytes([0x06, 0x00, 0xA4, 0x04, 0x01, 0x02]) + b"ok"),
-    (P.Market(2, 900, 10_000, 1_200, [P.MarketItem(1, "Rkt", 60, 50, 25, 20, 18)], "Hi"),
+    (P.Market(2, 900, 10_000, 1_200, [P.MarketItem(1, "Rkt", 60, 50, 25, 20, 18, 3)], "Hi"),
      frame(0xA5, struct.pack("<BIIIB", 2, 900, 10_000, 1_200, 1) + bytes([1, 3]) + b"Rkt"
-           + struct.pack("<HHHHH", 60, 50, 25, 20, 18) + bytes([2]) + b"Hi")),
+           + struct.pack("<HHHHHB", 60, 50, 25, 20, 18, 3) + bytes([2]) + b"Hi")),
     (P.Market(), frame(0xA5, struct.pack("<BIIIB", 0xFF, 0, 0, 0, 0) + b"\x00")),
 ]
 
@@ -142,18 +152,19 @@ def test_decode_exact(msg, frame):
 
 
 def test_type_codes_match_spec():
-    expect = {"HELLO": 1, "PING": 2, "BYE": 3, "INPUT": 0x10, "SCAN": 0x12,
+    expect = {"HELLO": 1, "PING": 2, "BYE": 3, "PROOF": 4, "INPUT": 0x10, "SCAN": 0x12,
               "ACTION": 0x13, "VIEW_ACK": 0x14, "POWER_SET": 0x15, "COURSE": 0x16,
               "TRADE": 0x17, "TARGET": 0x18, "SYSTEMS_OP": 0x19,
               "DESIGN": 0x20, "ASSET": 0x21, "ASSET_MANIFEST": 0x22,
               "WELCOME": 0x81, "REJECT": 0x82, "PONG": 0x83, "LOGIN": 0x84, "TOKENS": 0x85,
+              "CHALLENGE": 0x86,
               "SECTOR": 0x90,
               "STATUS": 0x92, "EVENT": 0x93, "MESSAGE": 0x94, "LONGSCAN": 0x95,
               "VIEW": 0x96, "CONTACTS": 0x97, "POWER": 0x98, "SPRITE": 0x99, "PALETTE": 0x9A,
               "NOTICE": 0x9B, "PARTS": 0xA0,
               "DESIGN_RESULT": 0xA1, "FRAMES": 0xA2, "TEMPLATES": 0xA3,
               "ASSET_RESULT": 0xA4, "MARKET": 0xA5,
-              "SYSTEMS": 0xA6}
+              "SYSTEMS": 0xA6, "PART": 0xA7}
     assert {m.name: m.value for m in P.MsgType} == expect
     assert set(P.REGISTRY) == set(expect.values())
 
@@ -163,21 +174,42 @@ def test_all_registry_types_have_vectors():
     assert covered == set(P.REGISTRY)
 
 
-@pytest.mark.parametrize("payload", [
-    bytes([5]) + bytes(5) + bytes([0, 0]),                    # session token not 0/32 bytes
-    bytes([0]) + struct.pack("<H", P.MAX_REFRESH + 1) + b"x" * (P.MAX_REFRESH + 1),
-    bytes([0, 3, 0]) + b"a b",                               # refresh token not printable
+@pytest.mark.parametrize("msg_type,payload", [
+    (0x01, bytes([P.PROTO_MAJOR, P.PROTO_MINOR, 3]) + b"Kai" + bytes([5]) + bytes(5)),  # ID not 0/8
+    (0x01, bytes([P.PROTO_MAJOR, P.PROTO_MINOR, 3]) + b"Kai" + bytes([8]) + bytes(7)),  # short ID
+    (0x04, bytes(31)),                                        # short PROOF
+    (0x85, bytes(39)),                                        # short TOKENS
+    (0x86, bytes(15)),                                        # short CHALLENGE
 ])
-def test_hello_rejects_bad_tokens(payload):
-    head = bytes([P.PROTO_MAJOR, P.PROTO_MINOR, 3]) + b"Kai"
+def test_sign_in_messages_reject_bad_lengths(msg_type, payload):
     with pytest.raises(P.ProtocolError):
-        P.decode(0x01, head + payload)
+        P.decode(msg_type, payload)
 
 
-def test_token_messages_never_show_secrets():
-    s = bytes(range(32))
-    for m in (P.Tokens(s, "rt-secret"), P.Hello(name="Kai", session=s, refresh="rt-secret")):
-        assert "rt-secret" not in repr(m) and s.hex() not in repr(m) and repr(s) not in repr(m)
+def test_tokens_never_show_the_key():
+    key = bytes(range(100, 132))
+    m = P.Tokens(bytes(range(8)), key)
+    assert key.hex() not in repr(m) and repr(key) not in repr(m)
+
+
+def _hmac_sha256(key: bytes, msg: bytes) -> bytes:
+    """RFC 2104 by hand, so the vector below does not just test hmac against itself."""
+    import hashlib
+    key = key.ljust(64, b"\0")
+    inner = hashlib.sha256(bytes(b ^ 0x36 for b in key) + msg).digest()
+    return hashlib.sha256(bytes(b ^ 0x5C for b in key) + inner).digest()
+
+
+# The calculator's PROOF must match this (expance-client tools/hosttest has the same vector).
+PROOF_VECTOR = (bytes(range(32)), bytes(range(0xA0, 0xB0)), bytes(range(0xC0, 0xC8)), "Kai",
+                "f705224476ac2e34734eb3b5e6dc278e28eb41d984fcf9d6641518ef33e580d4")
+
+
+def test_session_proof_vector():
+    key, nonce, sid, name, _ = PROOF_VECTOR
+    want = _hmac_sha256(key, b"EXPANCE-PROOF" + nonce + sid + bytes([len(name)]) + name.encode())
+    assert P.session_proof(key, nonce, sid, name) == want
+    assert want.hex() == PROOF_VECTOR[4]
 
 
 def test_negative_i16_and_little_endian():
@@ -317,7 +349,7 @@ def test_frame_too_long():
 # ---- 1.1+ specifics ---------------------------------------------------------
 
 def test_version_constants():
-    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 12)
+    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 14)
     assert (P.Hello(name="x").major, P.Hello(name="x").minor) == P.PROTO_VERSION
 
 

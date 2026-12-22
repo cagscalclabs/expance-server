@@ -7,11 +7,9 @@ endpoint until the player approves (or denies, or the code expires), and
 reads the ID token. The device code, the access and ID tokens and the client
 secret never leave the server.
 
-Saved sign-in: with the offline_access scope the provider also issues a
-refresh token. The server hands it to the calculator (TOKENS) and gets it
-back in a later HELLO, then redeems it here (refresh) for a fresh ID token.
-It is useless without the client secret, which only the server has: the
-token grant authenticates the client (RFC 6749 §6).
+Only the sign-in itself goes through the provider. Staying signed in is the
+server's own saved sign-in (sessions.py), so no provider token is ever sent
+to the calculator, and no refresh token is asked for.
 
 The ID token comes straight from the token endpoint over TLS (certificate
 verified, client authenticated), so its signature is not checked: OpenID
@@ -36,7 +34,7 @@ log = logging.getLogger("expance.oidc")
 HTTP_TIMEOUT = 10.0              # seconds per provider request
 MAX_RESPONSE = 64 * 1024         # bytes read from any provider response
 DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
-DEFAULT_SCOPE = "openid offline_access"     # offline_access: a refresh token
+DEFAULT_SCOPE = "openid"
 CLOCK_SKEW = 120                 # seconds of leeway on exp / iat
 AUTH_METHODS = ("client_secret_basic", "client_secret_post")
 
@@ -66,7 +64,6 @@ class DeviceCode:
 class Identity:
     subject: str                 # the provider's stable account id (sub)
     username: str                # preferred_username, for logs only
-    refresh: str = ""            # refresh token (secret; goes to the calculator), or ""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -200,9 +197,7 @@ class OidcClient:
         status, doc = self._request(self.token_endpoint,
                                     {"grant_type": DEVICE_GRANT, "device_code": device_code})
         if status == 200:
-            ident = self.identity(doc.get("id_token"))
-            ident.refresh = _token_str(doc.get("refresh_token"))
-            return ident
+            return self.identity(doc.get("id_token"))
         err = doc.get("error")
         if err == "authorization_pending":
             raise LoginPending()
@@ -216,20 +211,6 @@ class OidcClient:
         # credential; repr + length cap keep provider text from forging log lines.
         log.warning("token endpoint: HTTP %d %r", status, _code(err))  # nosemgrep: python.lang.security.audit.logging.logger-credential-leak.python-logger-credential-disclosure
         raise LoginError("Sign-in failed at the login service.")
-
-    def refresh(self, refresh_token: str) -> Identity:
-        """Redeem a refresh token (saved sign-in): the account it belongs to,
-        with the refresh token to keep (a rotated one, or the same)."""
-        self.discover()
-        status, doc = self._request(self.token_endpoint, {
-            "grant_type": "refresh_token", "refresh_token": refresh_token})
-        if status != 200:
-            # invalid_grant: expired, revoked or already used (rotation)
-            log.info("refresh refused: HTTP %d %r", status, _code(doc.get("error")))
-            raise LoginError("The saved sign-in has expired.")
-        ident = self.identity(doc.get("id_token"))
-        ident.refresh = _token_str(doc.get("refresh_token")) or refresh_token
-        return ident
 
     def identity(self, id_token: object, now: float | None = None) -> Identity:
         claims = _jwt_claims(id_token)
@@ -248,10 +229,6 @@ class OidcClient:
             raise LoginError("The sign-in token has no account id.")
         name = claims.get("preferred_username")
         return Identity(sub, name if isinstance(name, str) else "")
-
-
-def _token_str(value: object) -> str:
-    return value if isinstance(value, str) else ""
 
 
 def _code(value: object) -> str:

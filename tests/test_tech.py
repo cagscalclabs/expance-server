@@ -1,0 +1,403 @@
+"""Weapons and tech as records (protocol 1.13): mount arcs, follow on the
+selected mount, fire at will, power failure, weapon families and munitions,
+module upgrades, hardpoints, the workshop queue and PART."""
+import json
+
+import pytest
+
+from expance_server import actions as A
+from expance_server import protocol as P
+from expance_server import ships as SH
+from expance_server import sim as S
+from expance_server import tech as T
+from expance_server import vec as V
+from expance_server import workshop as WS
+from expance_server.galaxy import Galaxy
+from expance_server.protocol import Action, Channel, StatusFlags2
+from expance_server.ships import FrameId, ItemCat, ItemId, PartId, Section
+from expance_server.tech import Family, StatId
+
+from tests.test_sim import PATROL, ahead, clear_vex, dock, pilot, run, texts, undock
+
+TICKS_PER_S = round(1 / WS.TICK)
+P_ = PartId
+# a Patrol with its laser on the port flank and the pod still fore
+PORT_GUN = SH._d(FrameId.SKIFF, (P_.ARMOR, P_.ROCKET_POD), (P_.FUSION_DRIVE, P_.RADIATOR),
+                 (P_.LASER, P_.RCS), (P_.CARGO_HOLD, P_.ARMOR), (P_.BRIDGE,), (P_.FISSION,))
+
+
+@pytest.fixture
+def world():
+    w = S.Sim(Galaxy(7470))
+    clear_vex(w)
+    return w
+
+
+def quiet_vex(world, s, pos):
+    """A Vex that sits still where it is put (no AI)."""
+    v = world.spawn_vex(s.sx, s.sy, pos)
+    v.vel = V.ZERO
+    v.ai_cd = 10 ** 9
+    return v
+
+
+def weapon(s, part):
+    return next(w for w in s.weapons if w.part == part)
+
+
+# ---- the registry -------------------------------------------------------------------
+
+def test_every_part_has_a_tech_record_and_weapons_a_family():
+    for pid, part in SH.PARTS.items():
+        assert isinstance(part.tech, T.Tech)
+        for stat in part.tech.BOOST:
+            assert stat in T.STATS
+    for pid in SH.EMITTERS:
+        e = SH.PARTS[pid].tech
+        assert isinstance(e, T.Emitter) and e.energy_weapon and 0 < e.arc <= 45
+        assert e.family in (Family.LASER, Family.PLASMA, Family.DISRUPTOR) and callable(e.fire)
+        assert callable(e.hit)
+    for pid in SH.LAUNCHERS:
+        ln = SH.PARTS[pid].tech
+        assert isinstance(ln, T.Launcher) and not ln.energy_weapon and ln.mag > 0
+        mun = SH.MUNITIONS[SH.AMMO[pid]]
+        assert mun.family == ln.family and callable(mun.hit)
+    for item, mun in SH.MUNITIONS.items():
+        assert SH.ITEMS[item].cat == ItemCat.AMMUNITION
+        assert item in SH.munitions_for(mun.family)
+
+
+def test_new_items_and_parts_have_realistic_masses():
+    """Item mass rule (SHIPS.md): new rounds, kits and weapons weigh what
+    their real counterparts would."""
+    I = SH.ITEMS
+    assert I[ItemId.SALVO_ROCKET].mass_kg == 30           # no seeker: half a homing round (60)
+    assert I[ItemId.HEAVY_TORPEDO].mass_kg == 1200        # ~ a heavyweight torpedo (Mk 48: 1.6 t)
+    assert I[ItemId.HARDPOINT_KIT].mass_kg == 1200        # a structural bay segment
+    assert SH.PARTS[P_.PLASMA_CANNON].mass == 12 and SH.PARTS[P_.DISRUPTOR].mass == 9
+    assert SH.HARDPOINT_T == 1.2
+
+
+def test_upgrades_boost_the_stat_they_name():
+    e = SH.PARTS[P_.LASER].tech
+    up = e.upgraded({StatId.DAMAGE: 2, StatId.RATE: 1, StatId.BANK: 3})
+    assert up.damage == pytest.approx(e.damage * 1.2)
+    assert up.damage_far == pytest.approx(e.damage_far * 1.2)
+    assert up.cooldown == pytest.approx(e.cooldown * 0.9)
+    assert up.bank == e.bank + 3
+    ln = SH.PARTS[P_.ROCKET_POD].tech.upgraded({StatId.MAGAZINE: 1})
+    assert ln.mag == SH.PARTS[P_.ROCKET_POD].tech.mag + 1
+    assert T.upgrade_cost(1000, 2) == 700 and T.upgrade_cost(10, 1) == 50
+
+
+# ---- arcs and follow ----------------------------------------------------------------
+
+def test_a_weapon_engages_only_within_its_mounts_arc(world):
+    pid, s = pilot(world, PORT_GUN)
+    undock(world, pid, s)
+    laser, pod = weapon(s, P_.LASER), weapon(s, P_.ROCKET_POD)
+    assert laser.section == Section.PORT and pod.section == Section.FORE
+    left = quiet_vex(world, s, ahead(s, 0, right=-1500))
+    front = quiet_vex(world, s, ahead(s, 1500))
+    assert A.can_engage(world, s, laser, left) and not A.can_engage(world, s, laser, front)
+    assert A.can_engage(world, s, pod, front) and not A.can_engage(world, s, pod, left)
+    s.target = left.id
+    assert world._fire(s, laser)
+    (b,) = world.bolts.values()
+    assert b.target == left.id
+    assert V.dot(b.dir, V.mul(s.frame.right, -1.0)) > 0.99      # out of the port flank
+
+
+def test_follow_keeps_the_target_in_the_selected_mounts_arc(world):
+    pid, s = pilot(world, PORT_GUN)
+    undock(world, pid, s)
+    v = quiet_vex(world, s, ahead(s, 2500))
+    s.weapon_sel = s.weapons.index(weapon(s, P_.LASER))
+    assert world.follow_mount(s)[0] == Section.PORT
+    assert world.set_target(pid, v.id, follow=True)
+    run(world, 120)
+    laser = weapon(s, P_.LASER)
+    assert A.in_arc(world, s, laser.section, laser.tech.arc, v)
+    assert not A.in_arc(world, s, Section.FORE, 10.0, v)        # its side, not its nose
+
+
+# ---- fire at will ---------------------------------------------------------------------
+
+def test_fire_at_will_empties_every_weapon_bearing_on_the_target(world):
+    pid, s = pilot(world)
+    undock(world, pid, s)
+    v = quiet_vex(world, s, ahead(s, 1500))
+    v.hull.keel = 10 ** 6                                      # it must outlast the volley
+    s.target = v.id
+    s.capacitor = s.hull.stats.capacitor
+    c0 = s.capacitor
+    pod, laser = weapon(s, P_.ROCKET_POD), weapon(s, P_.LASER)
+    mag = pod.mag
+    world.action(pid, Action.FIRE_AT_WILL)
+    assert pod.salvo == mag and laser.salvo == laser.tech.bank
+    assert s.capacitor == pytest.approx(c0 - S.FIRE_AT_WILL_PU)
+    assert world.status_msg(pid).flags2 & StatusFlags2.SALVO
+    run(world, 2 * A.SALVO_TICKS * max(mag, laser.tech.bank) + 5)
+    assert pod.mag == 0 or pod.reload > 0
+    assert pod.salvo == 0 and laser.salvo == 0
+    assert len(world.rockets) >= mag
+
+
+def test_fire_at_will_needs_a_hostile_lock_and_a_weapon_bearing(world):
+    pid, s = pilot(world)
+    undock(world, pid, s)
+    world.action(pid, Action.FIRE_AT_WILL)
+    assert any("lock a hostile" in t for t in texts(world.drain(pid)))
+    behind = quiet_vex(world, s, ahead(s, -2000))
+    s.target = behind.id
+    c0 = s.capacitor
+    world.action(pid, Action.FIRE_AT_WILL)
+    assert any("no weapon bears" in t for t in texts(world.drain(pid)))
+    assert s.capacitor == c0 and all(w.salvo == 0 for w in s.weapons)
+
+
+def test_a_power_failure_ends_a_volley_and_blocks_fire(world):
+    pid, s = pilot(world)
+    undock(world, pid, s)
+    v = quiet_vex(world, s, ahead(s, 1500))
+    s.target = v.id
+    world.action(pid, Action.FIRE_AT_WILL)
+    assert any(w.salvo for w in s.weapons)
+    s.capacitor = 0.0
+    s.warp_set = 2.0
+    s.warp = True                                  # far more than the reactor gives
+    world.step()
+    assert s.blackout and all(w.salvo == 0 for w in s.weapons)
+    for w in s.weapons:
+        w.cooldown = 0
+    assert not any(world._weapon_ready(s, w) for w in s.weapons)
+    assert any(isinstance(m, P.Msg) and m.channel == Channel.ALERT for m in world.drain(pid))
+
+
+# ---- families and munitions -------------------------------------------------------------
+
+def test_a_launcher_loads_only_its_own_family(world):
+    pid, s = pilot(world)
+    dock(world, s)
+    sec, slot = weapon(s, P_.ROCKET_POD).section, weapon(s, P_.ROCKET_POD).slot
+    m = world.systems(pid, WS.OP_LOAD, sec, slot, ItemId.TORPEDO)
+    assert isinstance(m, P.PartInfo) and "cannot fire" in m.text
+    lsec, lslot = weapon(s, P_.LASER).section, weapon(s, P_.LASER).slot
+    assert "Not a launcher" in world.systems(pid, WS.OP_LOAD, lsec, lslot, ItemId.ROCKET).text
+    assert {x.item for x in m.munitions} == {ItemId.ROCKET, ItemId.SALVO_ROCKET}
+    s.cargo[ItemId.SALVO_ROCKET] = 8
+    pod = weapon(s, P_.ROCKET_POD)
+    before = s.cargo.get(ItemId.ROCKET, 0) + pod.mag
+    m = world.systems(pid, WS.OP_LOAD, sec, slot, ItemId.SALVO_ROCKET)
+    assert m.munition == ItemId.SALVO_ROCKET and m.text.startswith("Loading")
+    assert s.cargo.get(ItemId.ROCKET, 0) == before                 # old rounds back in the hold
+    run(world, 200)
+    assert pod.mag > 0 and pod.ammo == ItemId.SALVO_ROCKET
+    # saved with the ship
+    state = json.loads(json.dumps(world.ship_state(pid, leaving=False)))
+    assert ItemId.SALVO_ROCKET in state["munitions"]
+
+
+def test_a_salvo_rocket_flies_unguided(world):
+    pid, s = pilot(world)
+    undock(world, pid, s)
+    v = quiet_vex(world, s, ahead(s, 1500, right=400))
+    s.target = v.id
+    r = world._launch_rocket(s, SH.MUNITIONS[ItemId.SALVO_ROCKET])
+    d0 = V.norm(r.vel)
+    run(world, 10)
+    assert not r.spec.guided and V.dot(V.norm(r.vel), d0) > 0.999
+
+
+@pytest.mark.parametrize("part,family", [(P_.PLASMA_CANNON, Family.PLASMA),
+                                         (P_.DISRUPTOR, Family.DISRUPTOR)])
+def test_plasma_and_disruptor_hit_their_own_way(world, part, family):
+    e = SH.EMITTERS[part]
+    assert e.family == family and SH.PARTS[part].sections & (1 << Section.FORE)
+    d = SH._d(FrameId.SKIFF, (part, P_.ARMOR), (P_.FUSION_DRIVE, P_.RADIATOR),
+              (P_.ARMOR, P_.RCS), (P_.CARGO_HOLD, P_.ARMOR), (P_.BRIDGE,), (P_.FUSION_REACTOR,))
+    SH.validate(d)
+    pid, s = pilot(world, d)
+    undock(world, pid, s)
+    v = quiet_vex(world, s, ahead(s, 800))
+    s.target = v.id
+    s.capacitor = s.hull.stats.capacitor
+    heat0 = sum(x.heat for x in v.hull.sections)
+    w = weapon(s, part)
+    assert world._fire(s, w)
+    run(world, 20)
+    if family == Family.PLASMA:
+        assert sum(x.heat for x in v.hull.sections) > heat0
+    else:
+        assert any(m.hp < m.max_hp for m in v.hull.in_section(Section.AFT)) or \
+            any(m.hp < m.max_hp for m in v.hull.modules)
+
+
+# ---- upgrades ---------------------------------------------------------------------------
+
+def test_part_stats_and_an_upgrade_while_docked(world):
+    pid, s = pilot(world)
+    st = world.players[pid]
+    laser = weapon(s, P_.LASER)
+    sec, slot = laser.section, laser.slot
+    undock(world, pid, s)
+    m = world.systems(pid, WS.OP_PART, sec, slot)
+    assert m.part == P_.LASER and m.max_hp > 0 and len(m.resist) == 3
+    assert any(lbl == "Mass" for lbl, _ in m.lines)
+    assert {u.stat for u in m.upgrades} == {StatId.DAMAGE, StatId.RATE, StatId.EFFICIENCY,
+                                            StatId.BANK}
+    assert "Dock" in world.systems(pid, WS.OP_UPGRADE, sec, slot, StatId.DAMAGE).text
+    assert "cannot be upgraded" in world.systems(pid, WS.OP_UPGRADE, sec, slot,
+                                                 StatId.POOL).text
+    dock(world, s)
+    c0 = st.credits
+    cost = T.upgrade_cost(SH.PARTS[P_.LASER].cost, 1)
+    m = world.systems(pid, WS.OP_UPGRADE, sec, slot, StatId.DAMAGE)
+    assert m.text.startswith("Upgrading") and st.credits == c0 - cost
+    up = next(u for u in m.upgrades if u.stat == StatId.DAMAGE)
+    assert up.level == 1 and up.cost == T.upgrade_cost(SH.PARTS[P_.LASER].cost, 2)
+    secs = T.upgrade_seconds(SH.PARTS[P_.LASER].mass, 1) / WS.STATION_SPEEDUP
+    world.drain(pid)
+    run(world, int(secs * TICKS_PER_S) + 2)
+    assert any("Upgraded" in t for t in texts(world.drain(pid)))
+    assert s.design.level(sec, slot, StatId.DAMAGE) == 1
+    assert weapon(s, P_.LASER).tech.damage == pytest.approx(SH.EMITTERS[P_.LASER].damage * 1.1)
+    # it is part of the design: saved, and kept through a refit that keeps the part
+    assert SH.Design.from_json(s.design.to_json()) == s.design
+    assert SH.carry_alloys(s.design, PATROL).level(sec, slot, StatId.DAMAGE) == 1
+
+
+def test_a_stopped_upgrade_is_refunded(world):
+    pid, s = pilot(world)
+    st = world.players[pid]
+    laser = weapon(s, P_.LASER)
+    dock(world, s)
+    c0 = st.credits
+    world.systems(pid, WS.OP_UPGRADE, laser.section, laser.slot, StatId.RATE)
+    assert st.credits < c0
+    world.systems(pid, WS.OP_STOP)
+    assert st.credits == c0 and not st.jobs
+
+
+# ---- hardpoints ----------------------------------------------------------------------------
+
+def test_a_hardpoint_kit_adds_a_slot(world):
+    pid, s = pilot(world)
+    dock(world, s)
+    st = world.players[pid]
+    n = SH.slot_plates(s.design.frame)
+    assert "kit" in world.systems(pid, WS.OP_HARDPOINT, Section.PORT).text
+    s.cargo[ItemId.HARDPOINT_KIT] = 1
+    s.cargo[ItemId.STEEL] = n
+    m = world.systems(pid, WS.OP_HARDPOINT, Section.PORT)
+    assert m.text.startswith("Fitting") and m.job == WS.HARDPOINT
+    assert not s.cargo.get(ItemId.HARDPOINT_KIT) and not s.cargo.get(ItemId.STEEL)
+    mass0 = s.hull.stats.mass
+    run(world, int(WS.HARDPOINT_S / WS.STATION_SPEEDUP * TICKS_PER_S) + 2)
+    assert not st.jobs and len(s.design.slots[Section.PORT]) == 3
+    assert s.design.extra_at(Section.PORT) == 1
+    assert s.hull.stats.mass == pytest.approx(mass0 + SH.HARDPOINT_T, abs=1)
+    m = world.systems(pid)
+    assert m.slot_mask & (1 << Section.PORT) and m.kits == 0 and m.slot_plates == n
+    # the new slot takes a part on a refit, and the refit keeps the hardpoint
+    row = s.design.slots[Section.PORT][:2] + (P_.ARMOR,)
+    d = SH.Design(s.design.frame, s.design.slots[:2] + (row,) + s.design.slots[3:])
+    SH.validate(SH.carry_alloys(s.design, d))
+    s2 = world.refit(pid, d)
+    assert s2.design.slots[Section.PORT][2] == P_.ARMOR and s2.design.extra_at(Section.PORT) == 1
+    # a design without the hardpoint's row length is refused
+    with pytest.raises(SH.DesignError):
+        SH.validate(SH.Design(d.frame, d.slots, extra=(0,) * 6))
+
+
+def test_a_stopped_hardpoint_gives_kit_and_plates_back(world):
+    pid, s = pilot(world)
+    dock(world, s)
+    n = SH.slot_plates(s.design.frame)
+    s.cargo[ItemId.HARDPOINT_KIT] = 1
+    s.cargo[ItemId.STEEL] = n
+    world.systems(pid, WS.OP_HARDPOINT, Section.STARBOARD)
+    world.systems(pid, WS.OP_STOP)
+    assert s.cargo[ItemId.HARDPOINT_KIT] == 1 and s.cargo[ItemId.STEEL] == n
+
+
+def test_hardpoint_kits_are_sold_as_upgrades(world):
+    pid, s = pilot(world)
+    dock(world, s)
+    m = world.trade(pid, ItemId.HARDPOINT_KIT, 0)
+    row = next(r for r in m.items if r.item == ItemId.HARDPOINT_KIT)
+    assert row.cat == ItemCat.UPGRADES and row.mass_kg == 1200
+
+
+# ---- the queue ----------------------------------------------------------------------------
+
+def test_jobs_queue_and_run_one_at_a_time(world):
+    pid, s = pilot(world)
+    undock(world, pid, s)
+    world.step()
+    world.drain(pid)
+    st = world.players[pid]
+    laser, pod = weapon(s, P_.LASER), weapon(s, P_.ROCKET_POD)
+    for w in (laser, pod):
+        s.hull.module_at(w.section, w.slot).hp -= 2
+    s.cargo[ItemId.STEEL] = 4
+    a = world.systems(pid, WS.OP_REPAIR, laser.section, laser.slot)
+    b = world.systems(pid, WS.OP_REPAIR, pod.section, pod.slot)
+    assert a.queued == 0 and b.queued == 1 and b.text.startswith("Queued")
+    assert "Already" in world.systems(pid, WS.OP_REPAIR, pod.section, pod.slot).text
+    run(world, int(2 * WS.REPAIR_S_PER_POINT * TICKS_PER_S) + 5)
+    assert len(st.jobs) == 1 and st.job.section == pod.section
+    msgs = texts(world.drain(pid))
+    assert any(t.startswith("Repaired") for t in msgs) and any("now on" in t for t in msgs)
+
+
+def test_a_repair_plate_once_paid_stays_paid(world):
+    """Switching jobs used to lose the plate a repair had taken."""
+    pid, s = pilot(world)
+    undock(world, pid, s)
+    world.step()
+    laser, pod = weapon(s, P_.LASER), weapon(s, P_.ROCKET_POD)
+    for w in (laser, pod):
+        s.hull.module_at(w.section, w.slot).hp -= 3
+    s.cargo[ItemId.STEEL] = 1
+    world.systems(pid, WS.OP_REPAIR, laser.section, laser.slot)
+    run(world, 3)                                   # the plate goes in
+    assert not s.cargo.get(ItemId.STEEL)
+    world.systems(pid, WS.OP_STOP)
+    m = world.systems(pid, WS.OP_REPAIR, laser.section, laser.slot)
+    assert m.text.startswith("Repairing")           # no plates, but the credit is there
+    hp = s.hull.module_at(laser.section, laser.slot)
+    run(world, int(3 * WS.REPAIR_S_PER_POINT * TICKS_PER_S) + 2)
+    assert hp.hp == pytest.approx(hp.max_hp)
+
+
+def test_a_job_waiting_for_a_dock_lets_a_repair_go_first(world):
+    pid, s = pilot(world)
+    st = world.players[pid]
+    laser, pod = weapon(s, P_.LASER), weapon(s, P_.ROCKET_POD)
+    dock(world, s)
+    world.systems(pid, WS.OP_UPGRADE, laser.section, laser.slot, StatId.DAMAGE)
+    undock(world, pid, s)
+    s.hull.module_at(pod.section, pod.slot).hp -= 1
+    s.cargo[ItemId.STEEL] = 1
+    world.systems(pid, WS.OP_REPAIR, pod.section, pod.slot)
+    world.step()
+    assert st.job.kind == WS.REPAIR
+    run(world, int(WS.REPAIR_S_PER_POINT * TICKS_PER_S) + 2)
+    assert len(st.jobs) == 1 and st.job.kind == WS.UPGRADE
+
+
+def test_the_autopilot_warps_only_as_fast_as_the_generators_carry(world):
+    """Under the old brownout an autopilot leg at warp 2 just slowed down;
+    with power failures it must not run the ship dry."""
+    pid, s = pilot(world)
+    undock(world, pid, s)
+    s.warp_set = 2.0
+    world.step()
+    n = world.sustainable_warp(s)
+    assert 1.0 <= n < 2.0                       # a Patrol carries about warp 1.4
+    world.set_course(pid, s.sx + 1, s.sy, 0xFF)
+    for _ in range(600):
+        world.step()
+        assert not s.blackout
+    assert s.warp and s.ap_warp <= n + 1e-9

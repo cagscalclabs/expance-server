@@ -1,0 +1,229 @@
+"""What ship technology does: the functions tech.py's objects refer to.
+
+A weapon's tech says *which* of these fires it (``tech.fire``) and a bolt's
+or round's tech *which* applies its hit (``tech.hit``); the simulation only
+calls them. Each takes the Sim and works through its public-ish helpers
+(rel, near, damage, ...), so a new behaviour is a new function here and a
+reference to it in tech.py / ships.py.
+
+Firing arcs: a weapon aims inside a cone (its tech's ``arc``, a half-angle)
+about the facing of the section it is mounted in: fore guns forward, port
+guns to port, dorsal guns up, and so on (:func:`mount_axis`).
+"""
+from __future__ import annotations
+
+import math
+from typing import TYPE_CHECKING
+
+from . import vec as V
+
+if TYPE_CHECKING:                                   # pragma: no cover
+    from .sim import Ship, Sim, Weapon
+
+ASSIST_DEG = 2.5          # an unlocked shot still finds a hostile this close to the facing
+SALVO_TICKS = 2           # fire at will: a round (or shot) every this many ticks
+PLASMA_BURN = 0.3         # of a plasma bolt's damage is blast; it also leaves heat:
+PLASMA_HEAT = 0.5         # heat per point of damage, into the section it hit
+DISRUPT_PIERCE = 0.5      # of a disruptor bolt passes through shields
+DISRUPT_JOLT = 0.6        # x its damage, straight into the modules of the section hit
+
+# a section's facing in body axes (fwd, right, up); sections in wire order
+SECTION_AXES = ((1.0, 0.0, 0.0), (-1.0, 0.0, 0.0), (0.0, -1.0, 0.0),
+                (0.0, 1.0, 0.0), (0.0, 0.0, 1.0), (0.0, 0.0, -1.0))
+
+
+def mount_axis(frame: V.Frame, section: int) -> V.Vec:
+    """World direction a weapon in `section` faces."""
+    return frame.to_world(SECTION_AXES[section])
+
+
+def off_axis(sim: Sim, s: Ship, section: int, o: Ship) -> tuple[float, float]:
+    """(distance, degrees off the mount's facing) of ship o from ship s."""
+    rel = sim.rel(s, o)
+    return V.length(rel), math.degrees(V.angle_between(mount_axis(s.frame, section), rel))
+
+
+def in_arc(sim: Sim, s: Ship, section: int, arc: float, o: Ship | None,
+           reach: float = math.inf) -> bool:
+    """Is o inside a weapon's arc (and within `reach`)? Its silhouette counts."""
+    if o is None or not o.in_space or not sim.near(s, o.sx, o.sy):
+        return False
+    d, ang = off_axis(sim, s, section, o)
+    if d > reach:
+        return False
+    return ang <= arc + math.degrees(math.atan2(o.radius, max(d, 1.0)))
+
+
+def weapon_reach(w: Weapon) -> float:
+    """How far a weapon can hit: an emitter's range, a round's lock range
+    (unguided rounds: their flight)."""
+    from .ships import MUNITIONS
+    if w.tech.energy_weapon:
+        return w.tech.range
+    mun = MUNITIONS.get(w.munition)
+    if mun is None:
+        return 0.0
+    return mun.lock_range if mun.guided else mun.max_speed * mun.ttl * 0.1
+
+
+def can_engage(sim: Sim, s: Ship, w: Weapon, o: Ship | None) -> bool:
+    """Weapon w could put a shot or a round on o now (arc and reach)."""
+    return o is not None and sim._hostile_to(s, o) and in_arc(
+        sim, s, w.section, w.tech.arc, o, weapon_reach(w))
+
+
+def _hostiles(sim: Sim, s: Ship):
+    for o in sim.ships.values():
+        if o is not s and o.in_space and sim._hostile_to(s, o) and sim.near(s, o.sx, o.sy):
+            yield o
+
+
+def _shot_cooldown(sim: Sim, s: Ship, w: Weapon, cooldown: float, salvo: bool) -> None:
+    """Set w's cooldown after a shot; fractions carry over (an upgraded fire
+    rate of 4.5 ticks fires every 4.5 ticks on average)."""
+    from .protocol import System
+    m = s.hull.modules[w.module_index]
+    slow = (1 if m.efficiency >= 1.0 else 2) / max(1e-3, s.eff(System.WEAPONS))
+    w.cooldown = min(0.0, w.cooldown) + (SALVO_TICKS if salvo else cooldown * slow)
+
+
+# ---- energy weapons -------------------------------------------------------------------
+
+
+def fire_emitter(sim: Sim, s: Ship, w: Weapon, salvo: bool = False) -> bool:
+    """One shot from an energy weapon: a charge from the capacitor, heat
+    into its section, a bolt from its mount. False if it cannot fire now."""
+    e = w.tech
+    if not sim._weapon_ready(s, w) or s.warp or s.capacitor < e.energy:
+        return False
+    m = s.hull.modules[w.module_index]
+    s.capacitor -= e.energy
+    _shot_cooldown(sim, s, w, e.cooldown, salvo)
+    s.hull.add_heat(m.section, e.heat)
+    s.last_fire = sim.ticks
+    emit_bolt(sim, s, w.section, e, name=sim.part_name(w.part))
+    sim._fight_shot(s, w.part)
+    return True
+
+
+def emit_bolt(sim: Sim, s: Ship, section: int, e, name: str = "laser") -> None:
+    """A bolt from the mount in `section`: at the locked target if it is in
+    the arc, else at a hostile within ASSIST_DEG of the facing, else
+    straight out along the facing (a miss)."""
+    from . import fx as FX
+    from .sim import Bolt
+    t = sim.ships.get(s.target)
+    best = t if t is not None and sim._hostile_to(s, t) and in_arc(
+        sim, s, section, e.arc, t, e.range) else None
+    if best is None:
+        best_ang = math.inf
+        for o in _hostiles(sim, s):
+            d, ang = off_axis(sim, s, section, o)
+            if d <= e.range and ang <= ASSIST_DEG + math.degrees(math.atan2(o.radius, d)) \
+                    and ang < best_ang:
+                best, best_ang = o, ang
+    muzzle = sim._muzzle(s, section)
+    team = FX.TEAM_PLAYER if s.is_player else FX.TEAM_VEX
+    bolt = Bolt(sim._alloc_id(), s.id, team, s.sx, s.sy, muzzle, mount_axis(s.frame, section),
+                0, V.ZERO, 0.0, spec=e, name=name)
+    st = sim.players.get(s.id) if s.is_player else None
+    if st is not None:
+        st.combat["shots"] += 1
+        st.combat["on_target"] += best is not None
+    if best is not None:
+        rel = sim.rel(s, best)
+        d = V.length(rel)
+        k = 0.0 if d <= e.full else min(1.0, (d - e.full) / max(1.0, e.range - e.full))
+        bolt.target = best.id
+        bolt.offset = V.mul(V.norm(rel), -best.radius * 0.6)    # the near side
+        bolt.amount = e.damage - (e.damage - e.damage_far) * k
+        # the bolt first moves next tick, the target once before that
+        # (bolts step before ships): lead from where it will be then
+        start = V.add(V.sub(rel, V.sub(muzzle, s.pos)), V.mul(best.vel, sim.TICK))
+        bolt.dir = sim._lead_dir(start, best.vel, e.speed)
+    sim.bolts[bolt.id] = bolt
+
+
+def hit_laser(sim: Sim, target: Ship, from_world: V.Vec, tech, amount: float, attacker: int,
+              name: str):
+    """Laser: all heat (thermal)."""
+    from .combat import Damage
+    return sim.damage(target, from_world, Damage(thermal=amount), attacker, name)
+
+
+def hit_plasma(sim: Sim, target: Ship, from_world: V.Vec, tech, amount: float, attacker: int,
+               name: str):
+    """Plasma: mostly heat, part blast, and it leaves the struck section hot."""
+    from .combat import Damage
+    rep = sim.damage(target, from_world, Damage(thermal=amount * (1 - PLASMA_BURN),
+                                                explosive=amount * PLASMA_BURN), attacker, name)
+    if rep is not None and not rep.flags & 0x08 and not target.hull.dead:   # (not all shielded)
+        target.hull.add_heat(rep.section, amount * PLASMA_HEAT)
+    return rep
+
+
+def hit_disruptor(sim: Sim, target: Ship, from_world: V.Vec, tech, amount: float, attacker: int,
+                  name: str):
+    """Disruptor: kinetic, half of it through the shields, and a jolt that
+    hurts the modules of the section it hits directly."""
+    from .combat import Damage
+    return sim.damage(target, from_world, Damage(kinetic=amount), attacker, name,
+                      pierce=DISRUPT_PIERCE, jolt=amount * DISRUPT_JOLT)
+
+
+# ---- launchers -----------------------------------------------------------------------
+
+
+def fire_launcher(sim: Sim, s: Ship, w: Weapon, salvo: bool = False) -> bool:
+    """One round from a launcher's magazine. False if it cannot fire now."""
+    from .ships import MUNITIONS
+    mun = MUNITIONS.get(w.munition)
+    if mun is None or not sim._weapon_ready(s, w) or s.warp or w.mag <= 0:
+        return False
+    w.mag -= 1
+    _shot_cooldown(sim, s, w, w.tech.cooldown, salvo)
+    s.last_fire = sim.ticks
+    launch_round(sim, s, w.section, w.tech.arc, mun, name=sim.part_name(w.part))
+    sim._fight_shot(s, w.part)
+    return True
+
+
+def launch_round(sim: Sim, s: Ship, section: int, arc: float, mun, name: str = "launcher"):
+    """Send a round out of the mount in `section`. A guided round locks the
+    locked target if it is in the arc and lock range, else the nearest
+    hostile there; an unguided one flies straight."""
+    from .sim import Rocket
+    target = 0
+    if mun.guided:
+        t = sim.ships.get(s.target)
+        if t is not None and sim._hostile_to(s, t) and in_arc(sim, s, section, arc, t,
+                                                              mun.lock_range):
+            target = t.id
+        else:
+            best = None
+            for o in _hostiles(sim, s):
+                if in_arc(sim, s, section, arc, o, mun.lock_range):
+                    d = sim.dist(s, o)
+                    if best is None or d < best[0]:
+                        best = (d, o.id)
+            target = best[1] if best else 0
+    axis = mount_axis(s.frame, section)
+    pos = V.add(sim._muzzle(s, section), V.mul(axis, s.radius * 0.5 + 4))
+    vel = V.add(s.vel, V.mul(axis, mun.launch_speed))
+    r = Rocket(sim._alloc_id(), s.id, s.kind, s.sx, s.sy, pos, vel, s.vel, target,
+               fuel=mun.burn, ttl=mun.ttl, trail=[(s.sx, s.sy, pos)], spec=mun, name=name)
+    sim.rockets[r.id] = r
+    return r
+
+
+def hit_warhead(sim: Sim, target: Ship, from_world: V.Vec, mun, amount: float, attacker: int,
+                name: str):
+    """A round's warhead: its casing (kinetic) and charge (explosive)."""
+    from .combat import Damage
+    return sim.damage(target, from_world, Damage(kinetic=mun.kinetic * amount,
+                                                 explosive=mun.explosive * amount), attacker, name)
+
+
+__all__ = ["ASSIST_DEG", "SALVO_TICKS", "SECTION_AXES", "can_engage", "emit_bolt",
+           "fire_emitter", "fire_launcher", "hit_disruptor", "hit_laser", "hit_plasma",
+           "hit_warhead", "in_arc", "launch_round", "mount_axis", "off_axis", "weapon_reach"]

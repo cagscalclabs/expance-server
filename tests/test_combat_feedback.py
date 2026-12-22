@@ -208,7 +208,7 @@ def test_a_round_homing_on_you_sets_off_one_alert(world):
     v = world.spawn_vex(s.sx, s.sy, ahead(s, 3_000))
     v.frame = V.Frame(V.sub(s.pos, v.pos))
     v.target = pid
-    world._launch_rocket(v, SH.LAUNCHERS[SH.PartId.ROCKET_POD])
+    world._launch_rocket(v, SH.MUNITIONS[SH.AMMO[SH.PartId.ROCKET_POD]])
     world._step_incoming()
     alerts = [m for m in world.drain(pid) if isinstance(m, P.Msg) and m.channel == Channel.ALERT]
     assert len(alerts) == 1 and alerts[0].text.startswith("Incoming homing rocket")

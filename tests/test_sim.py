@@ -14,7 +14,8 @@ from expance_server import view as VW
 from expance_server.combat import DK_SHIELDED, Damage
 from expance_server.galaxy import HOME, LS, SECTOR_HALF, SECTOR_M, Galaxy
 from expance_server.protocol import (Action, AssetFormat, AssetTag, BodyKind, ContactKind,
-                                     Controls, CreditReason, EventKind, StatusFlags, System,
+                                     Channel, Controls, CreditReason, EventKind, StatusFlags,
+                                     StatusFlags2, System,
                                      WarpDrop)
 from expance_server.ships import C, PartId, Section
 
@@ -412,7 +413,7 @@ def test_power_levels_scale_draw(world):
     assert s.levels[System.SENSORS] == 0 and s.levels[System.LIFE] == S.LEVEL_MAX
 
 
-def test_capacitor_buffers_then_brownout(world):
+def test_capacitor_buffers_then_blackout(world):
     clear_vex(world)
     pid, s = pilot(world)
     undock(world, pid, s)
@@ -421,20 +422,30 @@ def test_capacitor_buffers_then_brownout(world):
     assert s.warp
     world.step()
     assert s.ratio == 1.0 and s.capacitor < s.hull.stats.capacitor
-    run(world, 300)
-    assert s.capacitor == 0.0 and s.ratio < 1.0
-    assert world.status_msg(pid).flags & StatusFlags.BROWNOUT
-    assert s.speed < 4 * C * 0.99            # browned-out warp factor
-    assert 10 <= world.status_msg(pid).warp_now < 20
-    pw = world.power_msg(pid)
-    assert pw.demand > pw.gen and pw.systems[System.SENSORS].supplied < 100
-    # the pilot sheds load and eases off the warp factor
-    for sys_ in (System.SENSORS, System.WEAPONS, System.RCS, System.COOLING):
-        world.set_power(pid, sys_, 0)
-    s.warp_set = 1.5
-    run(world, 3)
-    assert s.ratio == 1.0
-    assert not world.status_msg(pid).flags & StatusFlags.BROWNOUT
+    world.drain(pid)
+    for _ in range(600):
+        world.step()
+        if s.blackout:
+            break
+    # out of power: dead in the water, out of warp, coasting at sublight
+    assert s.blackout and s.ratio == 0.0 and not s.warp and s.shield == 0.0
+    assert s.speed <= world.sublight_rating(s) + 1e-6
+    st = world.status_msg(pid)
+    assert st.flags2 & StatusFlags2.BLACKOUT and st.flags & StatusFlags.BROWNOUT
+    assert any(isinstance(m, P.Msg) and m.channel == Channel.ALERT and "Power failure" in m.text
+               for m in world.drain(pid))
+    assert world._turn_rate(s) == 0.0
+    heading, vel = s.frame.fwd, s.vel
+    world.step()
+    assert s.frame.fwd == heading and s.vel == vel                  # no turning, no thrust
+    # the generators refill the capacitor; at 25 % everything comes back
+    for _ in range(3000):
+        world.step()
+        if not s.blackout:
+            break
+    assert not s.blackout and s.capacitor >= 0.25 * s.hull.stats.capacitor - 1e-6
+    assert any(isinstance(m, P.Msg) and "Power restored" in m.text for m in world.drain(pid))
+    assert not world.status_msg(pid).flags2 & StatusFlags2.BLACKOUT
 
 
 def test_damaged_generator_produces_less(world):
@@ -1114,7 +1125,7 @@ def test_longscan_radius_depends_on_sensors(world):
     ls = world.drain(pid)[0]
     assert isinstance(ls, P.LongScan) and len(ls.entries) == 25     # r = 2
     home = next(e for e in ls.entries if (e.sx, e.sy) == HOME)
-    assert home.stations >= 1 and home.hostiles >= 2
+    assert home.stations >= 1 and home.hostiles >= 1    # (one per post until reinforced)
     s.scan_cd = 0
     world.set_power(pid, System.SENSORS, 2)
     world.request_scan(pid)
@@ -1514,10 +1525,15 @@ def test_buy_and_sell_rockets_when_docked(world):
     assert m.text.startswith("Bought 5") and s.cargo == {SH.ItemId.ROCKET: 5}
     assert st.credits == c0 - 5 * 50 and m.credits == st.credits
     assert (m.hold_kg, m.cargo_kg) == (SH.HOLD_KG, 300)
-    row = m.items[0]
-    assert [r.item for r in m.items] == list(SH.ITEMS) + [     # every item is for sale,
-        SH.MODULE_ITEM | p for p in SH.STATION_MODULES] + [      # then the modules,
-        SH.PRACTICE_ITEM]                                         # then practice
+    # every item, module and service is for sale, grouped by category
+    assert sorted(r.item for r in m.items) == sorted(list(SH.ITEMS) + [
+        SH.MODULE_ITEM | p for p in SH.STATION_MODULES] + [SH.PRACTICE_ITEM])
+    cats = [r.cat for r in m.items]
+    assert cats == sorted(cats) and cats[-1] == SH.ItemCat.SERVICES
+    assert all(r.cat == SH.ITEMS[r.item].cat for r in m.items if r.item in SH.ITEMS)
+    assert all(r.cat == SH.ItemCat.MODULES for r in m.items if r.item & SH.MODULE_ITEM
+               and r.item != SH.PRACTICE_ITEM)
+    row = next(r for r in m.items if r.item == SH.ItemId.ROCKET)
     assert (row.have, row.mass_kg, row.price, row.sell) == (5, 60, 50, 25)
     assert row.max_buy == (SH.HOLD_KG - 300) // 60
     m = world.trade(pid, SH.ItemId.ROCKET, -2)
@@ -1525,7 +1541,8 @@ def test_buy_and_sell_rockets_when_docked(world):
     assert st.credits == c0 - 250 + 50
     # the hold limits how many fit; the wallet limits what you can pay for
     m = world.trade(pid, SH.ItemId.ROCKET, 10_000)
-    assert SH.cargo_kg(s.cargo) <= SH.HOLD_KG and m.items[0].max_buy == 0
+    assert SH.cargo_kg(s.cargo) <= SH.HOLD_KG and next(
+        r for r in m.items if r.item == SH.ItemId.ROCKET).max_buy == 0
     assert "full" in world.trade(pid, SH.ItemId.ROCKET, 1).text
     world.trade(pid, SH.ItemId.ROCKET, -10_000)
     st.credits = 10
@@ -1623,7 +1640,85 @@ def test_a_post_spawns_only_when_a_pilot_comes_near(world):
     s.pos = V.add(g.pos, (world.wake_range(s) * 0.5, 0.0, 0.0))
     run(world, S.VEX_WAKE_TICKS)
     assert key in world.posts
-    assert len([v for v in world.ships.values() if v.garrison == key]) == g.count
+    assert len([v for v in world.ships.values() if v.garrison == key]) == 1   # one at first
+    assert world.reinforce[key] > world.ticks
+
+
+def post_near(world, cap=4):
+    """A pilot parked at the home garrison (its cap raised to `cap`), which
+    wakes with one Vex."""
+    import dataclasses
+    real = world.galaxy.sector
+    info = real(*HOME)
+    big = dataclasses.replace(info, garrisons=(dataclasses.replace(info.garrisons[0], count=cap),)
+                              + info.garrisons[1:])
+    world.galaxy.sector = lambda sx, sy: big if (sx, sy) == HOME else real(sx, sy)
+    pid, s = pilot(world)
+    g = big.garrisons[0]
+    key = (HOME[0], HOME[1], g.body)
+    s.docked = None
+    s.pos = V.add(g.pos, (world.wake_range(s) * 0.5, 0.0, 0.0))
+    s.vel = V.ZERO
+    world._wake_vex()
+    return pid, s, g, key
+
+
+def mine(world, key):
+    return [v for v in world.ships.values() if v.garrison == key and not v.destroyed]
+
+
+@pytest.mark.parametrize("rolls,expect", [((0.0, 0.0, 0.0), 4), ((0.0, 0.99), 2),
+                                          ((0.99,), 1), ((0.0, 0.3), 2)])
+def test_reinforcements_come_one_at_a_time_ever_less_likely(world, rolls, expect, monkeypatch):
+    pid, s, g, key = post_near(world)
+    assert len(mine(world, key)) == 1
+    seq = iter(rolls)
+    monkeypatch.setattr(world, "_reinforce_roll",
+                        lambda alive: next(seq, 0.99) < S.VEX_REINFORCE_CHANCE[alive - 1])
+    for _ in range(len(rolls) + 1):
+        world.ticks = world.reinforce.get(key, world.ticks)
+        world._step_reinforce(world._pilots_in_space())
+    assert len(mine(world, key)) == min(expect, g.count)
+    assert key not in world.reinforce or len(mine(world, key)) < g.count
+
+
+def test_no_reinforcement_roll_while_nobody_is_near(world, monkeypatch):
+    pid, s, g, key = post_near(world)
+    monkeypatch.setattr(world, "_reinforce_roll", lambda alive: True)
+    s.pos = V.add(g.pos, (world.wake_range(s) * 3, 0.0, 0.0))
+    world.ticks = world.reinforce[key]
+    world._step_reinforce(world._pilots_in_space())
+    assert len(mine(world, key)) == 1 and key in world.reinforce     # it waits
+
+
+def test_a_lost_vex_reopens_the_chain(world, monkeypatch):
+    pid, s, g, key = post_near(world)
+    monkeypatch.setattr(world, "_reinforce_roll", lambda alive: False)   # every roll fails
+    world.ticks = world.reinforce[key]
+    world.spawn_vex(HOME[0], HOME[1], g.pos, garrison=key)    # two there
+    world._step_reinforce(world._pilots_in_space())
+    assert key not in world.reinforce                         # the chain is over
+    v = mine(world, key)[0]
+    kill(world, v, pid, s)
+    assert key in world.reinforce                             # one down: it may call another
+    monkeypatch.setattr(world, "_reinforce_roll", lambda alive: alive == 1)
+    world.ticks = world.reinforce[key]
+    world._step_reinforce(world._pilots_in_space())
+    assert len(mine(world, key)) == 2
+
+
+def test_garrison_sizes_come_out_mostly_one():
+    """The chain's odds: 1 all but always, 2 sometimes, 3 rarely, 4 almost never."""
+    import random as R
+    r, counts = R.Random(1), [0] * 6
+    for _ in range(20000):
+        n = 1
+        while n <= len(S.VEX_REINFORCE_CHANCE) and r.random() < S.VEX_REINFORCE_CHANCE[n - 1]:
+            n += 1
+        counts[min(n, 5)] += 1
+    share = [c / 20000 for c in counts]
+    assert share[1] > 0.6 and 0.2 < share[2] < 0.3 and 0.05 < share[3] < 0.12
+    assert share[4] < 0.015 and share[5] < 0.002
 
 
 def test_a_vex_nobody_is_near_stops_and_wakes_when_one_comes(world):
@@ -1648,5 +1743,5 @@ def test_a_vex_nobody_is_near_stops_and_wakes_when_one_comes(world):
 def test_unspawned_posts_still_count(world):
     pid, s = pilot(world)
     info = world.galaxy.sector(*HOME)
-    assert world.unspawned_vex(*HOME) == sum(g.count for g in info.garrisons)
+    assert world.unspawned_vex(*HOME) == sum(min(1, g.count) for g in info.garrisons)
     assert world.players[pid].mission is not None   # patrol orders to a post not spawned yet

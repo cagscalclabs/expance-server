@@ -118,11 +118,12 @@ def test_alpha_garrison_respawns_only_when_nobody_is_near(alpha):
     run(alpha, 3)
     assert not [o for o in alpha.ships.values() if o.garrison == (HOME[0], HOME[1], g.body)]
     undock_to(alpha, s, info.stations()[0][1].pos)                 # gone home
-    for _ in range(g.count):                                       # one per timer
-        alpha.vex_timers[HOME] = 1
-        run(alpha, 1)
+    alpha.vex_timers[HOME] = 1
+    run(alpha, 1)
+    # back to its one Vex; more come only as reinforcements
     assert len([o for o in alpha.ships.values()
-                if o.garrison == (HOME[0], HOME[1], g.body)]) == g.count
+                if o.garrison == (HOME[0], HOME[1], g.body)]) == 1
+    assert (HOME[0], HOME[1], g.body) in alpha.reinforce
 
 
 def test_galaxy_world_is_pve():
@@ -200,8 +201,9 @@ def test_nine_weapon_and_defence_types():
     for spec in SH.LASERS.values():
         assert spec.energy > 0 and spec.thermal >= spec.thermal_far > 0 and spec.range > spec.full
     for pid, spec in SH.LAUNCHERS.items():
-        assert spec.item in SH.ITEMS and SH.AMMO[pid] == spec.item
-        assert spec.mag > 0 and spec.kinetic + spec.explosive > 0
+        mun = SH.MUNITIONS[SH.AMMO[pid]]
+        assert mun.item in SH.ITEMS and mun.family == spec.family
+        assert spec.mag > 0 and mun.kinetic + mun.explosive > 0
     for spec in SH.SHIELDS.values():
         assert spec.pool > 0 and spec.recharge > 0 and spec.draw > 0
 
@@ -226,7 +228,7 @@ def test_each_launcher_fires_its_own_round(alpha, part):
     spec = SH.LAUNCHERS[part]
     assert alpha._fire(sa, w) and w.mag == 0 and w.cooldown >= spec.cooldown
     (r,) = alpha.rockets.values()
-    assert r.spec is spec
+    assert r.spec is SH.MUNITIONS[SH.AMMO[part]]
 
 
 @pytest.mark.parametrize("part", list(SH.LASERS))

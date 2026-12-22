@@ -16,6 +16,7 @@ from .protocol import DEFAULT_PORT, MAX_STR, is_valid_text
 from .raster import BACKENDS
 from .render_pool import MAX_WORKERS, cpu_limit, default_workers, memory_limit
 from .session import DEFAULT_MOTD, GameServer
+from .webmap import DELAY as MAP_DELAY, MapFeed
 
 
 # Every flag but --host/--port/--http-port can also come from the environment
@@ -88,8 +89,10 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
                    default=dflt("OIDC_TOKEN_AUTH_METHOD", "client_secret_basic"),
                    choices=AUTH_METHODS)
     o.add_argument("--oidc-scope", default=dflt("OIDC_SCOPE", DEFAULT_SCOPE),
-                   help="scopes requested; offline_access gets a refresh token, so a "
-                        "calculator stays signed in (default %(default)s)")
+                   help="scopes requested (default %(default)s); staying signed in is "
+                        "the server's own saved sign-in, so no refresh token is needed. "
+                        "The client secret also protects saved sign-ins: changing it "
+                        "signs every calculator out")
     p.add_argument("--log-level", default=dflt("LOG_LEVEL", "INFO"),
                    choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -150,15 +153,19 @@ async def amain(args: argparse.Namespace) -> None:
     else:
         log.warning("sign-in is OFF (no EXPANCE_OIDC_ISSUER): anyone can play as any "
                     "callsign. Use this only for local development.")
-    web = None
+    web = map_task = None
     if not args.no_http:
         info = W.SiteInfo(operator=args.site_operator, contact_email=args.contact_email,
                           dmca_agent=args.dmca_agent, game_port=args.game_port or port,
                           game_host=(args.game_host
                                      or urllib.parse.urlsplit(args.site_url).hostname or ""))
-        web = W.WebServer(W.Site(info, args.data_dir, server.web_status))
+        feed = MapFeed(server.sim, args.world)
+        map_task = asyncio.create_task(feed.run())
+        web = W.WebServer(W.Site(info, args.data_dir, server.web_status,
+                                 world_map=feed.body))
         hport = await web.start(args.host, args.http_port)
-        log.info("website on %s:%d", args.host, hport)
+        log.info("website on %s:%d (world map %d s behind the game)", args.host, hport,
+                 MAP_DELAY)
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -168,6 +175,8 @@ async def amain(args: argparse.Namespace) -> None:
             pass
     await stop.wait()
     log.info("shutting down")
+    if map_task is not None:
+        map_task.cancel()
     if web is not None:
         await web.stop()
     await server.stop()

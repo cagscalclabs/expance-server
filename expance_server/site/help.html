@@ -1,0 +1,421 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Help — ExpanCE</title>
+  <meta name="description" content="ExpanCE user's guide: installing the game and lwIP-CE, controls, the map, ships, modules, weapons, damage and shields.">
+  <link rel="stylesheet" href="/doc.css">
+</head>
+<body>
+<div class="universe" aria-hidden="true"></div>
+<header class="topbar"><nav class="shell nav" aria-label="Main navigation">
+  <a class="brand" href="/" aria-label="ExpanCE home"><span class="brand-icon" aria-hidden="true"></span><span><span class="brand-name">EXPAN<span>CE</span></span><span class="brand-sub">DEEP SPACE COMBAT & EXPLORATION</span></span></a>
+  <div class="navlinks"><a href="/map">World Map</a><a href="/help" aria-current="page">Help</a><a href="/legal">Legal</a></div>
+</nav></header>
+<main class="shell page" id="top">
+  <div class="page-head">
+    <div class="section-num">Help // pilot's guide</div>
+    <h1>Pilot's guide</h1>
+    <p class="deck">How to install ExpanCE on your calculator and connect to a server, every key on every screen, and the numbers behind ships, modules, weapons, damage and shields. The stat tables come straight from this server's game data, so they match what you fly.</p>
+  </div>
+
+  <div class="legal">
+    <nav class="toc" aria-labelledby="toc-h">
+      <h2 id="toc-h">Contents</h2>
+      <ol>
+        <li><a href="#start">1. Getting started</a>
+          <ol>
+            <li><a href="#start-need">What you need</a></li>
+            <li><a href="#start-install">Installing</a></li>
+            <li><a href="#start-connect">Connecting</a></li>
+            <li><a href="#start-signin">Signing in</a></li>
+            <li><a href="#start-assets">Your own ship art</a></li>
+          </ol></li>
+        <li><a href="#controls">2. Controls</a>
+          <ol>
+            <li><a href="#controls-flight">Flight</a></li>
+            <li><a href="#controls-menus">Title, servers, connect</a></li>
+            <li><a href="#controls-shipyard">Shipyard</a></li>
+            <li><a href="#controls-map">Map</a></li>
+            <li><a href="#controls-power">Power</a></li>
+            <li><a href="#controls-supplies">Supplies</a></li>
+            <li><a href="#controls-systems">Systems and parts</a></li>
+            <li><a href="#controls-text">Typing text</a></li>
+          </ol></li>
+        <li><a href="#flying">3. Flying</a>
+          <ol>
+            <li><a href="#flying-hud">The HUD</a></li>
+            <li><a href="#flying-speed">Speed and warp</a></li>
+            <li><a href="#flying-dock">Docking and orbit</a></li>
+            <li><a href="#flying-power">Power</a></li>
+          </ol></li>
+        <li><a href="#map">4. The map</a>
+          <ol>
+            <li><a href="#map-chart">Sector chart</a></li>
+            <li><a href="#map-tactical">Tactical</a></li>
+            <li><a href="#map-galaxy">Galaxy grid and scans</a></li>
+            <li><a href="#map-web">The world map on this site</a></li>
+          </ol></li>
+        <li><a href="#ships">5. Ships</a>
+          <ol>
+            <li><a href="#ships-frames">Hull frames</a></li>
+            <li><a href="#ships-templates">Templates</a></li>
+            <li><a href="#ships-rules">Building rules</a></li>
+          </ol></li>
+        <li><a href="#modules">6. Modules</a>
+          <ol>
+            <li><a href="#modules-list">Every part</a></li>
+            <li><a href="#modules-upgrades">Upgrades</a></li>
+          </ol></li>
+        <li><a href="#weapons">7. Weapons</a>
+          <ol>
+            <li><a href="#weapons-energy">Energy weapons</a></li>
+            <li><a href="#weapons-launchers">Launchers</a></li>
+            <li><a href="#weapons-rounds">Rounds</a></li>
+            <li><a href="#weapons-aim">Aiming and firing</a></li>
+          </ol></li>
+        <li><a href="#damage">8. Damage</a>
+          <ol>
+            <li><a href="#damage-where">Where a hit lands</a></li>
+            <li><a href="#damage-types">Damage types</a></li>
+            <li><a href="#damage-heat">Heat</a></li>
+            <li><a href="#damage-modules">Modules, breaches, the keel</a></li>
+          </ol></li>
+        <li><a href="#shields">9. Shields</a></li>
+        <li><a href="#workshop">10. Alloys and the workshop</a></li>
+        <li><a href="#economy">11. Credits and supplies</a></li>
+        <li><a href="#world">12. The Vex and the world</a></li>
+      </ol>
+    </nav>
+
+    <div class="doc">
+      <!-- ============================================================ 1 -->
+      <section class="part" id="start" aria-labelledby="start-h">
+        <header><h2 id="start-h">Getting started</h2><span>01</span></header>
+
+        <h3 id="start-need">What you need</h3>
+        <ul>
+          <li>A <strong>TI-84 Plus CE</strong> or <strong>TI-84 Plus CE Python</strong>, or the CEbox emulator.</li>
+          <li>A <strong>USB Ethernet adapter</strong> that lwIP-CE supports, plugged into the calculator's USB port with an adapter cable, on a wired network that hands out addresses by DHCP. In CEbox, attach the emulated adapter instead (<code>usb_attach device:"ethernet"</code>).</li>
+          <li>About <strong>16 KB of free RAM</strong> while you play. The game keeps its sprite cache in a temporary variable, so archive any large programs or lists first.</li>
+        </ul>
+
+        <h3 id="start-install">Installing</h3>
+        <p>Send the files to the calculator with TI Connect CE or TiLP. Install them in this order:</p>
+        <ol class="steps">
+          <li><strong>The CE C libraries.</strong> Download <code>clibs.8xg</code> from the <a href="https://github.com/CE-Programming/libraries/releases/latest" target="_blank" rel="noopener">CE-Programming libraries releases&nbsp;↗</a> and send it. It contains LibLoad, graphx, keypadc and fileioc, which the game needs.</li>
+          <li><strong>lwIP-CE</strong>, the calculator's network stack. Get it from the <a href="https://github.com/cagscalclabs/lwip-ce/releases" target="_blank" rel="noopener">lwIP-CE releases on GitHub&nbsp;↗</a> (the <a href="https://cagscalclabs.github.io/lwip-ce/getting-started.html" target="_blank" rel="noopener">getting-started guide&nbsp;↗</a> walks through it). Send <code>lwip.8xv</code>, the installer <code>lwIPINST.8xp</code> and every <code>LWIP.*.8xv</code> file from the release, run the installer, and wait for <em>Successfully installed</em>. Use the latest release: the game checks its sign-in with lwIP-CE's built-in cryptography.</li>
+          <li><strong>ExpanCE.</strong> Download <code>EXPANCE.8xp</code> from the <a href="https://github.com/cagscalclabs/expance-client/releases/tag/expance-dev" target="_blank" rel="noopener">latest client build&nbsp;↗</a> and send it to the archive, then run <code>EXPANCE</code>. If lwIP-CE is missing, LibLoad says so and the game won't start.</li>
+        </ol>
+        <div class="callout"><p>Server and client must speak the same protocol version. If the game says <em>VERSION MISMATCH</em>, download the latest client build.</p></div>
+
+        <h3 id="start-connect">Connecting</h3>
+        <p>On the title screen choose <strong>Connect to server</strong>, then <strong>+ New server</strong>. Fill in the three fields and press <kbd>enter</kbd>:</p>
+        <ul>
+          <li><strong>Host:</strong> <code>{{game_host}}</code></li>
+          <li><strong>Port:</strong> <code>{{game_port}}</code></li>
+          <li><strong>Callsign:</strong> 1 to 16 characters. Everyone else sees it, so don't use your real name.</li>
+        </ul>
+        <p>The game remembers the last five servers you joined, with your callsign, most recent first. Next time, pick one from the list. <kbd>del</kbd> on a server forgets it and its saved sign-in.</p>
+
+        <h3 id="start-signin">Signing in</h3>
+        <p>Servers that have accounts ask you to sign in the first time. The calculator shows a web address and a short code. Open the address on a phone or computer, sign in, and type the code. The game carries on by itself as soon as you have.</p>
+        <p>After that the calculator keeps a <strong>saved sign-in</strong> for that server, so later visits skip the code. It lasts 30 days from the last time you used it. Your callsign is tied to your account: nobody else can fly as you.</p>
+
+        <h3 id="start-assets">Your own ship art</h3>
+        <p>You can bring your own ship model and colours in an asset pack, an AppVar named <code>EXPASSET</code>. The game loads it at start (the title screen shows how many assets it accepted) and uploads it when you connect. The pack can only change <strong>your own ship</strong> (a solid mesh, a wireframe model or a 64 × 64 texture) and <strong>your palette</strong>. Pilots near you see your ship; only you see your palette. Stations, planets and the Vex always use the default art. You must have the rights to whatever you upload: see <a href="/legal#content">User-Generated Content</a>.</p>
+        <a class="top" href="#top">↑ Back to top</a>
+      </section>
+
+      <!-- ============================================================ 2 -->
+      <section class="part" id="controls" aria-labelledby="controls-h">
+        <header><h2 id="controls-h">Controls</h2><span>02</span></header>
+        <p>Keys are named as they are printed on the calculator. <kbd>X,T,θ,n</kbd> is the key under <kbd>alpha</kbd>; <kbd>×</kbd> is the multiply key.</p>
+
+        <h3 id="controls-flight">Flight</h3>
+        <div class="tablewrap"><table class="keys"><thead><tr><th>Key</th><th>What it does</th></tr></thead><tbody>
+          <tr><td><kbd>▲</kbd> <kbd>▼</kbd></td><td>Pitch: <kbd>▲</kbd> is nose up.</td></tr>
+          <tr><td><kbd>◀</kbd> <kbd>▶</kbd></td><td>Yaw left and right.</td></tr>
+          <tr><td><kbd>4</kbd> <kbd>6</kbd></td><td>Roll left and right.</td></tr>
+          <tr><td><kbd>+</kbd> <kbd>−</kbd></td><td>Set speed up or down a step (hold to repeat). In warp: the warp factor, in 0.1 steps.</td></tr>
+          <tr><td><kbd>×</kbd></td><td>Engage or drop warp.</td></tr>
+          <tr><td><kbd>del</kbd></td><td>All stop (also drops warp and cancels the autopilot).</td></tr>
+          <tr><td><kbd>2nd</kbd></td><td>Fire the selected weapon group (hold to keep firing). After you come back from another screen, release it once first, so a key held on a menu never fires.</td></tr>
+          <tr><td><kbd>mode</kbd></td><td>Next weapon group.</td></tr>
+          <tr><td><kbd>X,T,θ,n</kbd></td><td>Next target, nearest first.</td></tr>
+          <tr><td><kbd>alpha</kbd></td><td><strong>Fire at will</strong>: every weapon that has your locked target in its arc empties at it (see <a href="#weapons-aim">Aiming and firing</a>).</td></tr>
+          <tr><td><kbd>zoom</kbd></td><td>Switch between the chase camera and the cockpit.</td></tr>
+          <tr><td><kbd>y=</kbd></td><td>Dock at a station or orbit a planet when you are in range; again to leave orbit. Docked: open the station's Supplies.</td></tr>
+          <tr><td><kbd>graph</kbd></td><td>The map.</td></tr>
+          <tr><td><kbd>trace</kbd></td><td>The power screen.</td></tr>
+          <tr><td><kbd>window</kbd></td><td>Systems, the ship's workshop (not during a fight).</td></tr>
+          <tr><td><kbd>clear</kbd></td><td>Sign off. Your ship stays where you left it.</td></tr>
+        </tbody></table></div>
+
+        <h3 id="controls-menus">Title, servers, connect</h3>
+        <div class="tablewrap"><table class="keys"><thead><tr><th>Screen</th><th>Keys</th></tr></thead><tbody>
+          <tr><td>Title</td><td><kbd>▲</kbd> <kbd>▼</kbd> and <kbd>enter</kbd>, or <kbd>1</kbd> connect, <kbd>2</kbd> quit. <kbd>clear</kbd> quits.</td></tr>
+          <tr><td>Servers</td><td><kbd>▲</kbd> <kbd>▼</kbd> choose, <kbd>enter</kbd> opens the connect form with that server, <kbd>del</kbd> forgets the highlighted server, <kbd>clear</kbd> goes back.</td></tr>
+          <tr><td>Connect</td><td><kbd>▲</kbd> <kbd>▼</kbd> switch field (host, port, callsign), <kbd>alpha</kbd> switches between letters and digits (the port takes digits only), <kbd>del</kbd> erases, <kbd>clear</kbd> empties the field (or goes back if it is already empty), <kbd>enter</kbd> connects.</td></tr>
+          <tr><td>Connecting, signing in</td><td><kbd>clear</kbd> cancels.</td></tr>
+          <tr><td>Notices</td><td>A disconnect or refusal: <kbd>enter</kbd> back to the connect screen, <kbd>clear</kbd> to the title. A message from the server: <kbd>enter</kbd> or <kbd>clear</kbd> closes it.</td></tr>
+        </tbody></table></div>
+
+        <h3 id="controls-shipyard">Shipyard</h3>
+        <div class="tablewrap"><table class="keys"><thead><tr><th>Key</th><th>What it does</th></tr></thead><tbody>
+          <tr><td><kbd>▲</kbd> <kbd>▼</kbd></td><td>Pick a row: the template, the hull frame, then one row per slot.</td></tr>
+          <tr><td><kbd>◀</kbd> <kbd>▶</kbd></td><td>Change it. A slot only offers parts that are allowed in its section.</td></tr>
+          <tr><td><kbd>del</kbd></td><td>Empty the slot.</td></tr>
+          <tr><td><kbd>enter</kbd></td><td>Commission and launch. The header shows your credits and what launching costs or refunds.</td></tr>
+          <tr><td><kbd>clear</kbd></td><td>Sign off (or, in a refit at a station, go back).</td></tr>
+        </tbody></table></div>
+        <p>The stats and the server's verdict update as you edit.</p>
+
+        <h3 id="controls-map">Map</h3>
+        <div class="tablewrap"><table class="keys"><thead><tr><th>View</th><th>Keys</th></tr></thead><tbody>
+          <tr><td>Everywhere on the map</td><td><kbd>2nd</kbd> long-range scan, <kbd>del</kbd> cancel the autopilot course, <kbd>trace</kbd> power, <kbd>graph</kbd> or <kbd>clear</kbd> back to flight.</td></tr>
+          <tr><td>Sector chart</td><td><kbd>▲</kbd> <kbd>▼</kbd> pick a body, <kbd>+</kbd> <kbd>−</kbd> zoom, <kbd>enter</kbd> autopilot to the body, <kbd>◀</kbd> <kbd>▶</kbd> switch to Tactical, <kbd>mode</kbd> galaxy grid.</td></tr>
+          <tr><td>Tactical</td><td><kbd>▲</kbd> <kbd>▼</kbd> pick a ship, <kbd>alpha</kbd> lock it as your target, <kbd>enter</kbd> lock and intercept it, <kbd>X,T,θ,n</kbd> lock and follow it, <kbd>+</kbd> <kbd>−</kbd> zoom, <kbd>◀</kbd> <kbd>▶</kbd> back to the sector chart.</td></tr>
+          <tr><td>Galaxy grid</td><td>Arrows move the cursor (<kbd>▲</kbd> is +y), <kbd>enter</kbd> autopilot to that sector's centre, <kbd>mode</kbd> back to the chart.</td></tr>
+        </tbody></table></div>
+
+        <h3 id="controls-power">Power</h3>
+        <p><kbd>▲</kbd> <kbd>▼</kbd> pick a system, <kbd>◀</kbd> <kbd>▶</kbd> set its level from 0 to 10 (life support is fixed), <kbd>enter</kbd> everything to 10, <kbd>del</kbd> all stop, <kbd>graph</kbd> the map, <kbd>trace</kbd> or <kbd>clear</kbd> back to flight.</p>
+
+        <h3 id="controls-supplies">Supplies (docked, <kbd>y=</kbd>)</h3>
+        <p><kbd>▲</kbd> <kbd>▼</kbd> pick an item, <kbd>▶</kbd> buy one, <kbd>◀</kbd> sell one, <kbd>enter</kbd> buy as many as fit and you can afford, <kbd>del</kbd> sell all of it, <kbd>window</kbd> refit the ship in the shipyard, <kbd>y=</kbd> or <kbd>clear</kbd> back. For the free practice drone, <kbd>▶</kbd> books one and <kbd>◀</kbd> cancels it.</p>
+
+        <h3 id="controls-systems">Systems and parts (<kbd>window</kbd>)</h3>
+        <div class="tablewrap"><table class="keys"><thead><tr><th>Screen</th><th>Keys</th></tr></thead><tbody>
+          <tr><td>Systems</td><td><kbd>▲</kbd> <kbd>▼</kbd> pick a row (the hull, then each part), <kbd>◀</kbd> <kbd>▶</kbd> the alloy to rebuild it in, <kbd>enter</kbd> repair, <kbd>2nd</kbd> rebuild in that alloy, <kbd>del</kbd> stop the current job, <kbd>+</kbd> fit a hardpoint kit to the row's section, <kbd>stat</kbd> the part's stats, <kbd>window</kbd> refit (docked) or back, <kbd>clear</kbd> back.</td></tr>
+          <tr><td>Part (<kbd>stat</kbd>)</td><td><kbd>▲</kbd> <kbd>▼</kbd> pick an upgrade or, on a launcher, a round it can fire. <kbd>enter</kbd> orders the upgrade (docked) or loads the round. <kbd>stat</kbd> or <kbd>clear</kbd> back.</td></tr>
+        </tbody></table></div>
+        <p>Jobs queue on the server and keep running when you close the screen; the console tells you when each one finishes.</p>
+
+        <h3 id="controls-text">Typing text</h3>
+        <p>The host field types lowercase letters and the callsign capitals. Letters use the green alpha legends printed above the keys: <kbd>math</kbd> is A, <kbd>apps</kbd> B, <kbd>prgm</kbd> C, and so on to <kbd>2</kbd> for Z. In letter mode <kbd>0</kbd> types a space and <kbd>.</kbd> types a colon. In digit mode the number keys type themselves, <kbd>.</kbd> is a dot and <kbd>,</kbd> a colon. <kbd>(−)</kbd> types a hyphen in both modes.</p>
+        <a class="top" href="#top">↑ Back to top</a>
+      </section>
+
+      <!-- ============================================================ 3 -->
+      <section class="part" id="flying" aria-labelledby="flying-h">
+        <header><h2 id="flying-h">Flying</h2><span>03</span></header>
+
+        <h3 id="flying-hud">The HUD</h3>
+        <div class="tablewrap"><table class="keys"><thead><tr><th>Where</th><th>Shows</th></tr></thead><tbody>
+          <tr><td>Left</td><td>Damage diagram: fore at the top, then port, dorsal, ventral and starboard, aft at the bottom. The fill colour is structure, the border is heat, and an orange bar means that section's armor is gone. Below it, <strong>Hull %</strong>.</td></tr>
+          <tr><td>Row 1</td><td>Your weapon groups. The selected one is boxed, with a ready bar under it.</td></tr>
+          <tr><td>Row 2</td><td><strong>Speed</strong> now (in warp, the warp factor and speed in c) and the <strong>Set</strong> speed you are heading for.</td></tr>
+          <tr><td>Row 3</td><td><strong>Energy</strong> (the capacitor) and <strong>Shields</strong>.</td></tr>
+          <tr><td>Row 4</td><td><strong>Ammo</strong> ready in the selected launcher type, "+N" rounds in the hold, and the most urgent status: NO POWER, Fire at will, Low power, Overheat, Docked, Orbit, Autopilot.</td></tr>
+          <tr><td>Right</td><td>Radar, forward up.</td></tr>
+        </tbody></table></div>
+        <p>Hits on you scroll in red ("Laser hit, fore"), hits you land in light blue, alerts in orange. The crosshair turns red while the selected weapon has a firing solution. When a fight goes quiet for 10 seconds you get a summary: time, shots, hits, accuracy, damage each way and kills.</p>
+
+        <h3 id="flying-speed">Speed and warp</h3>
+        <p><kbd>+</kbd> and <kbd>−</kbd> step the set speed up a ladder (10, 25, 50, 100 m/s … 1, 10, 100, 1000 km/s …) up to your engine's rating. The ship accelerates toward it along its nose.</p>
+        <p><kbd>×</kbd> engages <strong>warp</strong>. Warp factor N moves you at 2<sup>N</sup> times the speed of light through the same space; it is not a jump. You need a warp-capable engine. Warp is refused while docked and for 1 second after you fire, and no weapon fires while you are in warp.</p>
+        <p>The <strong>autopilot</strong> flies you to a body or sector you pick on the map. It turns, accelerates, warps on long legs if it can, and brakes to stop short of the target. Steering, the speed keys or <kbd>del</kbd> give you back control.</p>
+
+        <h3 id="flying-dock">Docking and orbit</h3>
+        <ul>
+          <li><strong>Dock:</strong> press <kbd>y=</kbd> within 600 m of a Waypoint station's ring. The ship slows to 30 m/s and docks. Docked ships are repaired quickly and get their energy and shields back. Press <kbd>y=</kbd> again for Supplies, where you can also refit.</li>
+          <li><strong>Orbit:</strong> press <kbd>y=</kbd> within 6 radii of a planet. The ship coasts in a circular orbit, using no power, and you can still turn and fire. <kbd>y=</kbd>, the speed keys, warp or a course leave orbit.</li>
+        </ul>
+
+        <h3 id="flying-power">Power</h3>
+        <p>Generators make power (PU per second); every system draws some. Engines draw more the faster you go, and much more in warp. Energy weapons also take a charge from the <strong>capacitor</strong> for every shot. The capacitor covers short gaps between supply and demand.</p>
+        <p>The power screen (<kbd>trace</kbd>) sets each system from 0 to 10. A lower level saves power and weakens the system: engines go slower, shields recharge slower, sensors see less far, weapons fire slower, radiators cool less, and RCS turns slower.</p>
+        <div class="callout"><p><strong>Power failure.</strong> If demand outruns the generators and the capacitor runs dry, everything but life support goes down. Shields collapse, weapons stop, the ship can't turn or thrust and drops out of warp. The systems come back once the capacitor recharges to 25 %. Shed load before that happens. A damaged generator makes less power, and one in a section at 150 heat or more shuts down.</p></div>
+        <a class="top" href="#top">↑ Back to top</a>
+      </section>
+
+      <!-- ============================================================ 4 -->
+      <section class="part" id="map" aria-labelledby="map-h">
+        <header><h2 id="map-h">The map</h2><span>04</span></header>
+        <p><kbd>graph</kbd> opens the map. Your ship keeps flying while it is open. Distances are in light-seconds ("lt-sec"): one is about 300,000 km.</p>
+
+        <h3 id="map-chart">Sector chart</h3>
+        <p>Space is divided into sectors, each 65,536 light-seconds across. The chart shows the bodies in your sector (stars, planets, moons, stations, asteroid fields, nebulae), your position and heading, and the other ships your sensors see. Zoom runs from 60 km to 40,000 light-seconds. Pick a body with <kbd>▲</kbd> <kbd>▼</kbd> and press <kbd>enter</kbd> to set the autopilot on it.</p>
+
+        <h3 id="map-tactical">Tactical</h3>
+        <p><kbd>◀</kbd> or <kbd>▶</kbd> on the chart switches to Tactical: every ship in sensor range, with its range and hull. They are marked <span class="tag red">Enemy</span> (a hostile Vex, or a player who shot at you in the last minute), <span class="tag">Neutral</span> or <span class="tag green">Ally</span>.</p>
+        <ul>
+          <li><kbd>alpha</kbd> locks the ship as your target.</li>
+          <li><kbd>enter</kbd> sets an <strong>intercept</strong>: the autopilot chases it and holds 2.5 km off, matching its speed.</li>
+          <li><kbd>X,T,θ,n</kbd> <strong>follows</strong> it: your ship keeps it inside the selected weapon's firing arc. Following needs your sensors above 50 % power.</li>
+        </ul>
+        <p>Your contact range is 50 km, plus 1 light-second for each sensor array, scaled by the sensor power level. Stations in your sector are always shown.</p>
+
+        <h3 id="map-galaxy">Galaxy grid and scans</h3>
+        <p><kbd>mode</kbd> switches to the galaxy grid of sectors. Move the cursor and press <kbd>enter</kbd> to fly to the centre of a sector. <kbd>2nd</kbd> runs a <strong>long-range scan</strong> of the sectors around you: what is in them, including Vex posts. It reaches 1 sector, 2 with sensors at 50 % power or more, and 3 with a sensor array fitted.</p>
+
+        <h3 id="map-web">The world map on this site</h3>
+        <p>The <a href="/map">World Map</a> page shows the server's star system and every pilot in flight, with the Vex and practice drones around them. Click a pilot to see the space around their ship. It refreshes on its own and runs <strong>two minutes behind</strong> the game, so nobody can use it to hunt other players in real time.</p>
+        <a class="top" href="#top">↑ Back to top</a>
+      </section>
+
+      <!-- ============================================================ 5 -->
+      <section class="part" id="ships" aria-labelledby="ships-h">
+        <header><h2 id="ships-h">Ships</h2><span>05</span></header>
+        <p>A ship is a <strong>hull frame</strong> with six <strong>sections</strong>: fore, aft, port, starboard, dorsal (top) and ventral (bottom). Each section has a few slots, and each slot holds one part. The frame sets each section's structure and base armor, the keel (the ship's core), its empty mass and a built-in capacitor.</p>
+
+        <h3 id="ships-frames">Hull frames</h3>
+        {{table:frames}}
+
+        <h3 id="ships-templates">Templates</h3>
+        <p>New pilots start from a template and can change any slot. Part codes are listed under <a href="#modules-list">Every part</a>.</p>
+        {{table:templates}}
+        <p>The <strong>Patrol</strong> is the all-rounder and leaves money for a refit. The <strong>Lancer</strong> trades rockets for a second laser and a bigger reactor. The <strong>Courier</strong> is the explorer: warp 6, long sensors and a deep capacitor, but one gun. The <strong>Warden</strong> is the brick: heavy armor, a shield and two rocket pods, but slow to turn, and it draws more than its reactor makes at full load.</p>
+
+        <h3 id="ships-rules">Building rules</h3>
+        <ul>
+          <li>Exactly one bridge, at least one generator and at least one engine.</li>
+          <li>Engines go aft only. Weapons go anywhere except aft.</li>
+          <li>You start with 15,000 credits. Commissioning charges the difference from your saved ship: added parts and a new frame at full price, removed parts and the old frame refunded at half. Relaunching the same design is free, and so is being rebuilt after you are destroyed.</li>
+          <li>A design that draws more than its generators make is allowed. Flying it means managing power.</li>
+          <li>When you sign off, your ship waits where you left it, damage and all.</li>
+        </ul>
+        <a class="top" href="#top">↑ Back to top</a>
+      </section>
+
+      <!-- ============================================================ 6 -->
+      <section class="part" id="modules" aria-labelledby="modules-h">
+        <header><h2 id="modules-h">Modules</h2><span>06</span></header>
+
+        <h3 id="modules-list">Every part</h3>
+        <p>Power is what a part makes (+) or the most it draws (−) at full level. HP is the module's hit points; armor plates are not modules and can't be knocked out. The four-letter code is what the HUD and the shipyard show.</p>
+        {{table:parts}}
+        <p>Turning: a ship with no working RCS turns 25°/s; RCS clusters add speed in proportion to the ship's mass, up to 120°/s. Cargo slows acceleration and turning in proportion to its mass.</p>
+
+        <h3 id="modules-upgrades">Upgrades</h3>
+        <p>Docked at a station, the part screen (<kbd>window</kbd>, then <kbd>stat</kbd>) upgrades a module's stats, each up to level 3. A level costs 35 % of the part's price times the level (a pulse laser: {{table:upgrade_example}} for levels 1 to 3) plus some station time. Upgrades stay with the part through refits that keep it in its slot.</p>
+        {{table:upgrades}}
+        <a class="top" href="#top">↑ Back to top</a>
+      </section>
+
+      <!-- ============================================================ 7 -->
+      <section class="part" id="weapons" aria-labelledby="weapons-h">
+        <header><h2 id="weapons-h">Weapons</h2><span>07</span></header>
+        <p>Weapons fire out of their section: fore along the nose, port to the left, starboard to the right, dorsal up, ventral down. Each one only engages within its <strong>arc</strong>, a cone about that direction.</p>
+
+        <h3 id="weapons-energy">Energy weapons</h3>
+        <p>Energy weapons need no ammunition: each shot takes a charge from the capacitor and adds heat to the weapon's own section. Damage is full out to the first range and falls off linearly to the second. The volley is how many shots fire at will fires.</p>
+        {{table:energy}}
+
+        <h3 id="weapons-launchers">Launchers</h3>
+        <p>A launcher fires from its magazine, then reloads one round at a time from the cargo hold for as long as the hold has its rounds. Each launcher fires one family of rounds; pick which round it loads on its part screen.</p>
+        {{table:launchers}}
+
+        <h3 id="weapons-rounds">Rounds</h3>
+        <p>A round's damage is its warhead: kinetic (the casing) plus explosive (the blast). Buy rounds at a station; new ships and respawns come with full magazines, but the hold starts empty.</p>
+        {{table:rounds}}
+
+        <h3 id="weapons-aim">Aiming and firing</h3>
+        <ul>
+          <li><kbd>2nd</kbd> fires the selected group: every weapon of that type. Rocket pods take turns.</li>
+          <li>An energy weapon's bolt goes at your <strong>locked target</strong> if it is hostile and inside the weapon's arc. Otherwise it goes at any hostile within 2.5° of the mount's facing, or straight out. Bolts lead the target but barely bend once fired, so a ship that jinks hard can dodge them.</li>
+          <li>Guided rounds home on your locked target if it is in the launcher's arc, otherwise on the nearest hostile in it. A round homing on you within 4 km sets off an alert.</li>
+          <li><strong>Fire at will</strong> (<kbd>alpha</kbd>) costs 5 PU and needs a hostile lock. Every weapon with the target in its arc empties at it, one shot or round every 0.2 seconds: an energy weapon its volley (each shot paid as usual), a launcher its magazine.</li>
+          <li>Torpedoes are slow and turn badly but break ships. Darts are cheap and agile but need many hits. The burst laser trades reach for rate. The beam laser outranges everything but drains the capacitor in a few shots.</li>
+        </ul>
+        <a class="top" href="#top">↑ Back to top</a>
+      </section>
+
+      <!-- ============================================================ 8 -->
+      <section class="part" id="damage" aria-labelledby="damage-h">
+        <header><h2 id="damage-h">Damage</h2><span>08</span></header>
+        <p>Every hit carries up to three kinds of damage: <strong>thermal</strong>, <strong>kinetic</strong> and <strong>explosive</strong>. Shields take it first (see <a href="#shields">Shields</a>); whatever gets through hits one section of the hull.</p>
+
+        <h3 id="damage-where">Where a hit lands</h3>
+        <p>The section facing the shooter takes the hit. The flanks (port and starboard) are the biggest target, so they are hit a little more often. Which way you face matters: turn your armored side toward the enemy.</p>
+
+        <h3 id="damage-types">Damage types</h3>
+        <div class="tablewrap"><table><thead><tr><th>Type</th><th>From</th><th>What happens</th></tr></thead><tbody>
+          <tr><td><strong>Thermal</strong></td><td>Lasers, most of a plasma bolt</td><td>Heat first. Armor reflects 0.5 % per armor point (at most 50 %); the rest becomes heat in the section. Each point wears away 0.25 armor. Once a section's armor is below 5, the beam <strong>burns through</strong> and deals 0.25 structure damage per point as well.</td></tr>
+          <tr><td><strong>Explosive</strong></td><td>Rocket and torpedo warheads, 30 % of a plasma bolt</td><td>Armor soaks up to 60 % of the blast and loses half of what it soaked. The rest hits structure. 20 % of the blast also <strong>splashes</strong> onto each of the four neighbouring sections, and each point adds 0.2 heat.</td></tr>
+          <tr><td><strong>Kinetic</strong></td><td>Disruptor bolts, warhead casings</td><td>Armor stops at most 30 % and loses 0.2 per point; most of it goes straight into structure. Disruptor bolts also <strong>jolt</strong> the modules in the section they hit, for 60 % of their damage, past armor and structure.</td></tr>
+        </tbody></table></div>
+        <p>Your alloys change how much of each kind gets through (see <a href="#workshop">Alloys</a>).</p>
+
+        <h3 id="damage-heat">Heat</h3>
+        <ul>
+          <li>A section above <strong>100 heat</strong> overheats: its modules stop working (guns, drives and RCS there go dark), and it loses 0.2 structure per second for every heat point over 100. Heat tops out at 250.</li>
+          <li>Every section sheds 3 heat per second and passes 15 % of the difference per second to the four sections next to it (never to the opposite one). Radiators cool the hottest section first.</li>
+          <li>Your own energy weapons heat their section with every shot. Plasma bolts leave extra heat in the section they hit.</li>
+          <li>A generator in a section at 150 heat or more shuts down until it cools.</li>
+        </ul>
+
+        <h3 id="damage-modules">Modules, breaches, the keel</h3>
+        <ul>
+          <li>Structure damage in a section also damages the modules there: one of them, at random, takes 70 % of it and each of the others 17.5 %.</li>
+          <li>A module below half its hit points works at half strength (half the fire rate, half the turning, half the engine rating). At 0 it is offline. A generator loses output gradually as it is damaged.</li>
+          <li>A section at 0 structure is <strong>breached</strong>: every module in it is lost, and more damage there goes into the <strong>keel</strong>.</li>
+          <li>The ship is destroyed when the keel reaches 0 or the bridge is lost. A cargo hold destroyed while it carries ammunition explodes.</li>
+          <li><strong>Hull %</strong> on the HUD is the keel plus every section's structure, as a share of new.</li>
+        </ul>
+        <a class="top" href="#top">↑ Back to top</a>
+      </section>
+
+      <!-- ============================================================ 9 -->
+      <section class="part" id="shields" aria-labelledby="shields-h">
+        <header><h2 id="shields-h">Shields</h2><span>09</span></header>
+        <p>A shield is a pool of points in front of the whole ship. While it has points, it soaks <strong>every kind</strong> of damage from <strong>any direction</strong> before armor, heat or structure come into it. When the pool runs out, the rest of that hit goes through. All the emitters on a ship add up to one pool.</p>
+        {{table:shields}}
+        <ul>
+          <li><strong>Recharge</strong> starts 2 seconds after the last hit, at the emitters' combined rate times the shield power level. A shield draws its full power only while it is recharging, and a tenth of that while full.</li>
+          <li><strong>Disruptors</strong> are the exception: half of every disruptor bolt passes straight through the shield.</li>
+          <li>Emitters are modules: one below half its hit points gives half its pool, and a lost emitter takes its share of the pool with it. Mount them where they are least likely to be hit.</li>
+          <li>A <strong>power failure</strong> collapses the shield to zero. Docking refills it.</li>
+          <li>The <strong>light shield</strong> is sold only on a station's Supplies screen, and fitted into your first free slot as soon as you buy it. It is weak on purpose: it stops about one pulse-laser hit, not a fight.</li>
+        </ul>
+        <a class="top" href="#top">↑ Back to top</a>
+      </section>
+
+      <!-- ============================================================ 10 -->
+      <section class="part" id="workshop" aria-labelledby="workshop-h">
+        <header><h2 id="workshop-h">Alloys and the workshop</h2><span>10</span></header>
+        <p>Every part, and the hull frame itself, is built of an alloy. A new ship is all steel. Strength multiplies a module's hit points (and an armor plate's armor); the three "taken" columns multiply the damage of that kind that reaches it, so lower is better. Density changes part of the mass. On the frame, the alloy works the same way on every section's structure and on the keel.</p>
+        {{table:alloys}}
+        <p>The <strong>Systems</strong> screen (<kbd>window</kbd>, not during a fight) is the workshop. Up to 6 jobs queue and run one at a time in the background, and they pause during a fight.</p>
+        <ul>
+          <li><strong>Repair</strong> a part with plates of its own alloy from your hold: from nothing to full costs a quarter of a rebuild. The hull row mends structure and keel. Docked, the station repairs everything instead.</li>
+          <li><strong>Rebuild</strong> a part in a better alloy (steel, then titanium, then durasteel): 2 plates per tonne of the part, 20 seconds per tonne, four times faster docked or within 50 km of a station. The part keeps working meanwhile and comes back whole.</li>
+          <li><strong>Rebuild the hull frame</strong> in a better alloy: 1 plate per 2 tonnes of the empty frame. It takes a while: a Skiff 20 minutes, a Corvette about 47 (four times faster at a station).</li>
+          <li><strong>Hardpoints:</strong> a hardpoint kit from a station, fitted docked or near a station, adds one slot to a section, up to 4. It also takes plates of the frame's alloy and adds 1.2 t to the frame.</li>
+        </ul>
+        <a class="top" href="#top">↑ Back to top</a>
+      </section>
+
+      <!-- ============================================================ 11 -->
+      <section class="part" id="economy" aria-labelledby="economy-h">
+        <header><h2 id="economy-h">Credits and supplies</h2><span>11</span></header>
+        <ul>
+          <li>Destroying a Vex pays a <strong>bounty</strong> of 200 to 600 credits (400 on average), and its salvage goes into your hold: usually a few steel plates, sometimes durasteel.</li>
+          <li><strong>Patrol orders</strong>, given when you launch, send you to destroy Vex at a nearby post. Completing them pays 1,500 credits and refills your magazines.</li>
+          <li>Stations sell supplies into your <strong>cargo hold</strong> and buy anything back at half price. You need a cargo hold to carry anything. Cargo counts toward your mass and is lost with the ship; when a hold is knocked out, what the others can't carry is lost.</li>
+        </ul>
+        {{table:items}}
+        <p>Stations also sell some modules on the Supplies screen, fitted into a free slot when you buy them, and a free <strong>practice drone</strong>. A booked drone launches once you are 3 km clear of the station and fights only you. When the practice ends, your ship is restored exactly as it was, so practice damage never sticks.</p>
+        <a class="top" href="#top">↑ Back to top</a>
+      </section>
+
+      <!-- ============================================================ 12 -->
+      <section class="part" id="world" aria-labelledby="world-h">
+        <header><h2 id="world-h">The Vex and the world</h2><span>12</span></header>
+        <p>The alpha world is our own solar system, with the planets where they really are, the Waypoint station in high orbit over Earth, and the Moon. The <strong>Vex</strong> are raiders that hold posts around the system. A post's <strong>level</strong> scales each Vex's hull and its bounty: the further out, the tougher.</p>
+        {{table:vex_posts}}
+        <ul>
+          <li>A post starts with one Vex when you first come near. More may join while you stay, one at a time and less likely each time, up to the post's size. A destroyed Vex comes back 90 seconds later, once nobody is near.</li>
+          <li>A Vex that spots you within 60 km comes to inspect you. After a few seconds it either turns hostile or leaves you alone for a while. Shooting a Vex turns it, and every Vex within 15 km of it, against you. Docking, warping away or getting 120 km clear ends a Vex's interest in you.</li>
+          <li><strong>Players can fight each other</strong> in the alpha world, except within 20 km of the station and on docked ships.</li>
+          <li>If you are destroyed, you respawn after 3 seconds at the nearest station with a fully repaired ship, for free.</li>
+        </ul>
+        <a class="top" href="#top">↑ Back to top</a>
+      </section>
+    </div>
+  </div>
+</main>
+</body>
+</html>
