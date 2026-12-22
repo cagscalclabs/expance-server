@@ -446,18 +446,23 @@ def face_material(col, base: int, heat: int | None, structure: int | None,
 def draw_model(dl: DrawList, cam: Camera, model: int | dict, pos: V.Vec, frame: V.Frame,
                base: int, sect_heat=None, sect_struct=None, thrust: bool = False,
                tick: int = 0, min_px: float = 3.0,
-               texture: DF.FlatLook | None = None, obj=None) -> tuple[float, float] | None:
+               texture: DF.FlatLook | None = None, obj=None,
+               grow_to: float = 0.0) -> tuple[float, float] | None:
     """A model (built-in id or a render-model dict): a solid mesh becomes a
     sprite, a wireframe becomes lines; a dot when it would be under min_px;
     or a flat picture (`texture`) as a billboard. `obj` identifies the
-    object across frames (sprite fallback). Returns the projected centre
-    (or None if behind the camera)."""
+    object across frames (sprite fallback). `grow_to` (px, radius): draw it
+    at least this big however far it is (ships in a fight stay visible).
+    Returns the projected centre (or None if behind the camera)."""
     m = MODELS[model] if isinstance(model, int) else model
     c = cam.to_cam(pos)
     centre = project(c)
     if centre is None:
         return None
     size_px = FOCAL * m["radius"] / c[2]
+    if size_px < grow_to:
+        m = scaled(m, m["radius"] * grow_to / size_px)
+        size_px = grow_to
     if size_px < min_px:
         dl.dot(centre[0], centre[1], base, 2 if size_px > 1.0 else 1)
         return centre
@@ -997,12 +1002,14 @@ def draw_explosion(dl: DrawList, cam: Camera, pos: V.Vec, kind: int, size_m: flo
 
 
 def bracket_or_arrow(dl: DrawList, cam: Camera, pos: V.Vec, radius: float,
-                     color: int) -> bool:
-    """Target marker. Returns True if the target is on screen."""
+                     color: int, min_px: float = 0.0) -> bool:
+    """Target marker. Returns True if the target is on screen. `min_px`:
+    the least radius it is drawn at (draw_model grow_to), so the bracket
+    goes round it."""
     c = cam.to_cam(pos)
     p = project(c)
     if p is not None and _on_view(p[0], p[1]):
-        half = max(5, min(60, int(FOCAL * radius / c[2]) + 4))
+        half = max(5, min(60, int(max(FOCAL * radius / c[2], min_px)) + 4))
         dl.add(Prim(Op.BRACKET, (color, _i16(p[0]), _i16(p[1]), half)))
         return True
     # off screen: arrow on the view edge pointing toward it (screen angle,

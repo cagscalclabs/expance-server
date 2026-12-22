@@ -14,7 +14,7 @@ from typing import ClassVar
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 7
+PROTO_MINOR = 8
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = 10
@@ -584,12 +584,13 @@ class Trade(Message):
 
 
 TARGET_INTERCEPT = 0x01   # TARGET flags: also set an intercept course
+TARGET_FOLLOW = 0x02      # ... or follow it (sensors above 50 %)
 
 
 @dataclass
 class Target(Message):
     """TARGET (0x18): lock a sensor contact (0 clears the lock); flag 0x01
-    also sets the autopilot to intercept it."""
+    also sets the autopilot to intercept it, 0x02 to follow it."""
     TYPE: ClassVar[int] = MsgType.TARGET
     id: int = 0
     flags: int = 0

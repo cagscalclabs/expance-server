@@ -93,9 +93,9 @@ shipyard and refittable at a docked Waypoint station. Ticks are 0.1 s.
 
 | Laser | Cooldown | PU/shot | Thermal (≤ full → at range) | Full / range | Heat/shot | Bolt speed |
 |---|---|---|---|---|---|---|
-| Pulse laser | 0.5 s | 4 | 20 → 8 | 1.0 / 3.0 km | 3 | 1.5 km/s |
-| Burst laser | 0.2 s | 1.5 | 8 → 3 | 0.7 / 2.0 km | 1.5 | 1.8 km/s |
-| Beam laser | 1.2 s | 12 | 60 → 30 | 2.0 / 4.5 km | 8 | 2.5 km/s |
+| Pulse laser | 0.5 s | 4 | 20 → 8 | 1.2 / 4.0 km | 3 | 2.0 km/s |
+| Burst laser | 0.2 s | 1.5 | 8 → 3 | 0.9 / 3.0 km | 1.5 | 2.4 km/s |
+| Beam laser | 1.2 s | 12 | 60 → 30 | 2.5 / 6.0 km | 8 | 3.5 km/s |
 
 | Launcher | Round | Magazine | Reload/round | Cooldown | Kinetic + explosive | Top speed | Turn | Lock range / cone |
 |---|---|---|---|---|---|---|---|---|
@@ -253,7 +253,7 @@ Current weapons:
 
 | Weapon | Packet | Range | Rate | Cost |
 |---|---|---|---|---|
-| Pulse laser | thermal 20 (≤1 km) → 8 (3 km) | 3 km; mounts swivel up to 12° (+ target size) onto the selected target, else aim assist 2.5°; bolt flies 1.5 km/s | 2/s (÷ weapons power) | 4 PU capacitor, +3 self-heat |
+| Pulse laser | thermal 20 (≤1.2 km) → 8 (4 km) | 4 km; mounts swivel up to 12° (+ target size) onto the selected target, else aim assist 2.5°; bolt flies 2 km/s | 2/s (÷ weapons power) | 4 PU capacitor, +3 self-heat |
 | Rocket | kinetic 8 + explosive 32 | lock 8 km within 30°; 12 s burn, 600 m/s, 90 °/s homing | 1 per pod per 1.5 s; magazine 4, reload 1 per 3 s from the hold | 1 homing rocket (50 cr) |
 
 No weapon fires in warp, and warp needs 1 s after the last shot.
@@ -298,8 +298,6 @@ Reading it:
 - Training and practice drones are Vex raiders made easy to follow by eye:
   - They fire lasers at half rate and never fire rockets.
   - They fly at 50 % speed and turn at 50 % rate, slower than any stock ship.
-  - They fight 1.6× further out: orbit, break-off, extend and minimum
-    separation are all scaled.
   - They evade half as often, and leave time for human reaction: each jink
     leg lasts 1.5 s instead of 0.7 s, and 6 s pass between evasions instead
     of 3 s.
@@ -307,10 +305,13 @@ Reading it:
     human reaction delay) keeps it on screen 99.7 % of the time. It sweeps
     across the view at 12°/s at the 90th percentile (a full Vex: 30°/s, even
     with no delay). Its closest pass per fight averages 170 m (full Vex: 50 m).
+- Fights are fought at kilometres: a Vex circles at ~2.5 km and extends to
+  ~4.5 km, and lasers reach 3–6 km (full damage inside 0.9–2.5 km).
 - Headless duels with a bot pilot (a laggy screen and a coarse deadband,
-  flying a Skiff Patrol at 150 m/s) against one full Vex: pilot 4, Vex 2,
-  time 2 over 8 seeds. Fights last 80–115 s, with the Vex circling the
-  pilot 1000–3000°. Against a training drone the bot wins in 30–42 s.
+  flying a Skiff Patrol at 150 m/s) against one full Vex: pilot 1, Vex 2,
+  time 5 over 8 seeds of 120 s. They stand ~1.2–2 km apart on average, the
+  Vex circling the pilot 400–1200°. Against a training drone the bot wins
+  in 43–55 s.
 
 Tuning knobs, all in one place each: part table (`ships.py PARTS`), engines
 (`ENGINES`), frames (`FRAMES`), economy (`START_CREDITS`, `REFUND_RATE`,

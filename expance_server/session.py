@@ -295,7 +295,8 @@ class Session:
         elif isinstance(msg, P.Scan):
             sim.request_scan(self.pid)
         elif isinstance(msg, P.Target):
-            sim.set_target(self.pid, msg.id, bool(msg.flags & P.TARGET_INTERCEPT))
+            sim.set_target(self.pid, msg.id, bool(msg.flags & P.TARGET_INTERCEPT),
+                           bool(msg.flags & P.TARGET_FOLLOW))
         elif isinstance(msg, P.Trade):
             self.send(sim.trade(self.pid, msg.item, msg.count))
         # a repeated HELLO after WELCOME is ignored

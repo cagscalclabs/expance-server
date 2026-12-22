@@ -236,3 +236,24 @@ def test_views_count_the_time_the_controls_were_applied():
     assert sim.view_msg(pid, 0.0).in_age == 0           # (a view due earlier, drawn late)
     sim.step()
     assert abs(sim.view_msg(pid, 0.0625).in_age - 72) <= 1   # 10 ms + 62.5 ms
+
+
+def test_ships_in_a_fight_are_drawn_big_enough_to_see():
+    """An 11 m Vex is a 2 px dot past 1 km: within SHIP_GROW_RANGE it is a
+    sprite of at least SHIP_MIN_PX radius (not a dot), and the target
+    bracket fits round it."""
+    from expance_server.sprites import SpriteCache
+    from expance_server.view import Color
+    from tests.test_sim import ahead, clear_vex
+    sim, pid, s = flying()
+    clear_vex(sim)
+    sim.players[pid].sprites = SpriteCache()
+    for d, near in ((1500, True), (2900, True), (S.SHIP_GROW_RANGE + 500, False)):
+        v = sim.spawn_vex(s.sx, s.sy, ahead(s, d))
+        s.target = v.id
+        m = sim.view_msg(pid)
+        sim.players[pid].sprites.take_messages()
+        half = [p.args[3] for p in m.prims if p.op == P.Op.BRACKET][0]
+        dot = any(p.op == P.Op.DOT and p.args[0] == Color.RED for p in m.prims)
+        assert dot != near and (half >= S.SHIP_MIN_PX + 4) == near, d
+        del sim.ships[v.id]

@@ -2,6 +2,7 @@
 TARGET lock and intercept; damage-dealt events; station modules; records
 that survive a server restart."""
 import asyncio
+import math
 
 import pytest
 
@@ -186,6 +187,95 @@ def test_intercept_refused_while_docked():
     v = sim.spawn_vex(s.sx, s.sy, ahead(s, 20_000))
     assert not sim.set_target(pid, v.id, intercept=True)
     assert s.course is None
+
+
+# ---- TARGET: follow mode (1.8) -------------------------------------------------
+
+def crossing_vex(sim, s, d=3_000.0, speed=150.0):
+    """A Vex ahead flying straight across the pilot's nose, ignoring them."""
+    v = sim.spawn_vex(s.sx, s.sy, ahead(s, d))
+    across = s.frame.right
+
+    def fly(o):
+        o.vel = V.mul(across, speed)
+        o.pos = V.add(o.pos, V.mul(o.vel, S.TICK))
+    sim._step_vex = fly
+    return v
+
+
+def test_follow_keeps_after_the_target_within_the_turn_rate(space):
+    sim, pid, s = space
+    v = crossing_vex(sim, s)
+    assert sim.set_target(pid, v.id, follow=True)
+    assert s.course is not None and s.course.follow
+    assert "Following" in texts(sim.drain(pid))[-1]
+    rate = math.radians(sim._turn_rate(s)) * S.TICK
+    for _ in range(900):                       # 90 s
+        fwd = s.frame.fwd
+        sim.step()
+        assert V.angle_between(fwd, s.frame.fwd) <= rate * 1.001
+    assert s.course is not None                # never "arrives"
+    rel = sim.rel(s, v)
+    assert abs(V.length(rel) - S.FOLLOW_DIST) < 300
+    assert math.degrees(V.angle_between(s.frame.fwd, rel)) < 5   # nose on it
+    assert sim.manual_turn(s) == 0.0           # no client turn prediction meanwhile
+
+
+def test_follow_needs_sensors_above_half(space):
+    sim, pid, s = space
+    v = crossing_vex(sim, s)
+    s.levels[P.System.SENSORS] = S.LEVEL_MAX // 2
+    assert not sim.set_target(pid, v.id, follow=True)
+    assert s.course is None and s.target == v.id      # the lock still holds
+    assert "sensors below 50" in texts(sim.drain(pid))[-1]
+    s.levels[P.System.SENSORS] = S.LEVEL_MAX
+    assert sim.set_target(pid, v.id, follow=True)
+    run(sim, 3)
+    s.levels[P.System.SENSORS] = S.LEVEL_MAX // 2     # power pulled mid-follow
+    sim.step()
+    assert s.course is None and "sensors below 50" in texts(sim.drain(pid))[-1]
+
+
+@pytest.mark.parametrize("how", ["steer", "speed", "lock", "clear"])
+def test_follow_ends_on_pilot_input(space, how):
+    sim, pid, s = space
+    v = crossing_vex(sim, s)
+    other = sim.spawn_vex(s.sx, s.sy, ahead(s, 4_000, right=-2_000))
+    sim.set_target(pid, v.id, follow=True)
+    run(sim, 5)
+    sim.drain(pid)
+    if how == "steer":
+        sim.set_input(pid, 1, P.Controls.YAW_LEFT)
+    elif how == "speed":
+        sim.action(pid, P.Action.SPEED_UP)
+    elif how == "lock":
+        sim.set_target(pid, other.id)
+    else:
+        sim.set_target(pid, 0)
+    assert s.course is None
+    assert any("Follow off" in t for t in texts(sim.drain(pid)))
+    if how == "steer":
+        assert sim.manual_turn(s) > 0               # the pilot has the stick again
+
+
+def test_follow_ends_when_the_lock_drops(space):
+    sim, pid, s = space
+    v = crossing_vex(sim, s)
+    sim.set_target(pid, v.id, follow=True)
+    del sim.ships[v.id]
+    sim.step()
+    assert s.course is None and any("contact lost" in t for t in texts(sim.drain(pid)))
+
+
+def test_follow_wins_over_intercept_and_drops_warp(space):
+    sim, pid, s = space
+    v = crossing_vex(sim, s, d=50_000)
+    s.warp = True
+    assert sim.set_target(pid, v.id, intercept=True, follow=True)
+    assert s.course.follow and not s.warp
+    for _ in range(100):
+        sim.step()
+        assert not s.warp                           # sublight only
 
 
 # ---- station modules: the light shield -----------------------------------------

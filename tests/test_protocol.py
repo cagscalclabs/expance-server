@@ -272,7 +272,7 @@ def test_frame_too_long():
 # ---- 1.1+ specifics ---------------------------------------------------------
 
 def test_version_constants():
-    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 7)
+    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 8)
     assert (P.Hello(name="x").major, P.Hello(name="x").minor) == P.PROTO_VERSION
 
 

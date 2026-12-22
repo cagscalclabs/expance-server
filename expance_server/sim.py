@@ -64,6 +64,10 @@ LEAD_AHEAD = 0.25
 LEAD_BEHIND = 0.5
 LEAD_FORGIVE = 0.001
 INPUT_GAP_MAX = 30.0                # s: a longer gap starts the timeline afresh
+# a ship within this range is drawn at least SHIP_MIN_PX (radius) on screen,
+# however far: an 11 m Vex is a 2 px dot past 1 km, and fights are at kilometres
+SHIP_GROW_RANGE = 12_000.0
+SHIP_MIN_PX = 7.0
 NSYS = 7
 LEVEL_MAX = 10
 
@@ -158,17 +162,19 @@ VEX_SENSOR = 15000.0
 VEX_LASER_CONE_DEG = 12.0         # fires within its mounts' swivel (LASER_GIMBAL_DEG)
 VEX_LASER_COOLDOWN = 7
 VEX_ROCKET_COOLDOWN = 100
-VEX_ATTACK_SPEED = 220.0          # attack run (cruise in from afar)
-VEX_CIRCLE_SPEED = 180.0          # circling the target
-VEX_EVADE_SPEED = 260.0           # jinking out of the target's sights
-VEX_EXTEND_SPEED = 260.0          # breaking away after a pass
+VEX_ATTACK_SPEED = 260.0          # attack run (cruise in from afar)
+VEX_CIRCLE_SPEED = 260.0          # circling the target
+VEX_EVADE_SPEED = 300.0           # jinking out of the target's sights
+VEX_EXTEND_SPEED = 300.0          # breaking away after a pass
 VEX_SLOW_SPEED = 60.0
 VEX_PATROL_SPEED = 40.0
-VEX_ORBIT_R = 900.0               # m: the circle a Vex flies around its target
-VEX_BREAK_R = 320.0               # m: closer than this, the attack run breaks off
-VEX_BREAK_S = 1.6                 # s: ... or this close to impact at the closing speed
-VEX_EXTEND_R = 1800.0             # m: extend out to this before turning back in
-VEX_MIN_SEP = 150.0               # m: never closer (collision avoidance)
+# fights are fought at kilometres, where the weapons reach (pulse laser 4 km)
+VEX_ORBIT_R = 2500.0              # m: the circle a Vex flies around its target
+VEX_BREAK_R = 900.0               # m: closer than this, the attack run breaks off
+VEX_BREAK_S = 3.0                 # s: ... or this close to impact at the closing speed
+VEX_EXTEND_R = 4500.0             # m: extend out to this before turning back in
+VEX_CLOSE_R = 1600.0              # m: the attack run slows to circling speed inside this
+VEX_MIN_SEP = 400.0               # m: never closer (collision avoidance)
 VEX_THREAT_DEG = 9.0              # the target's nose this close: in its sights
 VEX_COMMIT_DEG = 30.0             # an attack run this lined up holds its nerve
 VEX_EVADE_CHANCE = 0.04           # per tick in the sights (always, if just hit)
@@ -194,11 +200,11 @@ ALERT_GAP = 30                    # ticks between hostile alerts to one pilot
 TRAINING_FIRE_SLOWDOWN = 2      # training drones: half laser rate, no rockets,
 TRAINING_SPEED = 0.5            # half speed in a dogfight,
 TRAINING_TURN = 0.5             # half turn rate (any stock ship out-turns it),
-TRAINING_RANGE = 1.6            # fights from further out (less sweep across the view),
+TRAINING_RANGE = 1.0            # fight ranges (the base ones are already kilometres),
 TRAINING_EVADE = 0.5            # and half as quick to jink;
 TRAINING_JINK_TICKS = 15        # each jink leg and
 TRAINING_EVADE_COOLDOWN = 60    # the gap between evasions leave a human time to react
-VEX_ROCKET_MIN, VEX_ROCKET_MAX = 1000.0, 4000.0
+VEX_ROCKET_MIN, VEX_ROCKET_MAX = 2000.0, 6500.0
 VEX_RESPAWN_TICKS = 900           # 90 s, only while no player is near the sector
 TRAINING_RESPAWN_TICKS = 200      # 20 s
 TRAINING_DISTANCE = 3500.0
@@ -208,6 +214,9 @@ RADAR_RANGE = 12000.0
 SHIP_DETECT = 20.0                # ships (drive signatures) show this many sensor ranges out
 FOE_MEMORY = 600                  # ticks a player who shot at you stays "hostile" in CONTACTS
 INTERCEPT_STOP = 2500.0           # m: an intercept course ends this close to the ship
+FOLLOW_DIST = 2000.0              # m: follow mode paces the locked ship this far back
+FOLLOW_K = 0.5                    # 1/s: m/s of closing speed per m off that distance
+FOLLOW_SENSORS = 0.5              # follow mode needs sensors above this effectiveness
 CONTACTS_EVERY = 5                # ticks
 TARGET_RANGE = 30000.0
 DRAW_SHIP_RANGE = 200_000.0       # m: farther ships are not drawn
@@ -294,6 +303,7 @@ class Course:
     pos: V.Vec             # target point in its sector
     stop: float            # m short of pos
     ship: int = 0          # intercept: the ship followed (pos tracks it), else 0
+    follow: bool = False   # follow mode: stay on `ship` (never arrives), sublight only
 
 
 @dataclass
@@ -947,11 +957,14 @@ class Sim:
         s.seq = seq
         s.controls = controls & Controls.ALL
         if s.controls & 0x3F and s.course is not None:
-            self._cancel_course(s, "Autopilot off: manual control.")
+            self._cancel_course(s, ("Follow" if s.course.follow else "Autopilot")
+                                + " off: manual control.")
 
     def _cancel_course(self, s: Ship, text: str | None = None) -> None:
         if s.course is None:
             return
+        if text is None and s.course.follow:
+            text = "Follow off."             # (a speed key, warp, ...)
         s.course = None
         if s.ap_warp is not None and s.warp:
             s.warp = False
@@ -1190,12 +1203,16 @@ class Sim:
         self.send(pid, P.Msg(Channel.SYSTEM, f"Course set: {label}."))
         return True
 
-    def set_target(self, pid: int, target: int, intercept: bool = False) -> bool:
+    def set_target(self, pid: int, target: int, intercept: bool = False,
+                   follow: bool = False) -> bool:
         """Lock a ship on sensors (0 clears the lock); with intercept, also
-        set the autopilot to close with it."""
+        set the autopilot to close with it; with follow (sensors above half
+        strength), the autopilot keeps after it until told otherwise."""
         s = self.ships.get(pid)
         if s is None or s.destroyed:
             return False
+        if not follow and s.course is not None and s.course.follow:
+            self._cancel_course(s)               # any other TARGET ends follow mode
         if target == 0:
             s.target = 0
             return True
@@ -1205,12 +1222,23 @@ class Sim:
             self.send(pid, P.Msg(Channel.SYSTEM, "Lock failed: no such contact."))
             return False
         s.target = t.id
-        if not intercept:
+        if not (intercept or follow):
             return True
+        what = "Follow" if follow else "Intercept"
         if s.docked is not None:
-            self.send(pid, P.Msg(Channel.SYSTEM, "Intercept refused: docked. Undock first."))
+            self.send(pid, P.Msg(Channel.SYSTEM, f"{what} refused: docked. Undock first."))
+            return False
+        if follow and s.eff(System.SENSORS) <= FOLLOW_SENSORS:
+            self.send(pid, P.Msg(Channel.SYSTEM, "Follow refused: sensors below 50 %."))
             return False
         self._leave_orbit(s)
+        if follow:
+            if s.warp:
+                self._drop_warp(s, WarpDrop.AUTOPILOT)
+            s.course = Course(t.sx, t.sy, 0xFF, t.pos, FOLLOW_DIST, ship=t.id, follow=True)
+            s.ap_warp = None
+            self.send(pid, P.Msg(Channel.SYSTEM, f"Following {t.name}."))
+            return True
         s.course = Course(t.sx, t.sy, 0xFF, t.pos, INTERCEPT_STOP, ship=t.id)
         self.send(pid, P.Msg(Channel.SYSTEM, f"Intercept course: {t.name}."))
         return True
@@ -1570,8 +1598,10 @@ class Sim:
                      Color.RED if self.firing_solution(s) else Color.GREEN)
         t = self.ships.get(s.target)
         if t is not None and t.in_space and self.near(s, t.sx, t.sy):
-            if VW.bracket_or_arrow(dl, cam, self.rel(s, t), t.radius,
-                                   Color.RED if t.kind == HOSTILE else Color.GREEN):
+            rt = self.rel(s, t)
+            if VW.bracket_or_arrow(dl, cam, rt, t.radius,
+                                   Color.RED if t.kind == HOSTILE else Color.GREEN,
+                                   SHIP_MIN_PX if V.length(rt) <= SHIP_GROW_RANGE else 0.0):
                 flags |= VW.VIEW_TARGET_ON_SCREEN
         # 2. weapons fire goes here, on top of everything: rendered last
         # (step 6) so ship and station meshes get the sprite budget first
@@ -1613,14 +1643,15 @@ class Sim:
             if d <= DRAW_SHIP_RANGE:
                 others.append((d, o.id, o, r))
         others.sort(key=lambda x: (x[0], x[1]))
-        for _, _, o, r in others:
+        for d, _, o, r in others:
             oh = o.hull
             model, tex = self._model_for(o, viewer)
             VW.draw_model(dl, cam, model, r, o.frame,
                           Color.RED if o.kind == HOSTILE else Color.GREEN,
                           [x.heat for x in oh.sections], [x.structure for x in oh.sections],
                           thrust=self._target_speed(o) > 1.0, tick=self.ticks, texture=tex,
-                          obj=("ship", o.id))
+                          obj=("ship", o.id),
+                          grow_to=SHIP_MIN_PX if d <= SHIP_GROW_RANGE else 0.0)
         # 5. static bodies of this sector and its neighbours, nearest first;
         # each sun/planet/nebula gets back the room held for it above
         for _, info, i, b, r in bodies:
@@ -1890,8 +1921,11 @@ class Sim:
         if c.ship:
             t = self.ships.get(c.ship)
             if t is None or not t.in_space or not self.near(s, t.sx, t.sy):
-                self._cancel_course(s, "Intercept: contact lost.")
+                self._cancel_course(s, "Follow off: contact lost." if c.follow
+                                    else "Intercept: contact lost.")
                 return
+            if c.follow:
+                return self._step_follow(s, t)
             c.sx, c.sy, c.pos = t.sx, t.sy, t.pos
             pace = t.speed
             if V.length(self.rel(s, t)) - c.stop <= AP_DONE:
@@ -1941,6 +1975,29 @@ class Sim:
         # above the braking curve: command a full stop (decel = accel + k v,
         # which is what brake_speed assumes); otherwise ride the curve
         s.ap_speed = 0.0 if s.speed > want * 1.02 else min(want, sub)
+
+    def _step_follow(self, s: Ship, t: Ship) -> None:
+        """Follow mode: nose on the locked ship, turning no faster than the
+        ship can (no banking, like the autopilot), and pace it at about
+        FOLLOW_DIST. Needs the lock and sensors above half strength."""
+        if s.target != t.id:
+            return self._cancel_course(s, "Follow off: lock lost.")
+        if s.eff(System.SENSORS) <= FOLLOW_SENSORS:
+            return self._cancel_course(s, "Follow off: sensors below 50 %.")
+        if s.warp:
+            return self._cancel_course(s, "Follow off: warp.")
+        c = s.course
+        c.sx, c.sy, c.pos = t.sx, t.sy, t.pos
+        rel = self.rel(s, t)
+        d = V.length(rel)
+        los = V.norm(rel, s.frame.fwd)
+        s.frame.turn_toward(los, math.radians(self._turn_rate(s)) * TICK)
+        # its speed along the line of sight, plus closing the gap; ease off
+        # while the nose is still coming round so the turn stays tight
+        want = V.dot(t.vel, los) + FOLLOW_K * (d - FOLLOW_DIST)
+        facing = max(0.0, V.dot(s.frame.fwd, los))
+        s.ap_speed = max(0.0, min(self.sublight_cap(s), want * (0.3 + 0.7 * facing)))
+        s.ap_warp = None
 
     def _course_kind(self, s: Ship, c: Course) -> int | None:
         if c.body == 0xFF or not self.galaxy.valid(c.sx, c.sy):
@@ -2154,11 +2211,11 @@ class Sim:
     # A Vex dogfights in five modes:
     #   ATTACK  lead pursuit onto the target, firing when the nose is on it;
     #           too close, it breaks off (EXTEND); after the run, CIRCLE
-    #   CIRCLE  flies a ~900 m circle around the target, banking into the
+    #   CIRCLE  flies a ~2.5 km circle around the target, banking into the
     #           turn, snapping shots as its nose crosses, then turns in again
     #   EVADE   the target's nose is on it (or it was just hit): it jinks
     #           across the line of fire at full speed, reversing every 0.7 s
-    #   EXTEND  runs out to ~1.8 km on a slant, then turns back in (ATTACK)
+    #   EXTEND  runs out to ~4.5 km on a slant, then turns back in (ATTACK)
     # Everything steers with the same turn rate and drive as a player ship.
     def _vex_dogfight(self, v: Ship, t: Ship, dist: float) -> None:
         rng = self.rng
@@ -2221,7 +2278,7 @@ class Sim:
             want = (self._lead_dir(tr, t.vel, _PULSE.speed) if dist <= LASER_RANGE else tr)
             on_six = dist < VEX_EXTEND_R * rs and V.dot(t.frame.fwd, los) > 0.5
             speed = (max(VEX_SLOW_SPEED, min(VEX_ATTACK_SPEED, t.speed + 25.0)) if on_six
-                     else VEX_ATTACK_SPEED if dist > 600 * rs else VEX_CIRCLE_SPEED)
+                     else VEX_ATTACK_SPEED if dist > VEX_CLOSE_R * rs else VEX_CIRCLE_SPEED)
         elif v.ai == AI_CIRCLE:
             out = V.mul(los, -1.0)                       # target -> vex
             tangent = V.norm(V.cross(v.ai_axis, out), v.frame.fwd)
@@ -2266,7 +2323,7 @@ class Sim:
         axis = V.norm(V.cross(V.mul(los, -1.0), v.frame.fwd), v.frame.up)
         tilt = V.norm(V.cross(los, (self.rng.uniform(-1, 1), self.rng.uniform(-1, 1), 0.3)), axis)
         v.ai_axis = V.norm(V.add(V.mul(axis, 2.0), tilt), axis)
-        self._vex_mode(v, AI_CIRCLE, 30 + self.rng.randint(0, 40))
+        self._vex_mode(v, AI_CIRCLE, 50 + self.rng.randint(0, 50))
 
     def _vex_extend(self, v: Ship, los: V.Vec) -> None:
         """Break away from the target on a slant (not straight back past it)."""
@@ -2275,7 +2332,7 @@ class Sim:
         if V.dot(side, v.frame.fwd) < 0:
             side = V.mul(side, -1.0)                      # the side it is already heading
         v.ai_dir = V.norm(V.add(V.add(away, V.mul(side, 0.9)), V.mul(v.frame.fwd, 0.6)), away)
-        self._vex_mode(v, AI_EXTEND, 30 + self.rng.randint(0, 15))
+        self._vex_mode(v, AI_EXTEND, 70 + self.rng.randint(0, 30))   # ~1.5-2.5 km out
 
     def _steer(self, s: Ship, want: V.Vec) -> None:
         """Turn the nose toward a world direction at the ship's turn rate,
@@ -2774,7 +2831,10 @@ class Sim:
             bolt.target = best.id
             bolt.offset = V.mul(V.norm(rel), -best.radius * 0.6)    # the near side
             bolt.dmg = Damage(thermal=thermal)
-            bolt.dir = self._lead_dir(V.sub(rel, V.sub(muzzle, s.pos)), best.vel, spec.speed)
+            # the bolt first moves next tick, the target once before that
+            # (bolts step before ships): lead from where it will be then
+            start = V.add(V.sub(rel, V.sub(muzzle, s.pos)), V.mul(best.vel, TICK))
+            bolt.dir = self._lead_dir(start, best.vel, spec.speed)
         self.bolts[bolt.id] = bolt
 
     def _gimbal_target(self, s: Ship, reach: float = LASER_RANGE) -> Ship | None:

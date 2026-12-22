@@ -225,9 +225,9 @@ class ItemId(IntEnum):
 
 
 LASERS: dict[int, LaserSpec] = {
-    PartId.LASER: LaserSpec(5, 4.0, 20.0, 8.0, 1000.0, 3000.0, 3.0, 1500.0, 300.0, 0),
-    PartId.BURST_LASER: LaserSpec(2, 1.5, 8.0, 3.0, 700.0, 2000.0, 1.5, 1800.0, 220.0, 1),
-    PartId.BEAM_LASER: LaserSpec(12, 12.0, 60.0, 30.0, 2000.0, 4500.0, 8.0, 2500.0, 600.0, 2),
+    PartId.LASER: LaserSpec(5, 4.0, 20.0, 8.0, 1200.0, 4000.0, 3.0, 2000.0, 600.0, 0),
+    PartId.BURST_LASER: LaserSpec(2, 1.5, 8.0, 3.0, 900.0, 3000.0, 1.5, 2400.0, 440.0, 1),
+    PartId.BEAM_LASER: LaserSpec(12, 12.0, 60.0, 30.0, 2500.0, 6000.0, 8.0, 3500.0, 1200.0, 2),
 }
 LAUNCHERS: dict[int, LauncherSpec] = {
     PartId.ROCKET_POD: LauncherSpec(ItemId.ROCKET, 4, 30, 15, 8.0, 32.0, 80.0, 150.0, 600.0,

@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.7
+# ExpanCE wire protocol, version 1.8
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -21,6 +21,7 @@ here and lands in both repos together.
 | 1.5 | Tactical sensors: TARGET (lock a contact, optionally intercept it); CONTACTS kinds are per viewer (ally / enemy / neutral) and list ships out to 20 sensor ranges; MESSAGE channel 3 (alert); EVENT 11 (your shot hit); station modules on MARKET (item ids 0x80 \| part, fitted on the spot); VIEW 16/s (numbered view slots, looking ahead between ticks), VIEW header `turn`, `own_at`, `own_n` for client turn prediction, VIEW_ACK window 3; MARKET 0xF0 practice drone; ALERT also for incoming rounds; red CROSS = firing solution |
 | 1.6 | Steering takes effect when an INPUT arrives, not at the next tick; VIEW header `in_seq`, `in_age` (the INPUT a view reflects), so turn prediction needs no round-trip estimate |
 | 1.7 | INPUT `u16 t` (the client's clock): steering replays the pilot's own key timeline, so network jitter no longer changes how far the ship turns; VIEW `in_age` counts how long `in_seq`'s controls had been applied |
+| 1.8 | TARGET flag 0x02: follow mode (the autopilot stays on the locked ship at its own turn rate while sensors are above 50 %) |
 
 ## Transport
 
@@ -81,7 +82,7 @@ Trailing bytes after a known message's fields are ignored.
 | 0x15 | POWER_SET | `u8 system`, `u8 level` (0–10, ×10 %) |
 | 0x16 | COURSE | `u8 sx`, `u8 sy`, `u8 body` (index into that sector's SECTOR list, 0xFF = the sector centre) |
 | 0x17 | TRADE | `u8 item`, `i16 count`: buy (> 0) or sell (< 0) at the station the ship is docked at; 0 asks for the MARKET. Answered with MARKET |
-| 0x18 | TARGET | `u16 id` (a CONTACTS ship id, 0 = clear the lock), `u8 flags` (`0x01` also set an intercept course; other bits 0) |
+| 0x18 | TARGET | `u16 id` (a CONTACTS ship id, 0 = clear the lock), `u8 flags` (`0x01` also set an intercept course, `0x02` follow it; other bits 0) |
 | 0x20 | DESIGN | `u8 mode` (0 check, 1 commission), `design` (below) |
 | 0x21 | ASSET  | `u8 tag`, `u16 total`, `u16 at`, bytes: one chunk of an asset value (below) |
 | 0x22 | ASSET_MANIFEST | `u8 count` (≤ 32), `count` × `{u8 tag, u8 format}` |
@@ -138,6 +139,15 @@ intercept course: the autopilot follows the ship as it moves (warping on
 long legs), and ends about 2.5 km from it matching its speed (EVENT 9 with
 body 0xFF). A lost contact cancels the course with a MESSAGE. Intercept is
 refused while docked. The lock drops when the ship leaves sensor range.
+
+With flag 0x02 (it wins over 0x01) the ship follows the locked ship instead:
+the autopilot keeps the nose on it, turning no faster than the ship's own
+turn rate, and paces it about 2 km back at sublight (dropping out of warp).
+It never arrives; it needs the ship's sensors above 50 % effectiveness
+(refused with a MESSAGE otherwise). STATUS shows it as an autopilot course
+(flag 0x04) and VIEW `turn` is 0. It ends, with a MESSAGE, on pitch, yaw,
+roll, speed or warp inputs, ACTION 4 or 8, a COURSE, a lost or changed lock
+(TARGET without 0x02 included), or sensors falling to 50 % or below.
 
 ACTION 9 (the client's [y=]) is the only way to dock; nothing docks by
 itself. Within a station's ring + 600 m and out of warp, it sets the speed to

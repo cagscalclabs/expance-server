@@ -135,7 +135,7 @@ Pressing [graph] or [trace] again goes back to the space view.
 pods alternate), [mode] cycles groups, and [alpha] cycles targets (nearest
 first). Laser mounts swivel up to 12° onto the selected target (other ships
 get a 2.5° aim assist). Lasers fire a bolt from the mount (the nose for fore lasers, the
-hull side for the others) with a small aim assist; it flies at 1.5 km/s,
+hull side for the others) with a small aim assist; it flies at 2 km/s (pulse),
 aimed where the target will be (lead), and bends only 1°/s after launch. It
 hits if its path passes within the target's radius + 4 m, so a target that
 jinks hard enough while the bolt is in flight makes it miss. Each shot needs 4 PU of capacitor.
@@ -156,17 +156,19 @@ SHIPS.md.
   A Vex turning hostile sends the pilot an alert (MESSAGE channel 3).
 - **Vex dogfighting.** A Vex flies with the same turn rate and drive as a
   player ship, banking into its turns, in one of four modes:
+  Fights are fought at kilometres, where the lasers reach.
   - *attack*: lead pursuit, firing lasers within 12° of the nose (rockets at
-    1–4 km). On a target's six it matches the target's speed and stays there.
-    It breaks off (*extend*) when a collision is less than 1.6 s away.
-  - *circle*: a ~900 m circle around the target on a tilted axis, snapping
+    2–6.5 km). On a target's six it matches the target's speed and stays there.
+    It breaks off (*extend*) inside 900 m or when a collision is less than 3 s
+    away.
+  - *circle*: a ~2.5 km circle around the target on a tilted axis, snapping
     shots as the nose crosses, then turning back in.
   - *evade*: when hit, or now and then when the target's nose is on it, it
     jinks across the line of fire at full speed, reversing every 0.7 s.
     Committed to an attack run (nose within 30°), only a hit can shake it, and
     then only about a third of the time.
-  - *extend*: runs out on a slant to ~1.8 km, then turns back in.
-  It never closes inside 150 m. A ship whose engines are shot out coasts on
+  - *extend*: runs out on a slant to ~4.5 km, then turns back in.
+  It never closes inside 400 m on its own. A ship whose engines are shot out coasts on
   at the speed it had: no drive, no change of velocity.
 - Each player's combat (shots, shots with a target in reach, hits each way,
   kills, deaths) is logged when they leave.
