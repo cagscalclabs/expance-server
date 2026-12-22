@@ -10,12 +10,15 @@ few edge pixels may differ.
 
 Optional: needs `pip install moderngl` and a GPU. On Linux the context is
 made with EGL (no display needed); in a container that needs the host's
-/dev/dri passed in. A software OpenGL driver (llvmpipe and friends) would
+/dev/dri passed in (and permission to open it: see docker-entrypoint.sh;
+dri_problem() says which is missing). A software OpenGL driver (llvmpipe and friends) would
 just be the CPU again, so `open()` refuses one unless told otherwise.
 """
 from __future__ import annotations
 
+import glob
 import logging
+import os
 import sys
 
 import numpy as np
@@ -323,6 +326,27 @@ class Gpu:
         return self._resolve(W, H, f)
 
 
+def dri_problem(pattern: str = "/dev/dri/renderD*") -> str | None:
+    """Why this process cannot use the host's GPU render node (Linux), or
+    None if it can open one (or this is not Linux)."""
+    if not sys.platform.startswith("linux"):
+        return None
+    nodes = sorted(glob.glob(pattern))
+    if not nodes:
+        return ("no /dev/dri render node here: the host's GPU is not passed in to "
+                "this container (that is up to whoever starts it)")
+    if any(os.access(n, os.R_OK | os.W_OK) for n in nodes):
+        return None
+    st = os.stat(nodes[0])
+    if st.st_gid in os.getgroups() or st.st_mode & 0o006 == 0o006:
+        return (f"{nodes[0]} is here and its permissions let us in, but the container "
+                f"may not use the device: it was mounted, not passed in as a device")
+    return (f"{nodes[0]} is here but this process cannot open it (uid {os.getuid()}, "
+            f"groups {sorted(set(os.getgroups()))}; the node is gid {st.st_gid}, "
+            f"mode {st.st_mode & 0o777:o}): start the container as root so the "
+            f"entrypoint can join that group, or add the group to the container")
+
+
 def open_gpu(allow_software: bool = False) -> Gpu | None:
     """A headless GL context on the GPU, or None (logged) if there is none."""
     try:
@@ -352,10 +376,13 @@ def open_gpu(allow_software: bool = False) -> Gpu | None:
             log.warning("OpenGL %r: setup failed (%s): sprites stay on the CPU", name, e)
             ctx.release()
             return None
+    why = dri_problem()
     if soft is not None:
         log.warning("OpenGL renderer %r is software (the CPU), not a GPU: sprites are "
-                    "rasterised on the CPU (in a container, pass the host's /dev/dri in)",
-                    soft)
+                    "rasterised on the CPU (%s)", soft,
+                    why or "a render node is open to us, but Mesa has no driver for it")
+    elif why:
+        log.info("no OpenGL 3.3 context (%s): sprites are rasterised on the CPU", why)
     else:
         log.info("no OpenGL 3.3 context (%s): sprites are rasterised on the CPU", err)
     return None

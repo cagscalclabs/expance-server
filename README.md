@@ -102,16 +102,24 @@ Setting `--render-workers` by hand skips the memory check.
 New sprites are rasterised on the GPU when there is one, else by
 numba-compiled code on the CPU (`--raster auto|gpu|numba|numpy`,
 `EXPANCE_RASTER`, default auto). The image carries the OpenGL (Mesa,
-Intel/AMD) and numba libraries; in Docker the GPU has to be passed in:
+Intel/AMD) and numba libraries; in Docker the host's `/dev/dri` has to be
+passed in as a device (`compose.gpu.yaml`, or the hosting platform's device
+setting):
 
 ```sh
-export EXPANCE_RENDER_GID=$(stat -c %g /dev/dri/renderD128)
 docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
 ```
 
+The image's entrypoint starts as root only to join the group that owns
+`/dev/dri/renderD*`, then drops to the unprivileged `expance` user (no
+capabilities, no-new-privs) before the server starts, so no group id needs
+configuring. Started with `--user`, it runs as that user and cannot join
+the group.
+
 The log says what each render worker uses ("rasterises sprites with the
 GPU (Mesa Intel(R) Graphics ...)" or "with numba"), and why when the GPU
-is not used. A software OpenGL driver (llvmpipe) is not used: it would
+is not used: no render node in the container, one it may not open, or one
+mounted without being passed in as a device. A software OpenGL driver (llvmpipe) is not used: it would
 run on the CPU. Outside Docker: `pip install .[fast]`.
 
 Docker:

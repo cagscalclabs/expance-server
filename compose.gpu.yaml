@@ -1,13 +1,11 @@
 # The GPU for sprite rendering (Intel/AMD, Mesa): add this file to the
 # deployment,
 #   docker compose -f compose.yaml -f compose.gpu.yaml up -d --build
-# and set EXPANCE_RENDER_GID to the group that owns the host's render node:
-#   stat -c %g /dev/dri/renderD128
-# The log then says "render worker N: rasterises sprites with the GPU (...)";
-# without the device the server uses the CPU (numba) and says why.
+# The image's entrypoint joins the render node's group by itself (see
+# docker-entrypoint.sh). The log then says "render worker N: rasterises
+# sprites with the GPU (...)"; without the device the server uses the CPU
+# (numba) and says why.
 services:
   server:
     devices:
       - /dev/dri:/dev/dri
-    group_add:
-      - "${EXPANCE_RENDER_GID:?set EXPANCE_RENDER_GID to the gid of /dev/dri/renderD128}"
