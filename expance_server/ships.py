@@ -222,6 +222,9 @@ class ItemId(IntEnum):
     ROCKET = 1
     TORPEDO = 2
     DART = 3
+    STEEL = 4            # alloy plates (see ALLOYS)
+    TITANIUM = 5
+    DURASTEEL = 6
 
 
 LASERS: dict[int, LaserSpec] = {
@@ -288,6 +291,7 @@ class Item:
     mass_kg: int        # per unit; > 0
     price: int          # credits per unit at a station
     explosive: bool = False
+    stocked: bool = True  # stations sell it (they buy back everything)
 
 
 ITEMS: dict[int, Item] = {i.id: i for i in (
@@ -299,8 +303,72 @@ ITEMS: dict[int, Item] = {i.id: i for i in (
     Item(ItemId.TORPEDO, "Torpedo", 500, 400, explosive=True),
     # a small guided rocket, like a laser-guided 70 mm rocket (about 15 kg)
     Item(ItemId.DART, "Dart", 15, 15, explosive=True),
+    # alloy plates, all the same size: 1 m x 0.5 m x 25 mm (12.5 litres).
+    # Steel 7.85 g/cm3 -> 98 kg; Ti-6Al-4V 4.43 -> 55 kg; durasteel, modelled
+    # on maraging steel, 8.0 -> 100 kg. Titanium costs several times steel
+    # (as it does); durasteel is not sold anywhere: Vex salvage only.
+    Item(ItemId.STEEL, "Steel plate", 98, 25),
+    Item(ItemId.TITANIUM, "Titanium plate", 55, 150),
+    Item(ItemId.DURASTEEL, "Durasteel plate", 100, 400, stocked=False),
 )}
 SELL_RATE = 0.5               # stations buy items back at half price
+
+# ---- alloys -------------------------------------------------------------------
+# Every module (and armor plate) is built of an alloy; ships start in steel.
+# A module inherits its alloy's strength (hit points; armor for an armor
+# plate), its damage resistance per damage type, and its density (mass).
+
+
+class Alloy(IntEnum):
+    STEEL = 0
+    TITANIUM = 1
+    DURASTEEL = 2
+
+
+@dataclass(frozen=True)
+class AlloySpec:
+    name: str
+    item: int              # the plate it is built and repaired from (ItemId)
+    strength: float        # module hit points / plate armor, x
+    thermal: float         # damage taken from each kind, x (lower resists)
+    kinetic: float
+    explosive: float
+    density: float         # relative to steel (the alloy share of a module's mass)
+
+
+ALLOYS: dict[int, AlloySpec] = {
+    # structural steel: ~350 MPa yield, 7.85 g/cm3, melts ~1500 C. The baseline.
+    Alloy.STEEL: AlloySpec("Steel", ItemId.STEEL, 1.0, 1.0, 1.0, 1.0, 1.0),
+    # Ti-6Al-4V: ~880 MPa at 56 % of steel's density, melts ~1650 C and keeps
+    # its strength hotter: best against lasers, good against slugs, a little
+    # less so against blast (it is less tough than steel for its strength).
+    Alloy.TITANIUM: AlloySpec("Titanium", ItemId.TITANIUM, 1.3, 0.75, 0.85, 0.9, 0.56),
+    # durasteel (fictional), modelled on maraging / armor steel: ~1900 MPa,
+    # very tough, but it melts lower (~1410 C) than mild steel: the best
+    # against slugs and blast, slightly worse than steel against lasers.
+    Alloy.DURASTEEL: AlloySpec("Durasteel", ItemId.DURASTEEL, 1.6, 1.05, 0.65, 0.7, 1.02),
+}
+ALLOY_SHARE = 0.2             # of a module's mass is its alloy structure
+PLATES_PER_TONNE = 2          # plates to (re)build a module, per tonne of it
+REPAIR_SHARE = 0.25           # repairing from 0 to full costs this much of a rebuild
+
+
+def build_plates(part: int) -> int:
+    """Plates of any alloy to build (or rebuild) one of this part."""
+    return max(1, round(PARTS[part].mass * PLATES_PER_TONNE))
+
+
+def resist(alloy: int, kind: str) -> float:
+    """Damage multiplier for a module of `alloy` against `kind`
+    ("thermal", "kinetic" or "explosive")."""
+    return getattr(ALLOYS.get(alloy, ALLOYS[Alloy.STEEL]), kind)
+
+
+def part_mass(part: int, alloy: int = Alloy.STEEL) -> float:
+    """Tonnes: the alloy's density changes the structural share."""
+    a = ALLOYS.get(alloy, ALLOYS[Alloy.STEEL])
+    return PARTS[part].mass * (1.0 - ALLOY_SHARE + ALLOY_SHARE * a.density)
+
 
 # what each launcher fires (and reloads from the hold)
 AMMO: dict[int, int] = {p: spec.item for p, spec in LAUNCHERS.items()}
@@ -363,6 +431,8 @@ WARP_DRAW_FACTOR = 1.5        # engine draw at max warp, relative to full sublig
 class Design:
     frame: int
     slots: tuple[tuple[int, ...], ...]   # 6 tuples, part id or 0 per slot
+    # the alloy of each slot's part (same shape as slots); None = all steel
+    alloys: tuple[tuple[int, ...], ...] | None = None
 
     def parts(self):
         """Yield (section, slot index, Part) for every filled slot."""
@@ -371,6 +441,22 @@ class Design:
                 if pid:
                     yield Section(s), i, PARTS[pid]
 
+    def alloy(self, s: int, i: int) -> int:
+        if self.alloys is None:
+            return Alloy.STEEL
+        try:
+            a = self.alloys[s][i]
+        except IndexError:
+            return Alloy.STEEL
+        return a if a in ALLOYS else Alloy.STEEL
+
+    def with_alloy(self, s: int, i: int, alloy: int) -> "Design":
+        rows = [list(r) for r in (self.alloys or [[0] * len(r) for r in self.slots])]
+        rows[s][i] = int(alloy)
+        out = tuple(tuple(r) for r in rows)
+        return Design(self.frame, self.slots,
+                      None if not any(a for r in out for a in r) else out)
+
     def count(self, pid: int) -> int:
         return sum(1 for row in self.slots for p in row if p == pid)
 
@@ -378,11 +464,36 @@ class Design:
         return [p for row in self.slots for p in row if p]
 
     def to_json(self) -> dict:
-        return {"frame": int(self.frame), "slots": [list(r) for r in self.slots]}
+        out = {"frame": int(self.frame), "slots": [list(r) for r in self.slots]}
+        if self.alloys is not None:
+            out["alloys"] = [list(r) for r in self.alloys]
+        return out
 
     @classmethod
     def from_json(cls, d: dict) -> "Design":
-        return cls(int(d["frame"]), tuple(tuple(int(p) for p in r) for r in d["slots"]))
+        slots = tuple(tuple(int(p) for p in r) for r in d["slots"])
+        alloys = None
+        raw = d.get("alloys")
+        if isinstance(raw, list) and len(raw) == len(slots) and all(
+                isinstance(r, list) and len(r) == len(slots[i]) for i, r in enumerate(raw)):
+            alloys = tuple(tuple(int(a) if int(a) in ALLOYS else 0 for a in r) for r in raw)
+            if not any(a for r in alloys for a in r):
+                alloys = None
+        return cls(int(d["frame"]), slots, alloys)
+
+
+def carry_alloys(old: Design | None, new: Design) -> Design:
+    """`new` with the alloys of `old` wherever the same part stays in the
+    same slot (a refit keeps what was built; new parts are steel)."""
+    if old is None or old.alloys is None:
+        return Design(new.frame, new.slots)
+    d = Design(new.frame, new.slots)
+    for s, row in enumerate(new.slots):
+        for i, pid in enumerate(row):
+            if pid and s < len(old.slots) and i < len(old.slots[s]) \
+                    and old.slots[s][i] == pid and old.alloy(s, i):
+                d = d.with_alloy(s, i, old.alloy(s, i))
+    return d
 
 
 @dataclass(frozen=True)
@@ -452,15 +563,17 @@ def derive(d: Design) -> Stats:
     st = Stats(price=f.cost, mass=f.mass, armor=[f.base_armor] * NSECT,
                capacitor=f.capacitor)
     thrust = 0.0
-    for sec, _, p in d.parts():
+    mass = float(f.mass)
+    for sec, i, p in d.parts():
+        a = d.alloy(sec, i)
         st.price += p.cost
-        st.mass += p.mass
+        mass += part_mass(p.id, a)
         if p.power > 0:
             st.gen += p.power
         else:
             st.draw -= p.power
         if p.id == PartId.ARMOR:
-            st.armor[sec] += ARMOR_PER_PLATE
+            st.armor[sec] += round(ARMOR_PER_PLATE * ALLOYS[a].strength)
         elif p.id == PartId.RADIATOR:
             st.cooling += RADIATOR_COOLING
         elif p.id in LAUNCHERS:
@@ -479,6 +592,7 @@ def derive(d: Design) -> Stats:
             thrust += eng.thrust
             st.sublight = max(st.sublight, eng.sublight * C)
             st.warp = max(st.warp, eng.warp)
+    st.mass = round(mass)
     st.hold_kg = HOLD_KG * d.count(PartId.CARGO_HOLD)
     m = max(1, st.mass)
     st.accel = thrust / (m * 1000.0)

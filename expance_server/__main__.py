@@ -11,7 +11,7 @@ import urllib.parse
 from . import __version__
 from . import web as W
 from .galaxy import WORLDS
-from .oidc import AUTH_METHODS, OidcClient
+from .oidc import AUTH_METHODS, DEFAULT_SCOPE, OidcClient
 from .protocol import DEFAULT_PORT, MAX_STR, is_valid_text
 from .raster import BACKENDS
 from .render_pool import MAX_WORKERS, cpu_limit, default_workers, memory_limit
@@ -87,6 +87,9 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
     o.add_argument("--oidc-token-auth-method",
                    default=dflt("OIDC_TOKEN_AUTH_METHOD", "client_secret_basic"),
                    choices=AUTH_METHODS)
+    o.add_argument("--oidc-scope", default=dflt("OIDC_SCOPE", DEFAULT_SCOPE),
+                   help="scopes requested; offline_access gets a refresh token, so a "
+                        "calculator stays signed in (default %(default)s)")
     p.add_argument("--log-level", default=dflt("LOG_LEVEL", "INFO"),
                    choices=["DEBUG", "INFO", "WARNING", "ERROR"])
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -98,7 +101,8 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
     if args.oidc_issuer:
         try:
             args.oidc = OidcClient(args.oidc_issuer, args.oidc_client_id,
-                                   args.oidc_client_secret, args.oidc_token_auth_method)
+                                   args.oidc_client_secret, args.oidc_token_auth_method,
+                                   args.oidc_scope)
         except ValueError as e:
             p.error(str(e))
     else:

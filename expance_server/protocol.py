@@ -14,7 +14,7 @@ from typing import ClassVar
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 8
+PROTO_MINOR = 10
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = 10
@@ -82,6 +82,7 @@ class MsgType(IntEnum):
     COURSE = 0x16
     TRADE = 0x17
     TARGET = 0x18
+    SYSTEMS_OP = 0x19
     DESIGN = 0x20
     ASSET = 0x21
     ASSET_MANIFEST = 0x22
@@ -89,6 +90,7 @@ class MsgType(IntEnum):
     REJECT = 0x82
     PONG = 0x83
     LOGIN = 0x84
+    TOKENS = 0x85
     SECTOR = 0x90
     STATUS = 0x92
     EVENT = 0x93
@@ -106,6 +108,7 @@ class MsgType(IntEnum):
     TEMPLATES = 0xA3
     ASSET_RESULT = 0xA4
     MARKET = 0xA5
+    SYSTEMS = 0xA6
 
 
 class RejectReason(IntEnum):
@@ -456,19 +459,57 @@ class WireDesign:
 
 # ---- client -> server -----------------------------------------------------
 
+SESSION_TOKEN_LEN = 32   # TOKENS / HELLO session token bytes
+MAX_REFRESH = 960        # TOKENS / HELLO refresh token bytes (a HELLO fits one frame)
+
+
+def _read_tokens(r, what: str) -> tuple[bytes, str]:
+    n = r.u8()
+    if n not in (0, SESSION_TOKEN_LEN):
+        raise ProtocolError(f"{what}: bad session token length")
+    session = r.raw(n)
+    m = r.u16()
+    if m > MAX_REFRESH:
+        raise ProtocolError(f"{what}: refresh token too long")
+    refresh = r.raw(m)
+    if not all(0x21 <= b <= 0x7E for b in refresh):
+        raise ProtocolError(f"{what}: refresh token not printable")
+    return session, refresh.decode("ascii")
+
+
+def _write_tokens(w, session: bytes, refresh: str, what: str) -> None:
+    raw = refresh.encode("ascii")
+    if len(session) not in (0, SESSION_TOKEN_LEN) or len(raw) > MAX_REFRESH:
+        raise ValueError(f"{what}: bad token length")
+    w.u8(len(session)).raw(session).u16(len(raw)).raw(raw)
+
+
 @dataclass
 class Hello(Message):
+    """HELLO, with the tokens of an earlier sign-in to this server (if any):
+    the session token, then the refresh token (saved sign-in)."""
     TYPE: ClassVar[int] = MsgType.HELLO
     major: int = PROTO_MAJOR
     minor: int = PROTO_MINOR
     name: str = ""
+    session: bytes = b""
+    refresh: str = ""
+
+    def __repr__(self) -> str:              # never log the secrets
+        return (f"Hello({self.major}.{self.minor}, {self.name!r}, session="
+                f"{len(self.session)} B, refresh={len(self.refresh)} B)")
 
     def write(self, w):
         w.u8(self.major).u8(self.minor).str(self.name)
+        if (self.major, self.minor) == PROTO_VERSION:     # (older HELLOs had no tokens)
+            _write_tokens(w, self.session, self.refresh, "HELLO")
 
     @classmethod
     def read(cls, r):
-        return cls(r.u8(), r.u8(), r.str())
+        major, minor, name = r.u8(), r.u8(), r.str()
+        if (major, minor) != PROTO_VERSION:
+            return cls(major, minor, name)       # answered with REJECT 1 either way
+        return cls(major, minor, name, *_read_tokens(r, "HELLO"))
 
 
 @dataclass
@@ -601,6 +642,25 @@ class Target(Message):
     @classmethod
     def read(cls, r):
         return cls(r.u16(), r.u8())
+
+
+@dataclass
+class SystemsOp(Message):
+    """SYSTEMS_OP (0x19): the ship's workshop. op 0 query, 1 repair the
+    part at (section, slot) (section 0xFF: the hull), 2 rebuild it in
+    `alloy`, 3 stop the job. Answered with SYSTEMS."""
+    TYPE: ClassVar[int] = MsgType.SYSTEMS_OP
+    op: int = 0
+    section: int = 0
+    slot: int = 0
+    alloy: int = 0
+
+    def write(self, w):
+        w.u8(self.op).u8(self.section).u8(self.slot).u8(self.alloy)
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.u8(), r.u8(), r.u8(), r.u8())
 
 
 @dataclass
@@ -793,6 +853,30 @@ class Login(Message):
     @classmethod
     def read(cls, r):
         return cls(r.u16(), r.str(), r.str())
+
+
+@dataclass
+class Tokens(Message):
+    """After a sign-in (with the code or a refresh token): keep these for
+    this server and send them in the next HELLO. Secrets."""
+    TYPE: ClassVar[int] = MsgType.TOKENS
+    session: bytes = b""
+    refresh: str = ""
+
+    def __repr__(self) -> str:              # never log the secrets
+        return f"Tokens(session={len(self.session)} B, refresh={len(self.refresh)} B)"
+
+    def write(self, w):
+        if len(self.session) != SESSION_TOKEN_LEN:
+            raise ValueError("TOKENS: bad session token length")
+        _write_tokens(w, self.session, self.refresh, "TOKENS")
+
+    @classmethod
+    def read(cls, r):
+        session, refresh = _read_tokens(r, "TOKENS")
+        if len(session) != SESSION_TOKEN_LEN:
+            raise ProtocolError("TOKENS: bad session token length")
+        return cls(session, refresh)
 
 
 @dataclass
@@ -1399,6 +1483,62 @@ class Market(Message):
             raise ProtocolError("MARKET: too many items")
         m.items = [MarketItem(r.u8(), r.str(), r.u16(), r.u16(), r.u16(), r.u16(), r.u16())
                    for _ in range(n)]
+        m.text = r.str()
+        return m
+
+
+MAX_SYSTEM_ROWS = 24      # SYSTEMS rows (6 sections x 4 slots)
+
+
+@dataclass
+class SystemRow:
+    section: int
+    slot: int
+    part: int
+    alloy: int       # 0 steel, 1 titanium, 2 durasteel
+    health: int      # 0..100 % (an armor plate: its section's armor)
+    plates: int      # plates (of the new alloy) a rebuild takes
+    build_s: int     # seconds a rebuild takes from here, now
+
+
+@dataclass
+class Systems(Message):
+    """SYSTEMS (0xA6): every part's alloy and health, the alloy plates in
+    the hold and the workshop job (see workshop.py)."""
+    TYPE: ClassVar[int] = MsgType.SYSTEMS
+    flags: int = 0                       # 0x01 in a fight, 0x02 near a station, 0x04 docked
+    plates: tuple[int, int, int] = (0, 0, 0)   # steel, titanium, durasteel in the hold
+    job: int = 0                         # 0 none, 1 repair, 2 rebuild
+    job_section: int = 0
+    job_slot: int = 0
+    job_alloy: int = 0
+    job_left: int = 0                    # s (estimate)
+    hull: int = 0                        # 0..100 % structure + keel
+    rows: list[SystemRow] = field(default_factory=list)
+    text: str = ""                       # result of the last SYSTEMS_OP (<= 60 chars)
+
+    def write(self, w):
+        w.u8(self.flags)
+        for n in self.plates:
+            w.u16(n)
+        w.u8(self.job).u8(self.job_section).u8(self.job_slot).u8(self.job_alloy)
+        w.u16(self.job_left).u8(self.hull)
+        rows = self.rows[:MAX_SYSTEM_ROWS]
+        w.u8(len(rows))
+        for x in rows:
+            w.u8(x.section).u8(x.slot).u8(x.part).u8(x.alloy).u8(x.health).u8(x.plates)
+            w.u16(x.build_s)
+        w.str(self.text[:60])
+
+    @classmethod
+    def read(cls, r):
+        m = cls(r.u8(), (r.u16(), r.u16(), r.u16()), r.u8(), r.u8(), r.u8(), r.u8(),
+                r.u16(), r.u8())
+        n = r.u8()
+        if n > MAX_SYSTEM_ROWS:
+            raise ProtocolError("SYSTEMS: too many rows")
+        m.rows = [SystemRow(r.u8(), r.u8(), r.u8(), r.u8(), r.u8(), r.u8(), r.u16())
+                  for _ in range(n)]
         m.text = r.str()
         return m
 

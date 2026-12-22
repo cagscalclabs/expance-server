@@ -23,6 +23,11 @@ MODEL_BYTES = bytes([1, 3, 2, 10, 0, 0, 0xFB, 0xFC, 1, 0xFB, 4, 0xFF,
 VECTORS = [
     # client -> server
     (P.Hello(1, 3, "Kai"), bytes([0x07, 0x00, 0x01, 0x01, 0x03, 0x03]) + b"Kai"),
+    (P.Hello(name="Kai"), frame(0x01, bytes([P.PROTO_MAJOR, P.PROTO_MINOR, 3]) + b"Kai"
+                                + bytes([0, 0, 0]))),
+    (P.Hello(name="Kai", session=bytes(range(32)), refresh="rt-1"),
+     frame(0x01, bytes([P.PROTO_MAJOR, P.PROTO_MINOR, 3]) + b"Kai" + bytes([32])
+           + bytes(range(32)) + bytes([4, 0]) + b"rt-1")),
     (P.Ping(0xBEEF), bytes([0x03, 0x00, 0x02, 0xEF, 0xBE])),
     (P.Bye(), bytes([0x01, 0x00, 0x03])),
     (P.Input(7, 0x0121, 0xBEEF), bytes([0x06, 0x00, 0x10, 0x07, 0x21, 0x01, 0xEF, 0xBE])),
@@ -32,6 +37,7 @@ VECTORS = [
     (P.PowerSet(2, 7), bytes([0x03, 0x00, 0x15, 0x02, 0x07])),
     (P.Course(128, 127, 0xFF), bytes([0x04, 0x00, 0x16, 0x80, 0x7F, 0xFF])),
     (P.Trade(1, -5), bytes([0x04, 0x00, 0x17, 0x01, 0xFB, 0xFF])),
+    (P.SystemsOp(2, 0xFF, 3, 1), bytes([0x05, 0x00, 0x19, 0x02, 0xFF, 0x03, 0x01])),
     (P.Target(0x1234, 0x01), bytes([0x04, 0x00, 0x18, 0x34, 0x12, 0x01])),
     (P.DesignMsg(1, D), bytes([0x0F, 0x00, 0x20, 0x01]) + D_BYTES),
     (P.Asset(0, len(MODEL_BYTES), 0, MODEL_BYTES),
@@ -49,6 +55,14 @@ VECTORS = [
     (P.Reject(4, "Name in use."),
      bytes([0x0F, 0x00, 0x82, 0x04, 0x0C]) + b"Name in use."),
     (P.Pong(0x0001), bytes([0x03, 0x00, 0x83, 0x01, 0x00])),
+    (P.Tokens(bytes(range(32)), "rt-2"),
+     frame(0x85, bytes([32]) + bytes(range(32)) + bytes([4, 0]) + b"rt-2")),
+    (P.Tokens(bytes(32), ""), frame(0x85, bytes([32]) + bytes(32) + bytes([0, 0]))),
+    (P.Systems(0x03, (5, 0x0102, 0), 2, 1, 4, 2, 300, 87,
+               [P.SystemRow(1, 4, 0x95, 1, 50, 6, 0x0201)], "Ok"),
+     frame(0xA6, bytes([0x03, 5, 0, 0x02, 0x01, 0, 0, 2, 1, 4, 2]) + struct.pack("<H", 300)
+           + bytes([87, 1, 1, 4, 0x95, 1, 50, 6, 0x01, 0x02, 2]) + b"Ok")),
+    (P.Systems(), frame(0xA6, bytes(14) + bytes([0, 0]))),
     (P.Sector(128, 9, 0xA1B2, [P.Body(1, 0, -65536, 32768, 700000),
                                P.Body(3, -1, 2, 3, 1)]),
      frame(0x90, bytes([128, 9, 0xB2, 0xA1, 2])
@@ -128,14 +142,16 @@ def test_decode_exact(msg, frame):
 def test_type_codes_match_spec():
     expect = {"HELLO": 1, "PING": 2, "BYE": 3, "INPUT": 0x10, "SCAN": 0x12,
               "ACTION": 0x13, "VIEW_ACK": 0x14, "POWER_SET": 0x15, "COURSE": 0x16,
-              "TRADE": 0x17, "TARGET": 0x18,
+              "TRADE": 0x17, "TARGET": 0x18, "SYSTEMS_OP": 0x19,
               "DESIGN": 0x20, "ASSET": 0x21, "ASSET_MANIFEST": 0x22,
-              "WELCOME": 0x81, "REJECT": 0x82, "PONG": 0x83, "LOGIN": 0x84, "SECTOR": 0x90,
+              "WELCOME": 0x81, "REJECT": 0x82, "PONG": 0x83, "LOGIN": 0x84, "TOKENS": 0x85,
+              "SECTOR": 0x90,
               "STATUS": 0x92, "EVENT": 0x93, "MESSAGE": 0x94, "LONGSCAN": 0x95,
               "VIEW": 0x96, "CONTACTS": 0x97, "POWER": 0x98, "SPRITE": 0x99, "PALETTE": 0x9A,
               "NOTICE": 0x9B, "PARTS": 0xA0,
               "DESIGN_RESULT": 0xA1, "FRAMES": 0xA2, "TEMPLATES": 0xA3,
-              "ASSET_RESULT": 0xA4, "MARKET": 0xA5}
+              "ASSET_RESULT": 0xA4, "MARKET": 0xA5,
+              "SYSTEMS": 0xA6}
     assert {m.name: m.value for m in P.MsgType} == expect
     assert set(P.REGISTRY) == set(expect.values())
 
@@ -143,6 +159,23 @@ def test_type_codes_match_spec():
 def test_all_registry_types_have_vectors():
     covered = {msg.TYPE for msg, _ in VECTORS}
     assert covered == set(P.REGISTRY)
+
+
+@pytest.mark.parametrize("payload", [
+    bytes([5]) + bytes(5) + bytes([0, 0]),                    # session token not 0/32 bytes
+    bytes([0]) + struct.pack("<H", P.MAX_REFRESH + 1) + b"x" * (P.MAX_REFRESH + 1),
+    bytes([0, 3, 0]) + b"a b",                               # refresh token not printable
+])
+def test_hello_rejects_bad_tokens(payload):
+    head = bytes([P.PROTO_MAJOR, P.PROTO_MINOR, 3]) + b"Kai"
+    with pytest.raises(P.ProtocolError):
+        P.decode(0x01, head + payload)
+
+
+def test_token_messages_never_show_secrets():
+    s = bytes(range(32))
+    for m in (P.Tokens(s, "rt-secret"), P.Hello(name="Kai", session=s, refresh="rt-secret")):
+        assert "rt-secret" not in repr(m) and s.hex() not in repr(m) and repr(s) not in repr(m)
 
 
 def test_negative_i16_and_little_endian():
@@ -272,7 +305,7 @@ def test_frame_too_long():
 # ---- 1.1+ specifics ---------------------------------------------------------
 
 def test_version_constants():
-    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 8)
+    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 10)
     assert (P.Hello(name="x").major, P.Hello(name="x").minor) == P.PROTO_VERSION
 
 

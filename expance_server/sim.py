@@ -39,17 +39,19 @@ from . import vec as V
 from . import view as VW
 from .policy import AssetPolicy
 from .sprites import SpriteCache
+from . import workshop as WS
 from .fights import FIGHT_QUIET, Fight
 from .combat import DK_SHIELDED, GENERATOR_SCRAM_HEAT, Damage, HitReport, Hull, section_hit
 from .galaxy import HOME, LS, SECTOR_HALF, SECTOR_M, Galaxy, SBody, SectorInfo
 from .protocol import (Action, AssetFormat, AssetTag, BodyKind, Channel, Color, ContactKind,
                        Controls, CreditReason, EventKind, StatusFlags, System, WarpDrop,
                        WeaponState)
-from .ships import (AMMO, LASERS, LAUNCHERS, SHIELDS, WEAPON_PARTS, LaserSpec, LauncherSpec, C, ENGINES, FRAMES, GENERATORS, ITEMS, PARTS, POD_RELOAD_TICKS,
+from .ships import (ALLOYS, AMMO, LASERS, LAUNCHERS, SHIELDS, WEAPON_PARTS, LaserSpec, LauncherSpec, C, ENGINES, FRAMES, GENERATORS, ITEMS, PARTS, POD_RELOAD_TICKS,
                     POD_ROCKETS, REFUND_RATE, SECTION_NAMES, SELL_RATE, SENSOR_BASE,
                     SENSOR_PER_ARRAY, START_CREDITS, VEX_DESIGN, WARP_DRAW_FACTOR, Design,
                     MODULE_ITEM, PRACTICE_ITEM, STATION_MODULES, DesignError, PartId, Section, cargo_kg,
-                    fit_module, remove_module, validate)
+                    Alloy, build_plates, carry_alloys, fit_module, remove_module,
+                    validate, REPAIR_SHARE)
 
 SEC_FORE, SEC_PORT, SEC_STBD = Section.FORE, Section.PORT, Section.STARBOARD
 SEC_DORSAL, SEC_VENTRAL = Section.DORSAL, Section.VENTRAL
@@ -233,11 +235,11 @@ INCOMING_RANGE = 4_000.0          # m: a round homing on you this close sets off
 INCOMING_GAP = 20                 # ticks between incoming-round alerts to one pilot
 MISSION_MAX_KILLS = 3
 MISSION_RING = 2                  # sectors searched for patrol orders
-BOUNTY = 400                      # mean credits in a destroyed Vex's cache
+BOUNTY = 400                      # mean credits a destroyed Vex pays its killer
 BOUNTY_SPREAD = 200               # +- (uniform)
-CACHE_REACH = 60.0                # m beyond a ship's radius: fly through it to pick it up
-CACHE_TTL = 3000                  # ticks (5 min) before a cache is lost
-CACHE_DRIFT = 0.3                 # of the wreck's velocity
+# salvage from a destroyed Vex, straight into the killer's hold:
+# (alloy, chance, fewest, most) plates
+VEX_SALVAGE = ((Alloy.STEEL, 0.85, 2, 6), (Alloy.DURASTEEL, 0.08, 1, 2))
 SAFE_ZONE = 20_000.0              # m around a station: no player-vs-player damage
 VEX_RESPAWN_CLEAR = 100_000.0     # m: one-sector worlds respawn a garrison once no
                                   # player is this close to it
@@ -462,19 +464,6 @@ AI_COMBAT = (AI_ATTACK, AI_CIRCLE, AI_EVADE, AI_EXTEND)
 
 
 @dataclass(eq=False)
-class Cache:
-    """Credits floating where a Vex broke up; the first ship through it
-    takes them."""
-    id: int
-    sx: int
-    sy: int
-    pos: V.Vec
-    vel: V.Vec
-    credits: int
-    ttl: int = CACHE_TTL
-
-
-@dataclass(eq=False)
 class Effect:
     id: int
     sx: int
@@ -540,6 +529,7 @@ class PlayerState:
         ("shots", "on_target", "hits", "hit_by", "kills", "deaths"), 0))  # session stats
     fight: Fight | None = None          # the engagement under way (see fights.py)
     practice: Practice | None = None    # a practice drone booked or flying
+    job: WS.Job | None = None           # the workshop's repair / rebuild (workshop.py)
     last_incoming: int = -10_000        # tick of the last incoming-round alert
     # for the render workers (render_pool.py): who this is, and when their
     # custom assets or the client's sprite pool last changed
@@ -590,7 +580,6 @@ class Sim:
         self.ships: dict[int, Ship] = {}
         self.rockets: dict[int, Rocket] = {}
         self.bolts: dict[int, Bolt] = {}
-        self.caches: dict[int, Cache] = {}
         self.safe_warned: dict[int, int] = {}      # pid -> tick of the last warning
         self.effects: list[Effect] = []
         self.players: dict[int, PlayerState] = {}
@@ -607,7 +596,7 @@ class Sim:
         return self.ticks & 0xFFFF
 
     def _alloc_id(self) -> int:
-        used = set(self.ships) | set(self.rockets) | set(self.players) | set(self.caches)
+        used = set(self.ships) | set(self.rockets) | set(self.players)
         for _ in range(0xFFFF):
             i = self._next_id
             self._next_id = 1 if self._next_id >= 0xFFFF else self._next_id + 1
@@ -766,6 +755,10 @@ class Sim:
         for w in old.weapons:                  # unload the old magazines into the hold
             if w.ammo is not None and w.mag > 0:
                 old.cargo[w.ammo] = old.cargo.get(w.ammo, 0) + w.mag
+        design = carry_alloys(old.design, design)        # what stays keeps its alloy
+        st = self.players.get(pid)
+        if st is not None and st.job is not None:
+            WS.stop(self, old, st, "Workshop: job ended by the refit.")
         ship = self._make_ship(pid, PLAYER, old.name, old.sx, old.sy, old.pos, design)
         ship.frame, ship.docked, ship.cargo = old.frame, old.docked, old.cargo
         ship.target, ship.third_person = old.target, old.third_person
@@ -1561,8 +1554,6 @@ class Sim:
             shift(r, r.vel)
         for e in self.effects:
             shift(e, e.vel)
-        for c in self.caches.values():
-            shift(c, c.vel)
         bolts = [(b, b.travelled) for b in self.bolts.values()]
         for b in self.bolts.values():
             b.travelled += b.spec.speed * dt
@@ -1674,11 +1665,6 @@ class Sim:
                     tail = V.sub(head, V.mul(b.dir, min(b.spec.streak, b.travelled)))
                     VW.draw_bolt(dl, cam, tail, head, b.team, obj=("bolt", b.id),
                                  style=b.spec.style)
-            for c in self.caches.values():
-                if self.near(s, c.sx, c.sy):
-                    cr = self.rel_to(s, c.sx, c.sy, c.pos)
-                    if V.length(cr) <= DRAW_SHIP_RANGE:
-                        VW.draw_cache(dl, cam, cr, self.ticks, c.id)
             for rk in self.rockets.values():
                 if not self.near(s, rk.sx, rk.sy):
                     continue
@@ -1778,13 +1764,6 @@ class Sim:
                 d = V.length(rel)
                 if d <= min(rng, RADAR_RANGE):
                     cands.append((d, contact(r.id, ContactKind.ROCKET, rel, d, 0)))
-            for c in self.caches.values():
-                if not self.near(s, c.sx, c.sy):
-                    continue
-                rel = self.rel_to(s, c.sx, c.sy, c.pos)
-                d = V.length(rel)
-                if d <= rng:
-                    cands.append((d, contact(c.id, ContactKind.CACHE, rel, d, 0)))
             info = self.galaxy.sector(s.sx, s.sy)
             for _, b in info.stations():
                 rel = self.rel_to(s, s.sx, s.sy, b.pos)
@@ -1815,7 +1794,6 @@ class Sim:
                 if rep is not None:
                     self._after_damage(s, rep, None)
         self._step_rockets()
-        self._step_caches()
         self._step_vex_respawn(near)
         self._step_training()
         self._step_incoming()
@@ -2031,6 +2009,9 @@ class Sim:
                 self._step_dock_request(s)
         self._reload(s)
         self._fit_cargo(s)
+        st = self.players.get(s.id)
+        if st is not None:
+            WS.step(self, s, st)
         t = self.ships.get(s.target)
         if t is not None and (not t.in_space or not self.near(s, t.sx, t.sy) or self.dist(s, t)
                               > max(TARGET_RANGE * 2, self.detect_range(s) * 1.2)):
@@ -2064,6 +2045,9 @@ class Sim:
         s.warp = False
         s.course = None
         s.ap_warp = None
+        st = self.players.get(s.id)
+        if st is not None:
+            st.job = None                        # (its plates went down with the hold)
         s.hull.repair_all()
         s.capacitor = s.hull.stats.capacitor
         s.shield = s.hull.stats.shields
@@ -2385,23 +2369,6 @@ class Sim:
         return any(V.length(self.rel_to(p, sx, sy, pos)) <= d
                    for p in self.ships.values() if p.is_player and p.in_space)
 
-    def _step_caches(self) -> None:
-        """Caches drift; a player ship passing within reach takes the credits."""
-        for c in list(self.caches.values()):
-            c.ttl -= 1
-            c.pos = V.add(c.pos, V.mul(c.vel, TICK))
-            if c.ttl <= 0:
-                del self.caches[c.id]
-                continue
-            for s in self.ships.values():
-                if not s.is_player or not s.in_space or not self.near(s, c.sx, c.sy):
-                    continue
-                if V.length(self.rel_to(s, c.sx, c.sy, c.pos)) <= s.radius + CACHE_REACH:
-                    del self.caches[c.id]
-                    self.pay(s.id, c.credits, CreditReason.SALVAGE,
-                             f"Picked up {c.credits} credits.")
-                    break
-
     def _step_training(self) -> None:
         for pid in list(self.training_timers):
             self.training_timers[pid] -= 1
@@ -2507,6 +2474,15 @@ class Sim:
         elif s.is_player:
             self.send(s.id, P.Msg(Channel.SYSTEM, f"Cargo hold lost: {what} destroyed."))
 
+    def systems(self, pid: int, op: int = 0, section: int = 0, slot: int = 0,
+                alloy: int = 0) -> P.Systems:
+        """A SYSTEMS_OP (the ship's workshop), answered with SYSTEMS."""
+        s = self.ships.get(pid)
+        st = self.players.get(pid)
+        if s is None or st is None or s.destroyed_ticks:
+            return WS.systems_msg(self, pid, "No ship.")
+        return WS.systems_msg(self, pid, WS.start(self, s, st, op, section, slot, alloy))
+
     def market_msg(self, pid: int, text: str = "") -> P.Market:
         """What the docked station sells, and the hold's state."""
         s = self.ships.get(pid)
@@ -2521,7 +2497,8 @@ class Sim:
             room = (cap - used) // it.mass_kg
             rows.append(P.MarketItem(it.id, it.name, it.mass_kg, it.price,
                                      int(it.price * SELL_RATE), min(0xFFFF, s.cargo.get(it.id, 0)),
-                                     max(0, min(0xFFFF, room, credits // it.price))))
+                                     max(0, min(0xFFFF, room, credits // it.price))
+                                     if it.stocked else 0))
         for part in STATION_MODULES:
             pt = PARTS[part]
             fits = fit_module(s.design, part) is not None
@@ -2549,6 +2526,8 @@ class Sim:
         if count == 0 or it is None:
             return self.market_msg(pid, "" if count == 0 else "Not sold here.")
         name = it.name.lower()
+        if count > 0 and not it.stocked:
+            return self.market_msg(pid, f"No {name}s for sale: salvage only.")
         if count > 0:
             room = (self.hold_capacity(s) - cargo_kg(s.cargo)) // it.mass_kg
             n = min(count, room, st.credits // it.price)
@@ -3095,12 +3074,32 @@ class Sim:
             self.vex_timers.setdefault(key, VEX_RESPAWN_TICKS)
         if killer in self.players:
             amount = BOUNTY + self.rng.randint(-BOUNTY_SPREAD, BOUNTY_SPREAD)
-            c = Cache(self._alloc_id(), target.sx, target.sy, target.pos,
-                      V.mul(target.vel, CACHE_DRIFT), amount)
-            self.caches[c.id] = c
-            self.send(killer, P.Msg(Channel.SYSTEM,
-                                    f"Vex destroyed: it left {amount} credits. Fly through to collect."))
+            got = self._salvage(killer)
+            self.pay(killer, amount, CreditReason.BOUNTY,
+                     f"Vex destroyed: {amount} cr{got}.")
             self._credit_kill(killer, target)
+
+    def _salvage(self, pid: int) -> str:
+        """Alloy plates from a Vex wreck into the killer's hold, as far as it
+        has room. Returns the text for the kill message ("" if none)."""
+        s = self.ships.get(pid)
+        if s is None:
+            return ""
+        found, left = [], 0
+        for alloy, chance, lo, hi in VEX_SALVAGE:
+            if self.rng.random() >= chance:
+                continue
+            n = self.rng.randint(lo, hi)
+            item = ALLOYS[alloy].item
+            fit = min(n, (self.hold_capacity(s) - cargo_kg(s.cargo)) // ITEMS[item].mass_kg)
+            if fit > 0:
+                s.cargo[item] = s.cargo.get(item, 0) + fit
+                found.append(f"{fit} {ALLOYS[alloy].name.lower()}")
+            left += n - max(0, fit)
+        if found:
+            self._cargo_changed(s)
+        text = (", salvaged " + " and ".join(found) + " plates") if found else ""
+        return text + (f" ({left} plates left: hold full)" if left else "")
 
     # ---- missions
     def assign_mission(self, pid: int) -> None:

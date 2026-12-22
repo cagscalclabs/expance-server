@@ -951,25 +951,6 @@ def draw_rocket(dl: DrawList, cam: Camera, head: V.Vec, trail: list[V.Vec], burn
             dl.sprite(pl)
 
 
-def draw_cache(dl: DrawList, cam: Camera, pos: V.Vec, tick: int, cid: int) -> None:
-    """A credit cache floating where a Vex broke up: a pulsing gold chip,
-    never smaller than a few pixels (it is worth flying to)."""
-    c = cam.to_cam(pos)
-    p = project(c)
-    if p is None or not _on_view(p[0], p[1], 8):
-        return
-    if dl.sprites is None:
-        dl.dot(p[0], p[1], Color.YELLOW, 3)
-        return
-    rq = max(3, min(10, FX.quantize_px(FOCAL * 6.0 / c[2])))
-    phase = (tick // 3 + cid) & 3
-    ax, ay = int(round(p[0])), int(round(p[1]))
-    pl = dl.place(("cache", cid), ("cache", rq, phase), (ax, ay),
-                  lambda: FX.cache(rq, phase).at(ax, ay))
-    if pl is None or not dl.sprite(pl):
-        dl.dot(p[0], p[1], Color.YELLOW, 3)
-
-
 def draw_explosion(dl: DrawList, cam: Camera, pos: V.Vec, kind: int, size_m: float,
                    frame: int, shield: bool, eid: int, max_px: float) -> None:
     """One frame of an explosion of radius size_m (relative position pos)."""

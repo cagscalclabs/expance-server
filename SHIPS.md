@@ -130,6 +130,9 @@ every part, frame and item has one.
 | Homing rocket | 60 kg | 50 cr | 25 cr | Rocket pod | between a 15 kg unguided 70 mm rocket and an 85 kg short-range air-to-air missile |
 | Torpedo | 500 kg | 400 cr | 200 cr | Torpedo tube | between a 150 kg medium-range air-to-air missile and a 690 kg anti-ship missile |
 | Dart | 15 kg | 15 cr | 7 cr | Dart rack | a laser-guided 70 mm rocket (about 15 kg) |
+| Steel plate | 98 kg | 25 cr | 12 cr | repairs, rebuilds | 1 m × 0.5 m × 25 mm of structural steel (7,850 kg/m³) |
+| Titanium plate | 55 kg | 150 cr | 75 cr | repairs, rebuilds | the same plate in Ti-6Al-4V (4,430 kg/m³) |
+| Durasteel plate | 100 kg | not sold | 200 cr | repairs, rebuilds | the same plate in maraging / armor steel (about 8,000 kg/m³); Vex salvage only |
 
 - Cargo lives in **Cargo holds** (10 t each, any section). Capacity counts
   only working holds; when a hold is knocked out, cargo beyond what the rest
@@ -257,6 +260,33 @@ Current weapons:
 | Rocket | kinetic 8 + explosive 32 | lock 8 km within 30°; 12 s burn, 600 m/s, 90 °/s homing | 1 per pod per 1.5 s; magazine 4, reload 1 per 3 s from the hold | 1 homing rocket (50 cr) |
 
 No weapon fires in warp, and warp needs 1 s after the last shot.
+
+### Alloys
+
+Every part is built from an alloy; a new ship is all steel. `ships.py
+ALLOYS`. Strength scales a module's hit points and an armor plate's armor;
+the three resistances multiply the damage of that kind that reaches a module
+(lower is better); density scales the alloy share (20 %) of the part's mass.
+
+| Alloy | Strength | Thermal | Kinetic | Explosive | Density | Real-life basis |
+|---|---|---|---|---|---|---|
+| Steel | 1.0 | 1.0 | 1.0 | 1.0 | 1.0 | structural steel: ~400–550 MPa tensile, melts ~1,500 °C |
+| Titanium | 1.3 | 0.75 | 0.85 | 0.9 | 0.56 | Ti-6Al-4V: ~900 MPa at 56 % of steel's density; melts ~1,650 °C and holds its strength hotter (best against lasers), a little less tough than steel against blast |
+| Durasteel | 1.6 | 1.05 | 0.65 | 0.7 | 1.02 | (fictional) modelled on maraging / armor steel: ~1,900 MPa and very tough (best against slugs and blast), but melts lower (~1,410 °C), so slightly worse against lasers |
+
+**Workshop** (the client's [window] Systems screen when not in a fight;
+`workshop.py`, protocol SYSTEMS_OP / SYSTEMS). One job at a time:
+
+- **Repair** a part 1 point per 5 s, paid in plates of its own alloy: a
+  repair from nothing to full costs a quarter of a rebuild. The hull row
+  (structure and keel) mends 1 point/s for one steel plate per 10 points.
+  Docked, the station repairs instead.
+- **Rebuild** a part in a better alloy (steel < titanium < durasteel): 2
+  plates per tonne of the part, taken when it starts and refunded if it is
+  stopped; 20 s per tonne, 4× faster docked or within 50 km of a station.
+  The part keeps working and comes back whole. Refits keep the alloy of
+  every part that stays in its slot; the design (with alloys) is saved.
+- Jobs pause during a fight.
 
 ### Repair
 

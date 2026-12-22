@@ -1136,9 +1136,10 @@ def test_bounty_and_mission_pay(world):
         kill(world, v, pid, s)
     msgs = world.drain(pid)
     reasons = [p.b for p in events(msgs, EventKind.CREDITS)]
-    assert reasons == [CreditReason.MISSION]        # kills leave caches, not pay
-    assert len(world.caches) == m.required
-    assert st.credits == c0 + S.MISSION_PAY
+    assert reasons == [CreditReason.BOUNTY] * m.required + [CreditReason.MISSION]
+    bounty = st.credits - c0 - S.MISSION_PAY
+    assert (S.BOUNTY - S.BOUNTY_SPREAD) * m.required <= bounty \
+        <= (S.BOUNTY + S.BOUNTY_SPREAD) * m.required
     assert st.credits_dirty
     assert any("MISSION COMPLETE" in t for t in texts(msgs))
     assert st.missions_done == 1 and st.mission is None
@@ -1152,42 +1153,10 @@ def test_kills_outside_the_mission_pay_only_bounty(world):
     c0 = st.credits
     v = world.spawn_vex(s.sx, s.sy, ahead(s, 5000))
     kill(world, v, pid, s)
-    assert st.credits == c0 and st.missions_done == 0
-    (c,) = world.caches.values()
-    assert S.BOUNTY - S.BOUNTY_SPREAD <= c.credits <= S.BOUNTY + S.BOUNTY_SPREAD
-    assert any(k.kind == ContactKind.CACHE and k.id == c.id
-               for k in world.contacts_msg(pid).contacts)
-
-
-def test_flying_through_a_cache_collects_it(world):
-    clear_vex(world)
-    pid, s = pilot(world)
-    st = world.players[pid]
-    v = world.spawn_vex(s.sx, s.sy, ahead(s, 5000))
-    kill(world, v, pid, s)
-    (c,) = world.caches.values()
-    world.drain(pid)
-    c0 = st.credits
-    world.step()
-    assert c.id in world.caches                       # 5 km away: not yet
-    s.pos = c.pos
-    s.sx, s.sy = c.sx, c.sy
-    world.step()
-    assert not world.caches and st.credits == c0 + c.credits
-    msgs = world.drain(pid)
-    assert [p.b for p in events(msgs, EventKind.CREDITS)] == [CreditReason.SALVAGE]
-    assert any(f"Picked up {c.credits}" in t for t in texts(msgs))
-
-
-def test_caches_expire(world):
-    clear_vex(world)
-    pid, s = pilot(world)
-    v = world.spawn_vex(s.sx, s.sy, ahead(s, 5000))
-    kill(world, v, pid, s)
-    (c,) = world.caches.values()
-    c.ttl = 1
-    world.step()
-    assert not world.caches
+    assert S.BOUNTY - S.BOUNTY_SPREAD <= st.credits - c0 <= S.BOUNTY + S.BOUNTY_SPREAD
+    assert st.missions_done == 0
+    assert [p.b for p in events(world.drain(pid), EventKind.CREDITS)] == [CreditReason.BOUNTY]
+    assert not any(k.kind == ContactKind.CACHE for k in world.contacts_msg(pid).contacts)
 
 
 # ---- client assets ------------------------------------------------------------

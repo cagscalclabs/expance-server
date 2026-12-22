@@ -12,6 +12,7 @@ from .galaxy import Galaxy
 from .protocol import RejectReason
 from .sim import CONTACTS_EVERY, POWER_EVERY, Sim
 from .oidc import LoginError, LoginPending, OidcClient
+from .sessions import TOKEN_DAYS, SessionStore
 from .policy import AssetPolicy
 from . import raster as R
 from .render_pool import RenderPool, WorldConfig
@@ -299,6 +300,8 @@ class Session:
                            bool(msg.flags & P.TARGET_FOLLOW))
         elif isinstance(msg, P.Trade):
             self.send(sim.trade(self.pid, msg.item, msg.count))
+        elif isinstance(msg, P.SystemsOp):
+            self.send(sim.systems(self.pid, msg.op, msg.section, msg.slot, msg.alloy))
         # a repeated HELLO after WELCOME is ignored
         return True
 
@@ -316,12 +319,21 @@ class Session:
             return self.reject(RejectReason.SERVER_FULL, "Server full.")
         self.name = name
         if self.server.oidc is not None:
-            return self.begin_login()
+            return self.begin_login(msg.session, msg.refresh)
         return self.welcome(name)
 
     # ---- sign-in (servers with OIDC)
-    def begin_login(self) -> bool:
+    # A HELLO's tokens are tried in turn: the session token (signs in at
+    # once), then the refresh token (redeemed at the provider), then the
+    # code (LOGIN). Signing in either of the last two ways issues TOKENS.
+    def begin_login(self, session: bytes = b"", refresh: str = "") -> bool:
         srv = self.server
+        if session:
+            key = srv.session_tokens.check(session)
+            if key is not None:
+                log.info("%s: %r signed in with a session token", self.peer, self.name)
+                return self.finish_login(key, "", None)
+            log.info("%s: %r: session token unknown or expired", self.peer, self.name)
         ip = self.peer.rsplit(":", 1)[0]
         if (srv.login_count() >= srv.max_logins
                 or srv.login_count(ip) >= MAX_LOGINS_PER_IP):
@@ -330,12 +342,25 @@ class Session:
         self.state = self.LOGIN
         # until the provider answers; then until the code expires
         self.login_deadline = time.monotonic() + srv.handshake_timeout + 20.0
-        self.login_task = asyncio.create_task(self.run_login())
+        self.login_task = asyncio.create_task(self.run_login(refresh))
         return True
 
-    async def run_login(self) -> None:
+    async def run_login(self, refresh: str = "") -> None:
         oidc = self.server.oidc
         try:
+            if refresh:
+                try:
+                    ident = await asyncio.to_thread(oidc.refresh, refresh)
+                except LoginError as e:
+                    log.info("%s: %r: saved sign-in refused (%s)", self.peer, self.name, e)
+                else:
+                    if self.state == self.LOGIN:
+                        log.info("%s: %r signed in with a refresh token", self.peer, self.name)
+                        self.finish_login(account_key(ident.subject), ident.username,
+                                          ident.refresh)
+                    return
+                if self.state != self.LOGIN:
+                    return
             dc = await asyncio.to_thread(oidc.start)
             url = dc.verification_uri.split("://", 1)[-1]      # shorter on the calculator
             if (len(url) > P.MAX_LOGIN_URL or len(dc.user_code) > P.MAX_LOGIN_CODE
@@ -359,7 +384,8 @@ class Session:
                         interval += 5
                     continue
                 if self.state == self.LOGIN:
-                    self.finish_login(ident.subject, ident.username)
+                    self.finish_login(account_key(ident.subject), ident.username,
+                                      ident.refresh)
                 return
         except LoginError as e:
             if self.state == self.LOGIN:
@@ -373,9 +399,11 @@ class Session:
                 self.reject(RejectReason.LOGIN_FAILED, "Sign-in failed. Try again later.")
                 self.close()
 
-    def finish_login(self, subject: str, username: str) -> None:
+    def finish_login(self, key: str, username: str, refresh: str | None) -> bool:
+        """Signed in as account `key`. refresh: None after a session token
+        (the calculator keeps its tokens), else the refresh token to send it
+        ("" if the provider gave none) with a new session token."""
         srv, name = self.server, self.name
-        key = account_key(subject)
         bound = srv.store.callsign(key)
         owner = srv.store.callsign_owner(name)
         refusal = None
@@ -391,11 +419,19 @@ class Session:
         if refusal is not None:
             self.reject(*refusal)
             self.close()
-            return
+            return False
         if bound is None:
             srv.store.claim(key, name)
             log.info("%s: account %r claimed callsign %r", self.peer, username or "?", name)
         self.welcome(name, key)
+        if refresh is not None:
+            if len(refresh) > P.MAX_REFRESH or not all(0x21 <= ord(ch) <= 0x7E for ch in refresh):
+                log.warning("%s: the provider's refresh token does not fit TOKENS (%d chars); "
+                            "this calculator will sign in with the code after %d days",
+                            self.peer, len(refresh), TOKEN_DAYS)
+                refresh = ""
+            self.send(P.Tokens(srv.session_tokens.issue(key), refresh))
+        return True
 
     def welcome(self, name: str, key: str | None = None) -> bool:
         """Join the game as `name`, the pilot record under `key` (the account,
@@ -426,8 +462,10 @@ class Session:
             self.send(P.DesignResult(mode, 0, credits=st.credits,
                                      text="Dock at a station to refit."))
             return
-        d = SH.Design(msg.design.frame, msg.design.slots)
         saved = self.server.store.get(self.key)
+        # parts that stay where they are keep the alloy they were built in
+        d = SH.carry_alloys(ship.design if ship is not None else saved,
+                            SH.Design(msg.design.frame, msg.design.slots))
         try:
             stats = SH.validate(d)
         except SH.DesignError as e:
@@ -552,7 +590,12 @@ class Session:
             self.send(sim.contacts_msg(self.pid))
         if (sim.ticks + self.pid + 2) % POWER_EVERY == 0:
             self.send(sim.power_msg(self.pid))
-        st = sim.players.get(self.pid)
+        self.save_dirty()
+
+    def save_dirty(self) -> None:
+        """Save credits, cargo and the design if the sim changed them."""
+        sim = self.server.sim
+        st = sim.players.get(self.pid) if self.pid is not None else None
         if st is not None and (st.credits_dirty or st.cargo_dirty or st.design_dirty):
             ship = sim.ships.get(self.pid) if st.design_dirty else None
             st.credits_dirty = st.cargo_dirty = st.design_dirty = False
@@ -621,6 +664,7 @@ class GameServer:
                        policy=self.policy, stock_only=stock_only)
         self.site_url = site_url
         self.store = PilotStore(f"{data_dir}/designs.json" if data_dir else None)
+        self.session_tokens = SessionStore(f"{data_dir}/sessions.json" if data_dir else None)
         if data_dir:
             log.info("pilot records: %s/designs.json (%d pilots)", data_dir,
                      len(self.store.data))
@@ -686,6 +730,7 @@ class GameServer:
 
     def leave(self, session: Session) -> None:
         if session.pid is not None:
+            session.save_dirty()                # what changed since the last tick
             st = self.sim.players.get(session.pid)
             if st is not None and st.combat["shots"] + st.combat["hit_by"]:
                 log.info("player %r combat: %s", session.name,

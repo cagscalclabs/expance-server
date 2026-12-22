@@ -295,8 +295,8 @@ def test_ping_pong_before_and_after_welcome():
 
 @pytest.mark.parametrize("hello,reason", [
     (P.Hello(2, 0, "Kai"), P.RejectReason.BAD_VERSION),
-    (P.Hello(1, 7, "Kai"), P.RejectReason.BAD_VERSION),        # old revision
-    (P.Hello(1, 9, "Kai"), P.RejectReason.BAD_VERSION),        # newer revision
+    (P.Hello(1, 9, "Kai"), P.RejectReason.BAD_VERSION),        # old revision
+    (P.Hello(1, 11, "Kai"), P.RejectReason.BAD_VERSION),       # newer revision
     (P.Hello(name=""), P.RejectReason.BAD_NAME),
     (P.Hello(name="x" * 17), P.RejectReason.BAD_NAME),
     (P.Hello(name=" Kai"), P.RejectReason.BAD_NAME),
@@ -316,7 +316,7 @@ def test_reject_reasons(hello, reason):
 def test_reject_nonprintable_name():
     async def t(server, port):
         c = await Client.connect(port)
-        payload = bytes([P.PROTO_MAJOR, P.PROTO_MINOR, 3]) + b"a\x01b"
+        payload = bytes([P.PROTO_MAJOR, P.PROTO_MINOR, 3]) + b"a\x01b" + bytes(3)
         c.send_raw(P.encode_frame(0x01, payload))
         m = await c.recv()
         assert m == P.Reject(P.RejectReason.BAD_NAME, m.text)
@@ -811,3 +811,26 @@ def test_a_view_that_fails_to_render_skips_a_frame_not_the_player():
         v, _ = await c.until(lambda m: isinstance(m, P.View) and calls["n"] > 3)  # resumed
         assert calls["n"] > 3 and server.player_count() == 1
     run(t)
+
+
+def test_systems_op_is_answered_and_rebuilt_alloys_survive_a_rejoin(tmp_path):
+    async def t(server, port):
+        a = await Client.connect(port)
+        await a.play("Kai", WARDEN)
+        a.send(P.SystemsOp(0))
+        m, _ = await a.until(lambda m: isinstance(m, P.Systems))
+        assert m.rows and m.hull == 100
+        s = next(x for x in server.sim.ships.values() if x.is_player)
+        sec, i, _ = next(iter(s.design.parts()))
+        s.design = s.design.with_alloy(sec, i, SH.Alloy.TITANIUM)   # as a finished rebuild
+        server.sim.players[s.id].design_dirty = True
+        a.send(P.Bye())
+        assert await a.closed()
+        while server.player_count():
+            await asyncio.sleep(0.01)
+        b = await Client.connect(port)
+        await b.play("Kai", WARDEN)
+        s = next(x for x in server.sim.ships.values() if x.is_player)
+        assert s.design.alloy(sec, i) == SH.Alloy.TITANIUM
+        assert s.hull.module_at(sec, i) is None or s.hull.module_at(sec, i).alloy == SH.Alloy.TITANIUM
+    run(t, data_dir=str(tmp_path))

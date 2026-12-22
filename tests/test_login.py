@@ -35,6 +35,10 @@ class Provider:
         self.claims: dict = {}
         self.auth_headers: list[str] = []
         self.codes: dict[str, dict] = {}
+        self.refresh: dict[str, str] = {}   # live refresh token -> subject
+        self.rotate = True                  # each refresh replaces the token
+        self.refresh_len = 40
+        self.scopes: list[str] = []
         self.down = False
         prov = self
 
@@ -65,12 +69,23 @@ class Provider:
                 form = dict(urllib.parse.parse_qsl(self.rfile.read(n).decode()))
                 prov.auth_headers.append(self.headers.get("Authorization", ""))
                 if self.path.endswith("/device-auth"):
+                    prov.scopes.append(form.get("scope", ""))
                     code = f"dc-{len(prov.codes)}"
                     prov.codes[code] = {"sub": prov.accounts.pop(0), "plan": list(prov.plan)}
                     return self._json(200, {
                         "device_code": code, "user_code": "WXYZ-1234",
                         "verification_uri": prov.issuer + "/device",
                         "expires_in": 600, "interval": 1})
+                if self.path.endswith("/token") and form.get("grant_type") == "refresh_token":
+                    sub = prov.refresh.get(form.get("refresh_token"))
+                    if sub is None or prov.down:
+                        return self._json(400, {"error": "invalid_grant"})
+                    doc = prov.tokens(sub)
+                    if prov.rotate:
+                        del prov.refresh[form["refresh_token"]]
+                    else:
+                        del doc["refresh_token"]
+                    return self._json(200, doc)
                 if self.path.endswith("/token"):
                     st = prov.codes.get(form.get("device_code"))
                     if st is None or form.get("grant_type") != \
@@ -85,16 +100,22 @@ class Provider:
                         return self._json(400, {"error": "access_denied"})
                     if step == "expire":
                         return self._json(400, {"error": "expired_token"})
-                    claims = {"iss": prov.issuer, "aud": CLIENT_ID, "sub": st["sub"],
-                              "exp": time.time() + 300, "preferred_username": st["sub"]}
-                    claims.update(prov.claims)
-                    return self._json(200, {"access_token": "at", "token_type": "Bearer",
-                                            "id_token": f"{b64({'alg': 'RS256'})}.{b64(claims)}.sig"})
+                    return self._json(200, prov.tokens(st["sub"]))
                 self._json(404, {})
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), H)
         self.issuer = f"http://127.0.0.1:{self.httpd.server_port}/realms/ccl"
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+
+    def tokens(self, sub: str) -> dict:
+        """A token endpoint answer for `sub`, with a new refresh token."""
+        claims = {"iss": self.issuer, "aud": CLIENT_ID, "sub": sub,
+                  "exp": time.time() + 300, "preferred_username": sub}
+        claims.update(self.claims)
+        rt = f"rt{len(self.refresh)}-{sub}-{time.monotonic_ns()}".ljust(self.refresh_len, "x")
+        self.refresh[rt] = sub
+        return {"access_token": "at", "token_type": "Bearer", "refresh_token": rt,
+                "id_token": f"{b64({'alg': 'RS256'})}.{b64(claims)}.sig"}
 
     def client(self, **kw) -> OidcClient:
         return OidcClient(self.issuer, CLIENT_ID, SECRET, **kw)

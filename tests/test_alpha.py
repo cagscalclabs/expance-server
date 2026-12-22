@@ -1,5 +1,5 @@
 """The alpha world (one sector, Earth + Waypoint station, PvP), the weapon
-and shield line-up, credit caches and refitting while docked."""
+and shield line-up, kill loot and refitting while docked."""
 import pytest
 
 from expance_server import protocol as P
@@ -206,19 +206,50 @@ def test_heavy_shield_holds_more():
     assert SH.derive(heavy).shields > SH.derive(light).shields
 
 
-# ---- credit caches ----------------------------------------------------------
+# ---- kill loot ---------------------------------------------------------------
 
-def test_vex_kill_leaves_a_cache_any_player_can_take(alpha):
+def test_vex_kill_pays_the_killer_and_fills_the_hold(alpha):
     a, sa, b, sb = duel(alpha)
+    st = alpha.players[a]
+    c0, steel0 = st.credits, sa.cargo.get(SH.ItemId.STEEL, 0)
+    alpha.rng.random = lambda: 0.0                  # every salvage roll hits
     v = alpha.spawn_vex(sa.sx, sa.sy, ahead(sa, 4000))
     kill(alpha, v, a, sa)
-    (c,) = alpha.caches.values()
-    st_b = alpha.players[b]
-    c0 = st_b.credits
-    sb.pos = c.pos                                  # B gets there first
-    alpha.step()
-    assert not alpha.caches and st_b.credits == c0 + c.credits
-    assert [e.b for e in events(alpha.drain(b), EventKind.CREDITS)] == [CreditReason.SALVAGE]
+    assert S.BOUNTY - S.BOUNTY_SPREAD <= st.credits - c0 <= S.BOUNTY + S.BOUNTY_SPREAD
+    assert sa.cargo.get(SH.ItemId.STEEL, 0) - steel0 >= 2
+    assert sa.cargo.get(SH.ItemId.DURASTEEL, 0) >= 1
+    msgs = alpha.drain(a)
+    assert [e.b for e in events(msgs, EventKind.CREDITS)] == [CreditReason.BOUNTY]
+    assert any("salvaged" in t and "durasteel" in t for t in texts(msgs))
+    assert alpha.players[b].credits == alpha.players[b].credits   # B gets nothing
+    assert not events(alpha.drain(b), EventKind.CREDITS)
+
+
+def test_salvage_stops_at_a_full_hold(alpha):
+    a, sa, b, sb = duel(alpha)
+    alpha.rng.random = lambda: 0.0
+    room = alpha.hold_capacity(sa) - S.cargo_kg(sa.cargo)
+    sa.cargo[SH.ItemId.TORPEDO] = sa.cargo.get(SH.ItemId.TORPEDO, 0) + (
+        room // SH.ITEMS[SH.ItemId.TORPEDO].mass_kg)
+    s0 = dict(sa.cargo)
+    v = alpha.spawn_vex(sa.sx, sa.sy, ahead(sa, 4000))
+    kill(alpha, v, a, sa)
+    assert S.cargo_kg(sa.cargo) <= alpha.hold_capacity(sa)
+    gained = {k: n - s0.get(k, 0) for k, n in sa.cargo.items() if n != s0.get(k, 0)}
+    assert all(k in (SH.ItemId.STEEL, SH.ItemId.DURASTEEL) for k in gained)
+    assert any("hold full" in t for t in texts(alpha.drain(a)))
+
+
+def test_durasteel_is_salvage_only(alpha):
+    clear_vex(alpha)
+    pid, s = pilot(alpha)
+    dock(alpha, s)
+    alpha.players[pid].credits = 10 ** 6
+    m = alpha.trade(pid, SH.ItemId.DURASTEEL, 1)
+    assert "salvage only" in m.text and SH.ItemId.DURASTEEL not in s.cargo
+    row = next(r for r in m.items if r.item == SH.ItemId.DURASTEEL)
+    assert row.max_buy == 0
+    assert alpha.trade(pid, SH.ItemId.TITANIUM, 1).text.startswith("Bought 1")
 
 
 # ---- refit while docked -----------------------------------------------------
@@ -254,14 +285,3 @@ def test_market_sells_every_round(alpha):
     assert {r.item for r in m.items} == set(SH.ITEMS) | {
         SH.MODULE_ITEM | p for p in SH.STATION_MODULES} | {SH.PRACTICE_ITEM}
     assert alpha.trade(pid, SH.ItemId.TORPEDO, 1).text.startswith("Bought 1")
-
-
-def test_a_cache_is_drawn_as_a_gold_chip(alpha):
-    from tests.test_sim import sprite_keys
-    a, sa, b, sb = duel(alpha)
-    v = alpha.spawn_vex(sa.sx, sa.sy, ahead(sa, 400))
-    kill(alpha, v, a, sa)
-    (c,) = alpha.caches.values()
-    c.vel = V.ZERO
-    keys = [k[0] for k in sprite_keys(alpha, a, alpha.view_msg(a))]
-    assert "cache" in keys

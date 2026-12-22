@@ -15,7 +15,8 @@ and each part interacts with armor, structure, heat and modules in its own way:
 * **explosive** (rocket warheads): armor soaks it, then structure. A fraction
   splashes onto the four adjacent sections. Also adds a little heat.
 
-Structure damage also damages the modules in that section. A section with
+Structure damage also damages the modules in that section, scaled by each
+module's alloy resistance to the kind of damage (ships.ALLOYS). A section with
 zero structure is *breached*: its modules are lost, and any further damage
 there goes into the keel. The ship is destroyed when the keel reaches zero
 or the bridge is lost. A destroyed Cargo hold carrying ammo detonates.
@@ -27,8 +28,8 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass, field
 
-from .ships import (FRAMES, NSECT, PARTS, RADIATOR_COOLING, Design, PartId,
-                    Section, Stats, adjacent, derive)
+from .ships import (ALLOYS, FRAMES, NSECT, PARTS, RADIATOR_COOLING, Alloy, Design,
+                    PartId, Section, Stats, adjacent, derive, resist)
 
 TICK = 0.1
 
@@ -83,6 +84,7 @@ class Module:
     slot: int
     hp: float
     max_hp: float
+    alloy: int = Alloy.STEEL
 
     @property
     def online(self) -> bool:
@@ -141,7 +143,9 @@ class Hull:
         self.modules: list[Module] = []
         for sec, slot, p in design.parts():
             if p.hp:
-                self.modules.append(Module(p.id, int(sec), slot, p.hp, p.hp))
+                a = design.alloy(sec, slot)
+                hp = p.hp * ALLOYS[a].strength
+                self.modules.append(Module(p.id, int(sec), slot, hp, hp, a))
         self.keel = float(self.frame.keel)
         self.max_keel = float(self.frame.keel)
         self.dead = False
@@ -149,6 +153,24 @@ class Hull:
         self.volatile = False      # the hold carries explosives (set by the sim)
 
     # ---- queries
+    def module_at(self, s: int, slot: int) -> Module | None:
+        return next((m for m in self.modules if m.section == s and m.slot == slot), None)
+
+    def rebuild(self, design: Design, s: int, slot: int) -> None:
+        """A part at (s, slot) was rebuilt in another alloy: new stats, and
+        a module comes back at full strength in its new alloy."""
+        self.design = design
+        self.stats = derive(design)
+        for i, st in enumerate(self.sections):
+            gain = self.stats.armor[i] - st.max_armor
+            st.max_armor = float(self.stats.armor[i])
+            st.armor = max(0.0, min(st.max_armor, st.armor + max(0.0, gain)))
+        m = self.module_at(s, slot)
+        if m is not None:
+            m.alloy = design.alloy(s, slot)
+            m.max_hp = PARTS[m.part].hp * ALLOYS[m.alloy].strength
+            m.hp = m.max_hp
+
     def in_section(self, s: int) -> list[Module]:
         return [m for m in self.modules if m.section == s]
 
@@ -200,12 +222,12 @@ class Hull:
             reflect = min(0.5, st.armor * THERMAL_REFLECT_PER_ARMOR)
             self.add_heat(section, dmg.thermal * (1.0 - reflect))
             if st.armor < BURN_THROUGH_ARMOR:
-                self._structure(section, dmg.thermal * BURN_THROUGH, rep)
+                self._structure(section, dmg.thermal * BURN_THROUGH, rep, "thermal")
             st.armor = max(0.0, st.armor - dmg.thermal * THERMAL_ABLATION)
         if dmg.kinetic > 0:
             stopped = min(st.armor, dmg.kinetic * KINETIC_ARMOR_STOP)
             st.armor = max(0.0, st.armor - dmg.kinetic * KINETIC_ABLATION)
-            self._structure(section, dmg.kinetic - stopped, rep)
+            self._structure(section, dmg.kinetic - stopped, rep, "kinetic")
         if dmg.explosive > 0:
             self._blast(section, dmg.explosive, rep)
             for adj in adjacent(Section(section)):
@@ -218,13 +240,13 @@ class Hull:
         soaked = min(st.armor, amount * EXPLOSIVE_ARMOR_SOAK)
         st.armor = max(0.0, st.armor - soaked * EXPLOSIVE_ABLATION)
         self.add_heat(s, amount * EXPLOSIVE_HEAT)
-        self._structure(s, amount - soaked, rep)
+        self._structure(s, amount - soaked, rep, "explosive")
 
     def add_heat(self, s: int, amount: float) -> None:
         st = self.sections[s]
         st.heat = min(HEAT_MAX, st.heat + amount)
 
-    def _structure(self, s: int, amount: float, rep: HitReport) -> None:
+    def _structure(self, s: int, amount: float, rep: HitReport, kind: str = "thermal") -> None:
         if amount <= 0 or self.dead:
             return
         st = self.sections[s]
@@ -239,7 +261,7 @@ class Hull:
                 victim = self.rng.choice(mods)
                 for m in mods:
                     share = MODULE_SHARE if m is victim else MODULE_SHARE * 0.25
-                    self._hurt_module(m, take * share, rep)
+                    self._hurt_module(m, take * share * resist(m.alloy, kind), rep)
         if st.breached:
             for m in self.in_section(s):
                 if m.online:
@@ -307,7 +329,7 @@ class Hull:
         for i, s in enumerate(secs):
             if s.heat > HEAT_LIMIT:
                 rep = rep or HitReport(i, DK_THERMAL)
-                self._structure(i, (s.heat - HEAT_LIMIT) * OVERHEAT_BURN * TICK, rep)
+                self._structure(i, (s.heat - HEAT_LIMIT) * OVERHEAT_BURN * TICK, rep, "thermal")
         if rep is not None:
             self._check_dead(rep)
         return rep

@@ -83,6 +83,7 @@ def test_winning_restores_the_ship_and_removes_the_drone(world):
     hull0 = [x.structure for x in s.hull.sections]
     mags0 = [w.mag for w in s.weapons]
     cargo0 = dict(s.cargo)
+    c0 = world.players[pid].credits
     hurt(s)
     for w in s.weapons:
         w.mag = 0
@@ -94,7 +95,7 @@ def test_winning_restores_the_ship_and_removes_the_drone(world):
     assert [w.mag for w in s.weapons] == mags0 and s.cargo == cargo0
     t = texts(world.drain(pid))
     assert any("Practice won" in x and "restored" in x for x in t)
-    assert not any(isinstance(c, S.Cache) for c in world.caches.values())   # no bounty
+    assert world.players[pid].credits == c0                    # no bounty, no salvage
 
 
 def test_losing_to_the_drone_restores_instead_of_destroying(world):

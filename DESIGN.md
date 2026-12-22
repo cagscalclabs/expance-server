@@ -206,20 +206,23 @@ SHIPS.md.
 - The shipyard prices every part and frame. Commissioning a design charges
   the difference from your saved design: new parts at full price, removed
   parts refunded at 50 %. Relaunching the same design is free.
-- A destroyed Vex leaves a **credit cache** (200–600 cr, 400 on average)
-  drifting where it broke up: a yellow contact on radar and the chart, a
-  gold chip in view. The first player ship to pass within 60 m of it takes
-  the credits (EVENT credits, reason 4 salvage), so a rival can steal your
-  kill's cache. Caches last 5 minutes.
+- A destroyed Vex pays its killer a **bounty** straight away (200–600 cr,
+  400 on average; EVENT credits, reason 1) and its **salvage** goes straight
+  into the hold: usually 2–6 steel plates (85 %), rarely 1–2 durasteel
+  plates (8 %). What does not fit in the hold is left behind.
 - Completing patrol orders pays **1,500 cr** and reloads the launchers'
   magazines.
 - Stations sell supplies into the cargo hold: homing rockets (50 cr, 60 kg),
-  torpedoes (400 cr, 500 kg) and darts (15 cr, 15 kg), bought back at half
-  price.
+  torpedoes (400 cr, 500 kg) and darts (15 cr, 15 kg), and alloy plates
+  for the workshop: steel (25 cr, 98 kg) and titanium (150 cr, 55 kg). All
+  are bought back at half price; durasteel is not sold, only bought back.
+- **Systems** ([window] in flight, when not in a fight): every part's alloy
+  and health. Repair one part at a time from the plates in the hold, or
+  rebuild it in a better alloy (SHIPS.md, Alloys).
 - Stations also sell **modules**: a light shield (700 cr) fitted into the
   first free slot on purchase.
-- **Refit at the station**: docked, [window] (in flight or on the Supplies
-  screen) opens the shipyard. Commissioning rebuilds the ship where it is docked at the
+- **Refit at the station**: docked, [window] on the Systems or Supplies
+  screen opens the shipyard. Commissioning rebuilds the ship where it is docked at the
   usual refit price; cargo, position and dock carry over, the old magazines
   go back into the hold and the new launchers load from it.
 - Credits persist with the pilot record (`--data-dir`), keyed by callsign for

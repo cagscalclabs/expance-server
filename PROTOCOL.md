@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.8
+# ExpanCE wire protocol, version 1.10
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -22,6 +22,8 @@ here and lands in both repos together.
 | 1.6 | Steering takes effect when an INPUT arrives, not at the next tick; VIEW header `in_seq`, `in_age` (the INPUT a view reflects), so turn prediction needs no round-trip estimate |
 | 1.7 | INPUT `u16 t` (the client's clock): steering replays the pilot's own key timeline, so network jitter no longer changes how far the ship turns; VIEW `in_age` counts how long `in_seq`'s controls had been applied |
 | 1.8 | TARGET flag 0x02: follow mode (the autopilot stays on the locked ship at its own turn rate while sensors are above 50 %) |
+| 1.9 | Saved sign-in: TOKENS (a session token and the provider's refresh token) after a sign-in; HELLO sends them back, so a calculator stays signed in across server restarts |
+| 1.10 | Alloys and the ship's workshop: SYSTEMS_OP / SYSTEMS (repair a part from alloy plates in the hold, rebuild it in a better alloy); MARKET items 4–6 (steel, titanium and durasteel plates; durasteel is not sold). A destroyed Vex pays its bounty and salvage plates straight to the killer: credit caches (CONTACTS kind 7, credits reason 4) are no longer sent |
 
 ## Transport
 
@@ -72,7 +74,7 @@ Trailing bytes after a known message's fields are ignored.
 
 | type | name   | payload |
 |------|--------|---------|
-| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=7), `str name` (1–16 chars) |
+| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=10), `str name` (1–16 chars), `u8 s` (0 or 32), `s` bytes session token, `u16 r` (≤ 960), `r` bytes refresh token (printable ASCII, no spaces): the TOKENS of an earlier sign-in to this server, or empty (below) |
 | 0x02 | PING   | `u16 token` |
 | 0x03 | BYE    | — |
 | 0x10 | INPUT  | `u8 seq`, `u16 controls` (bitfield below), `u16 t`: the client's clock when it sent this (ms, wrapping) |
@@ -83,6 +85,7 @@ Trailing bytes after a known message's fields are ignored.
 | 0x16 | COURSE | `u8 sx`, `u8 sy`, `u8 body` (index into that sector's SECTOR list, 0xFF = the sector centre) |
 | 0x17 | TRADE | `u8 item`, `i16 count`: buy (> 0) or sell (< 0) at the station the ship is docked at; 0 asks for the MARKET. Answered with MARKET |
 | 0x18 | TARGET | `u16 id` (a CONTACTS ship id, 0 = clear the lock), `u8 flags` (`0x01` also set an intercept course, `0x02` follow it; other bits 0) |
+| 0x19 | SYSTEMS_OP | `u8 op` (0 query, 1 repair, 2 rebuild, 3 stop the job), `u8 section` (0–5, 0xFF = the hull), `u8 slot`, `u8 alloy` (op 2: 0 steel, 1 titanium, 2 durasteel; else 0). Answered with SYSTEMS (below) |
 | 0x20 | DESIGN | `u8 mode` (0 check, 1 commission), `design` (below) |
 | 0x21 | ASSET  | `u8 tag`, `u16 total`, `u16 at`, bytes: one chunk of an asset value (below) |
 | 0x22 | ASSET_MANIFEST | `u8 count` (≤ 32), `count` × `{u8 tag, u8 format}` |
@@ -275,6 +278,7 @@ ASSET_MANIFEST replaces the earlier one; an asset is kept until replaced.
 | 0x82 | REJECT        | `u8 reason`, `str text`, then the server closes |
 | 0x83 | PONG          | `u16 token` |
 | 0x84 | LOGIN         | `u16 expires` (seconds), `str url` (≤ 96 chars), `str code` (≤ 16 chars): sign in before WELCOME (below) |
+| 0x85 | TOKENS        | `u8 s` (= 32), `s` bytes session token, `u16 r` (≤ 960), `r` bytes refresh token (may be empty): keep them for this server (below) |
 | 0x90 | SECTOR        | sector chart, on launch and whenever the ship enters another sector (below) |
 | 0x92 | STATUS        | own ship (below), on change (≤ 5/s) and at least 1/s |
 | 0x93 | EVENT         | `u8 kind`, `u16 a`, `u16 b` (below) |
@@ -292,6 +296,7 @@ ASSET_MANIFEST replaces the earlier one; an asset is kept until replaced.
 | 0xA3 | TEMPLATES     | starter designs + the player's saved design (below) |
 | 0xA4 | ASSET_RESULT  | `u8 tag`, `u8 ok` (1 accepted), `str text` |
 | 0xA5 | MARKET        | the docked station's supplies and the ship's hold, answer to TRADE (below) |
+| 0xA6 | SYSTEMS       | every part's alloy and health, the plates in the hold and the workshop job, answer to SYSTEMS_OP (below) |
 
 WELCOME flags: `0x01` the player has a saved design (TEMPLATES carries it).
 The server sends PALETTE right after WELCOME, before any sprite.
@@ -314,7 +319,31 @@ The first account to sign in with a callsign owns it: later sign-ins with
 that callsign from other accounts, or with another callsign from that
 account, are refused (REJECT 6). Pilot records (design, credits, cargo)
 belong to the account. A server without accounts (development) sends
-WELCOME straight away and callsigns are not authenticated.
+WELCOME straight away and callsigns are not authenticated (and ignores
+HELLO's tokens).
+
+**Saved sign-in.** After a sign-in with the code, or with a refresh token,
+the server follows WELCOME and the catalog with TOKENS: a session token (32
+random bytes) and the login provider's refresh token (empty if the provider
+gave none). The client keeps both with that server's entry, replacing any
+earlier ones, and sends them in every later HELLO to that server. The
+server tries them in turn:
+
+1. The session token: if the server knows it, the player is signed in at
+   once (WELCOME, no LOGIN) and keeps the tokens it has (no TOKENS).
+   Session tokens survive server restarts (the server stores only their
+   SHA-256) and expire after 7 days unused; an account keeps its 8 most
+   recently used.
+2. Otherwise the refresh token, redeemed at the provider: if it is still
+   valid, the player is signed in without the code and gets new TOKENS (a
+   provider may rotate refresh tokens, so the old one is then spent). How
+   long it lasts is the provider's setting.
+3. Otherwise, or with no tokens, LOGIN as above.
+
+The callsign rules apply whichever way the player signs in. The connection
+is plain TCP, so the tokens are as private as the network. A refresh token
+alone signs no one in: only the server, with its client secret, can redeem
+it. A client that forgets a server forgets its tokens too.
 
 ### SECTOR
 
@@ -383,7 +412,7 @@ cargo hold while the hold has its ammo.
 | 7 | launched | — | — |
 | 8 | dropped out of warp | reason: 0 pilot, 1 power, 2 engine damage, 3 autopilot, 4 galactic rim | — |
 | 9 | course complete | body index or 0xFF | — |
-| 10 | credits | amount gained (saturating) | reason: 1 bounty, 2 mission, 3 refit refund, 4 salvage (credit cache) |
+| 10 | credits | amount gained (saturating) | reason: 1 bounty, 2 mission, 3 refit refund (4 was a credit cache, no longer sent) |
 | 11 | your shot hit | target id | as kind 1 (section, damage flags); only to the pilot who fired |
 
 Kind 1 goes to every pilot near the ship that was hit; a client logs the ones
@@ -529,16 +558,15 @@ count × { u16 id, u8 kind, i8 rx, i8 ry, i8 rz, u32 range, u8 bearing, u8 hull 
 ```
 
 Kinds: 1 ally (a player ship), 2 enemy (hostile to you), 3 neutral, 4
-rocket, 6 station (id 0), 7 credit cache (salvage a destroyed Vex left
-behind; fly within 60 m to collect). The kind is per viewer: a Vex is 2 while
+rocket, 6 station (id 0). (Kind 7, a credit cache, is no longer sent.) The kind is per viewer: a Vex is 2 while
 it is hostile to you and 3 otherwise; a player ship is 2 for 60 s after it
 hit you and 1 otherwise.
 `rx, ry, rz` (−63..63) form a radar plot in the ship's frame: right, forward,
 up, on a square-root range scale (63 = 12 km and beyond). `range` is in
 metres. `bearing` is the chart direction from the ship to the contact (same
 convention as headings). Ships are listed out to 20 times the current sensor
-range (their drives show from afar; at least 30 km); rockets and caches out
-to the sensor range; stations in the sector are always listed.
+range (their drives show from afar; at least 30 km); rockets out to the
+sensor range; stations in the sector are always listed.
 
 A Vex that notices a ship (within 60 km, not in warp) closes in to look at
 it, then either turns hostile (an alert MESSAGE on channel 3 tells the pilot)
@@ -641,7 +669,10 @@ str text            // result of the last TRADE, or "" (≤ 60 chars)
 acceleration and turning). `price` is what the station charges per unit and
 `sell` what it pays back. `have` is the count in the hold; `max_buy` how many
 fit in the hold and the wallet now. Items: 1 homing rocket (60 kg), the
-ammo of rocket pods; 2 torpedo; 3 dart. A trade that cannot happen (not
+ammo of rocket pods; 2 torpedo; 3 dart; 4 steel plate (98 kg), 5 titanium
+plate (55 kg) and 6 durasteel plate (100 kg), the alloys of SYSTEMS. Durasteel
+is not sold (`max_buy` 0, buying it is refused): it comes only from Vex
+salvage, and stations buy it back. A trade that cannot happen (not
 docked, hold full, no credits) changes nothing and says why in `text`.
 
 **Station modules** have item id `0x80 | part id` (a PARTS id), for example
@@ -660,6 +691,49 @@ in warp, or 60 s without a shot or hit) the ship is put back exactly as it
 launched: hull, shields, power, magazines and hold. Beaten by the drone, the
 pilot is not destroyed. Killed by anything else, they are, as usual.
 
+### SYSTEMS
+
+```
+u8  flags           // 0x01 in a fight, 0x02 near a station (or docked), 0x04 docked
+u16 steel, titanium, durasteel   // plates in the hold
+u8  job             // 0 none, 1 repair, 2 rebuild
+u8  job_section, job_slot, job_alloy   // what it works on (section 0xFF: the hull)
+u16 job_left        // s, estimate
+u8  hull            // 0..100 %: section structure and keel together
+u8  count           // <= 24
+count × { u8 section, u8 slot, u8 part, u8 alloy, u8 health, u8 plates,
+          u16 build_s }
+str text            // result of the last SYSTEMS_OP, or "" (≤ 60 chars)
+```
+
+Each part is built from an **alloy**: 0 steel, 1 titanium, 2 durasteel
+(weakest to strongest). A new ship is all steel. A part's alloy sets its hit
+points (and an armor plate's armor) and how much of each kind of damage
+(thermal, kinetic, explosive) reaches it; the alloys and their numbers are in
+SHIPS.md. A row is one fitted part: its `part` id (PARTS), `alloy`, `health`
+(%, an armor plate: its section's armor), `plates` (how many plates of the
+new alloy a rebuild takes) and `build_s` (how long a rebuild would take from
+here). Refitting keeps the alloy of every part that stays in its slot.
+
+The ship runs one job at a time:
+
+* **Repair** (op 1) mends the part 1 hit point (or armor point) per 5 s,
+  paid in plates of the part's own alloy as it goes; the hull row (section
+  0xFF) mends structure and keel 1 point/s for one steel plate per 10
+  points. It stops when the part is whole or the plates run out. Docked,
+  repair is refused: the station repairs the ship itself.
+* **Rebuild** (op 2) remakes the part in a better alloy (a higher number
+  only). The plates come out of the hold when it starts and go back if the
+  job is stopped (op 3) before it finishes. It takes 20 s per tonne of the
+  part, 4 times faster docked or within 50 km of a station. The part keeps
+  working meanwhile and comes back whole in its new alloy, which is saved
+  with the ship's design.
+
+During a fight (`flags` 0x01) jobs pause, and repair and rebuild are refused.
+A refused or finished order says why in `text`; the server also reports
+finishing, pausing and running out of plates on MESSAGE channel 0. A client
+showing this screen sends op 0 about once a second to refresh it.
+
 When a pilot's fight goes quiet (10 s without a shot fired or taken), the
 server sends a summary on MESSAGE channel 0, e.g. "Fight over, 42s: 31
 shots, 12 hits (38%), dealt 240, took 85, 1 kill."
@@ -670,6 +744,7 @@ shots, 12 hits (38%), dealt 240, took 85, 1 kill."
 C: HELLO        S: [LOGIN ... player signs in elsewhere ...]   (servers with accounts;
                    meanwhile C: PING / BYE only)
                 S: WELCOME, PALETTE, PARTS, FRAMES, TEMPLATES   (or REJECT + close)
+                   [TOKENS]   (after a sign-in with the code or a refresh token)
 C: ASSET_MANIFEST, ASSET...  S: NOTICE, [PALETTE], ASSET_RESULT...   (optional, any time)
 C: DESIGN(0)... S: DESIGN_RESULT                          (shipyard, any number)
 C: DESIGN(1)    S: DESIGN_RESULT(ok), EVENT(launched), SECTOR, MESSAGE..., STATUS
@@ -678,6 +753,7 @@ C: DESIGN(1)    S: DESIGN_RESULT(ok), EVENT(launched), SECTOR, MESSAGE..., STATU
 C: INPUT/ACTION S: VIEW / STATUS / EVENT / MESSAGE as they happen
 C: VIEW_ACK     (after each VIEW the client takes in)
 C: COURSE       S: ... EVENT(entered sector), SECTOR ... EVENT(course complete)
+C: SYSTEMS_OP   S: SYSTEMS                                (any time in flight)
 C: DESIGN(0/1)  S: DESIGN_RESULT                  (docked only: refit in place; mode 1
                    rebuilds the ship where it is docked, no EVENT(launched); in
                    flight it is refused with "Dock at a station to refit.")
