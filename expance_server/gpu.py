@@ -10,8 +10,8 @@ few edge pixels may differ.
 
 Optional: needs `pip install moderngl` and a GPU. On Linux the context is
 made with EGL (no display needed); in a container that needs the host's
-/dev/dri passed in (and permission to open it: see docker-entrypoint.sh;
-dri_problem() says which is missing). A software OpenGL driver (llvmpipe and friends) would
+/dev/dri passed in and its group added (dri_problem() says which is
+missing). A software OpenGL driver (llvmpipe and friends) would
 just be the CPU again, so `open()` refuses one unless told otherwise.
 """
 from __future__ import annotations
@@ -343,8 +343,8 @@ def dri_problem(pattern: str = "/dev/dri/renderD*") -> str | None:
                 f"may not use the device: it was mounted, not passed in as a device")
     return (f"{nodes[0]} is here but this process cannot open it (uid {os.getuid()}, "
             f"groups {sorted(set(os.getgroups()))}; the node is gid {st.st_gid}, "
-            f"mode {st.st_mode & 0o777:o}): start the container as root so the "
-            f"entrypoint can join that group, or add the group to the container")
+            f"mode {st.st_mode & 0o777:o}): the container needs group {st.st_gid} added "
+            f"(compose.gpu.yaml: EXPANCE_RENDER_GID, or the platform's setting)")
 
 
 def open_gpu(allow_software: bool = False) -> Gpu | None:

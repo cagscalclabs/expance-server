@@ -9,7 +9,7 @@ RUN useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin expan
 WORKDIR /app
 # Sprites (expance_server/raster.py): rasterised on the GPU through OpenGL
 # (moderngl over EGL with Mesa's drivers, Intel/AMD) when the host's
-# /dev/dri is passed in (compose.gpu.yaml, or the platform), else by numba-compiled code;
+# /dev/dri is passed in (compose.gpu.yaml), else by numba-compiled code;
 # numpy and Pillow do the rest
 # (g++ only while pip runs: some platforms, ARM among them, build moderngl
 # from source)
@@ -22,11 +22,8 @@ RUN apt-get update \
 COPY --chown=expance:expance expance_server/ ./expance_server/
 COPY --chown=expance:expance tools/ ./tools/
 COPY --chown=expance:expance PROTOCOL.md pyproject.toml README.md ./
-COPY docker-entrypoint.sh /usr/local/bin/expance-entrypoint
 
-# No USER: the entrypoint starts as root only to join the group of the
-# host's GPU render node (/dev/dri, when passed in), then drops to
-# `expance` with no capabilities before the server starts.
+USER expance
 EXPOSE 7470 8080
 
 # A bare TCP connect; the server drops it silently (no HELLO).
@@ -37,5 +34,5 @@ HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
 ENV EXPANCE_DATA_DIR=/data \
     NUMBA_CACHE_DIR=/tmp/numba-cache \
     MESA_SHADER_CACHE_DIR=/tmp/mesa-shader-cache
-ENTRYPOINT ["expance-entrypoint"]
+ENTRYPOINT ["python", "-m", "expance_server"]
 CMD ["--host", "0.0.0.0", "--port", "7470", "--http-port", "8080"]
