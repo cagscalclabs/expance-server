@@ -15,6 +15,7 @@ from .oidc import LoginError, LoginPending, OidcClient
 from .sessions import TOKEN_DAYS, SessionStore
 from .policy import AssetPolicy
 from . import raster as R
+from .load import ContainerLoad
 from .render_pool import RenderPool, WorldConfig
 from .sprites import SpriteCache
 from .store import PilotStore, account_key
@@ -35,7 +36,17 @@ MAX_WRITE_BUFFER = 64 * 1024
 VIEW_SKIP_BUFFER = 3 * 1024  # skip a VIEW frame while this much is still unsent
 MAX_VIEWS_IN_FLIGHT = 3      # unacknowledged VIEWs (VIEW_ACK flow control)
 VIEWS_PER_SEC = 16           # VIEW slots a second; between ticks they look ahead
-BUSY_SHARE = 0.4             # ticks busier than this on average: 1 VIEW per tick
+# Load shedding. Clients get VIEWS_PER_SEC views a second unless the
+# container is short of memory or CPU (shares of its memory limit and CPU
+# quota, CPU averaged over ~5 s; load.py). The higher of the two sets the
+# rate: at each step's share or more, that many views a second, so the
+# world keeps its 10 ticks/s. The rate drops at once to the lowest step the
+# load reaches and climbs back one step at a time, each once the load is
+# SHED_HYSTERESIS below that step's share. Without cgroup files (not in a
+# container) nothing is shed.
+SHED_STEPS = ((0.80, 8), (0.90, 4), (0.95, 1))     # (load share, views a second)
+SHED_HYSTERESIS = 0.05
+LOAD_SAMPLE_TICKS = 10       # read the cgroup once a second
 VIEW_ACK_TIMEOUT = 10        # ticks without an ack before one VIEW is forced
 STATUS_MIN_INTERVAL = 2      # ticks between change-driven STATUS
 STATUS_MAX_INTERVAL = 10     # ticks: STATUS at least 1/s
@@ -686,8 +697,8 @@ class GameServer:
         self.max_logins = max_logins
         self.max_players = max_players
         self.tick_interval = tick_interval if tick_interval is not None else 1.0 / P.TICK_RATE
-        self.views_shed = False          # 1 VIEW per tick while the CPU is short
-        self.busy_avg = 0.0              # share of each tick spent working (average)
+        self.view_rate = VIEWS_PER_SEC   # views a second now (less while short of memory or CPU)
+        self.load = ContainerLoad()
         self.view_number = 0             # VIEW slots so far (the VIEW's number)
         self.tick_due: float | None = None   # loop time the current tick interval began
         self.render_workers = render_workers
@@ -695,7 +706,6 @@ class GameServer:
                                      raster)
         R.use(raster)                    # for views rendered here (no workers)
         self.pool: RenderPool | None = None
-        self._work = 0.0                 # seconds spent on views since the last tick
         self.idle_timeout = idle_timeout
         self.handshake_timeout = handshake_timeout
         self.max_pending = max_pending
@@ -814,7 +824,6 @@ class GameServer:
     def view_slot(self, ahead: float) -> None:
         """One VIEW for every player (VIEWS_PER_SEC of these a second),
         `ahead` seconds past the last tick."""
-        t0 = time.perf_counter()
         self.view_number = (self.view_number + 1) & 0xFFFF
         for s in list(self.sessions):
             try:
@@ -822,7 +831,6 @@ class GameServer:
             except Exception:
                 log.exception("%s: view output failed, dropping", s.peer)
                 s.close(abort=True)
-        self._work += time.perf_counter() - t0
 
     def _deliver_view(self, pid: int, serial: int, number: int, frames: bytes) -> None:
         """A view back from a render worker."""
@@ -840,41 +848,52 @@ class GameServer:
         for st in self.sim.players.values():
             st.sprites = SpriteCache()
 
+    def track_load(self, memory: float | None, cpu: float | None) -> bool:
+        """Sets view_rate from the container's memory and CPU use (shares of
+        its limits; None: unknown). True when the rate changed."""
+        known = [x for x in (memory, cpu) if x is not None]
+        load = max(known) if known else 0.0
+        rate = VIEWS_PER_SEC
+        for share, r in SHED_STEPS:          # the lowest step reached
+            if load >= share:
+                rate = r
+        if rate > self.view_rate:            # up: one step, and only past the margin
+            step = next(i for i, (_, r) in enumerate(SHED_STEPS) if r == self.view_rate)
+            if load < SHED_STEPS[step][0] - SHED_HYSTERESIS:
+                rate = SHED_STEPS[step - 1][1] if step else VIEWS_PER_SEC
+            else:
+                rate = self.view_rate
+        if rate == self.view_rate:
+            return False
+        what = f"memory {'?' if memory is None else f'{memory:.0%}'}, CPU {'?' if cpu is None else f'{cpu:.0%}'}"
+        if rate < self.view_rate:
+            log.warning("container at %s: %d VIEWs a second until it recovers", what, rate)
+        else:
+            log.info("container load down (%s): %d VIEWs a second", what, rate)
+        self.view_rate = rate
+        return True
+
     async def _tick_loop(self) -> None:
         loop = asyncio.get_running_loop()
         next_t = loop.time()
         phase = 0.0                      # ticks from this tick to the next view slot
         while True:
             next_t += self.tick_interval
-            t0 = loop.time()
             self.tick_due = next_t - self.tick_interval   # view slots count from here too
             try:
                 self.tick()
             except Exception:  # pragma: no cover - keep the world running
                 log.exception("tick failed")
-            # share of the tick spent working, averaged over ~1 s so a one-off
-            # spike (a new sprite rasterised) does not count
             if self.pool is not None and not self.pool.broken:
                 self.pool.publish(self.sim)
-            # share of the last tick interval spent working (the tick and its
-            # views), averaged over ~1 s so a one-off spike (a new sprite
-            # rasterised) does not count
-            busy = (loop.time() - t0 + self._work) / self.tick_interval
-            self._work = 0.0
-            self.busy_avg += (busy - self.busy_avg) * 0.1
-            if not self.views_shed and self.busy_avg > BUSY_SHARE:
-                # the CPU is short: the views between ticks go first, so the
-                # world keeps its 10 ticks/s
-                self.views_shed = True
-                phase = 0.0
-                log.warning("ticks average %.0f%% busy: 1 VIEW per tick until it recovers",
-                            self.busy_avg * 100)
-            elif self.views_shed and self.busy_avg < BUSY_SHARE * 0.6:
-                self.views_shed = False
-                log.info("tick load back down: %d VIEWs a second again", VIEWS_PER_SEC)
+            if self.sim.ticks % LOAD_SAMPLE_TICKS == 0:
+                self.load.sample()
+                if self.track_load(self.load.memory, self.load.cpu):
+                    phase = 0.0          # a new rate starts with a view now
             # the view slots in this tick interval, `phase` ticks after it
-            # starts (16/s: 0, 0.625 | 0.25, 0.875 | 0.5 | 0.125, 0.75 | 0.375)
-            step = 1.0 if self.views_shed else P.TICK_RATE / VIEWS_PER_SEC
+            # starts (16/s: 0, 0.625 | 0.25, 0.875 | 0.5 | 0.125, 0.75 | 0.375;
+            # below 10/s a slot every `step` ticks, none in between)
+            step = P.TICK_RATE / self.view_rate
             start = next_t - self.tick_interval
             while phase < 1.0 - 1e-9:
                 if phase < 1e-9:

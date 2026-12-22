@@ -394,9 +394,21 @@ extra turning. The VIEW carries the turn rate, which primitives are the
 own ship, and the INPUT it reflects with how long that INPUT's controls
 had turned the ship (`in_seq`, `in_age`); the client knows its own
 orientation when it sent that INPUT, so it pans the last view by exactly
-how far it has turned beyond what the view shows (turn prediction). If ticks average over 40 % busy (the tick plus any views rendered in
-the main process), the server sends one VIEW per tick until the load falls
-(logged).
+how far it has turned beyond what the view shows (turn prediction). Clients get 16 VIEWs a second unless the container is short of memory or
+CPU. The higher of the two (shares of its memory limit and CPU quota; CPU
+averaged over about 5 s, read from the container's own cgroup once a
+second) sets the rate:
+
+| load | VIEWs a second | back up below |
+|---|---|---|
+| under 80 % | 16 | |
+| 80 % | 8 | 75 % |
+| 90 % | 4 | 85 % |
+| 95 % | 1 | 90 % |
+
+The rate drops at once to the lowest step the load reaches and climbs back
+one step per reading (once a second), each when the load is 5 % under that
+step. Changes are logged. Outside a container nothing is cut.
 
 Views are rendered on the other CPU cores (render_pool.py): worker
 processes each hold a copy of the world, replaced after every tick, and

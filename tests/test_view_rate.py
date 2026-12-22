@@ -5,6 +5,8 @@ prediction)."""
 import asyncio
 import math
 
+import pytest
+
 from expance_server import protocol as P
 from expance_server import ships as SH
 from expance_server import sim as S
@@ -12,6 +14,7 @@ from expance_server import vec as V
 from expance_server.galaxy import Galaxy
 from expance_server.protocol import Controls
 
+from expance_server.load import ContainerLoad
 from expance_server.session import GameServer
 from tests.test_session import Client
 
@@ -131,7 +134,7 @@ def test_the_server_sends_16_views_per_second():
                     continue
                 n += isinstance(m, P.View)
             ticks = server.sim.ticks - t0
-            assert not server.views_shed
+            assert server.view_rate == 16
             assert n >= 1.6 * ticks * 0.9      # 1.6 views per tick, less a slot or two
             assert n <= 1.6 * ticks + 2
         finally:
@@ -257,3 +260,99 @@ def test_ships_in_a_fight_are_drawn_big_enough_to_see():
         dot = any(p.op == P.Op.DOT and p.args[0] == Color.RED for p in m.prims)
         assert dot != near and (half >= S.SHIP_MIN_PX + 4) == near, d
         del sim.ships[v.id]
+
+
+
+def test_the_view_rate_steps_down_with_memory_or_cpu():
+    server = GameServer()
+    for mem, cpu in ((0.5, 0.79), (None, None), (0.79, None)):
+        assert not server.track_load(mem, cpu) and server.view_rate == 16
+    assert server.track_load(0.82, 0.3) and server.view_rate == 8     # memory alone
+    assert server.track_load(0.3, 0.91) and server.view_rate == 4     # CPU alone
+    assert server.track_load(None, 0.97) and server.view_rate == 1
+
+
+def test_a_heavy_load_drops_straight_to_its_step():
+    server = GameServer()
+    assert server.track_load(0.99, 0.2) and server.view_rate == 1
+
+
+@pytest.mark.parametrize("held, under, rate", [
+    (0.96, 0.89, 4),        # 1/s: back to 4 below 90 %
+    (0.92, 0.84, 8),        # 4/s: back to 8 below 85 %
+    (0.85, 0.74, 16),       # 8/s: back to 16 below 75 %
+])
+def test_the_view_rate_climbs_back_5_percent_below_each_step(held, under, rate):
+    server = GameServer()
+    server.track_load(held, 0.0)
+    before = server.view_rate
+    server.track_load(under + 0.02, 0.0)        # under the step, inside the margin
+    assert server.view_rate == before
+    server.track_load(under, 0.0)
+    assert server.view_rate == rate
+
+
+def test_the_view_rate_climbs_one_step_at_a_time():
+    server = GameServer()
+    server.track_load(0.97, 0.0)
+    rates = []
+    for _ in range(4):
+        server.track_load(0.1, 0.1)
+        rates.append(server.view_rate)
+    assert rates == [4, 8, 16, 16]
+
+
+@pytest.mark.parametrize("rate", [8, 4, 1])
+def test_the_server_sends_the_stepped_down_rate(rate):
+    async def main():
+        # 20 ticks/s (twice real time): 2 x rate views a second; 1 s of loop
+        # time is 20 ticks, so 2 x rate views (one either way for the edges)
+        server = GameServer(seed=7470, tick_interval=0.05)
+        server.track_load = lambda memory, cpu: False  # keep the forced rate
+        server.view_rate = rate
+        port = await server.start("127.0.0.1", 0)
+        try:
+            c = await Client.connect(port)
+            await c.play()
+            loop = asyncio.get_running_loop()
+            t0, n = server.sim.ticks, 0
+            end = loop.time() + 2.0
+            while loop.time() < end:
+                try:
+                    m = await c.recv(0.05)
+                except asyncio.TimeoutError:
+                    continue
+                n += isinstance(m, P.View)
+            ticks = server.sim.ticks - t0
+            want = rate * ticks / P.TICK_RATE
+            assert want - 2 <= n <= want + 2
+        finally:
+            await server.stop()
+    asyncio.run(main())
+
+
+def write(root, **files):
+    for name, text in files.items():
+        (root / name.replace("_", ".", 1)).write_text(text)
+
+
+def test_container_load_reads_the_cgroup(tmp_path):
+    clock = [100.0]
+    load = ContainerLoad(tmp_path, clock=lambda: clock[0])
+    write(tmp_path, memory_current="900", memory_max="1000", cpu_max="200000 100000\n",
+          memory_stat="anon 600\ninactive_file 100\n", cpu_stat="usage_usec 1000000\n")
+    load.sample()
+    assert load.memory == pytest.approx(0.8) and load.cpu is None   # one CPU sample so far
+    clock[0] += 2.0
+    write(tmp_path, cpu_stat="usage_usec 4000000\n")                # 3 CPU-s in 2 s of 2 CPUs
+    load.sample()
+    assert load.cpu == pytest.approx(0.75)
+
+
+def test_container_load_outside_a_container(tmp_path):
+    load = ContainerLoad(tmp_path)          # no cgroup files
+    load.sample()
+    assert load.memory is None and load.cpu is None
+    write(tmp_path, memory_current="5", memory_max="max")           # no memory limit
+    load.sample()
+    assert load.memory is None
