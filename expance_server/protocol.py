@@ -14,12 +14,13 @@ from typing import ClassVar
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 10
+PROTO_MINOR = 11
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = 10
 MAX_FRAME = 1024          # max value of the u16 length field
 MAX_BODIES = 32           # SECTOR count limit
+BODY_NAME_MAX = 12        # SECTOR body names (32 named bodies fit one frame)
 MAX_NAME = 16
 MAX_STR = 255
 GALAXY_SIZE = 256         # sectors per axis
@@ -906,6 +907,7 @@ class Body:
     y: int
     z: int
     radius_km: int
+    name: str = ""     # <= BODY_NAME_MAX; "" = the client names it ("Planet 2")
 
 
 @dataclass
@@ -922,13 +924,19 @@ class Sector(Message):
         w.u8(self.sx).u8(self.sy).u16(self.seed).u8(len(self.bodies))
         for b in self.bodies:
             w.u8(int(b.kind)).i32(b.x).i32(b.y).i32(b.z).u32(b.radius_km)
+            w.str(b.name[:BODY_NAME_MAX])
 
     @classmethod
     def read(cls, r):
         sx, sy, seed, n = r.u8(), r.u8(), r.u16(), r.u8()
         if n > MAX_BODIES:
             raise ProtocolError("SECTOR: count > 32")
-        bodies = [Body(r.u8(), r.i32(), r.i32(), r.i32(), r.u32()) for _ in range(n)]
+        bodies = []
+        for _ in range(n):
+            b = Body(r.u8(), r.i32(), r.i32(), r.i32(), r.u32(), r.str())
+            if len(b.name) > BODY_NAME_MAX:
+                raise ProtocolError("SECTOR: body name too long")
+            bodies.append(b)
         return cls(sx, sy, seed, bodies)
 
 

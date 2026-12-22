@@ -45,13 +45,31 @@ Ship design, power, damage and balance: see **SHIPS.md**. Wire format:
 A small world for testing combat with other people: **one sector** (Home,
 128,128; the rim stops you at its edges), PvP on.
 
-- **Earth** (6,371 km) at the sector centre, the **Waypoint** station in
-  high orbit over it (3 Earth radii), the **Moon** (1,737 km) at its real
-  384,400 km, the Sun at 1 AU.
-- **Vex** hold the Moon (3) and dust clouds at the Earth–Moon L4 and L5
-  points (2 each): all more than 300,000 km from the station. A destroyed
-  Vex respawns at its post 90 s later, once no player is within 100 km of
-  it.
+- **The solar system**: the Sun at the sector centre; Mercury to Pluto (and
+  Ceres) on their real orbits (J2000 mean elements, circular, inclined), at
+  where they are on the alpha date, 2026-12-20; the main belt; the larger
+  moons (the Moon, Phobos, Deimos, the Galilean moons, Titan, Triton).
+  Every body has its name on the wire (SECTOR), so the map says "Mars", not
+  "Planet 8".
+- **Earth** (6,371 km), the **Waypoint** station in high orbit over it (3
+  Earth radii), the **Moon** (1,737 km) at its real 384,400 km, dust clouds
+  at the Earth–Moon L4 and L5 points.
+- **Vex** posts get stronger the further out they are. A post's *level*
+  scales each Vex's hull (structure, armor, keel, part hit points); a Vex
+  below level 1 also carries fewer rockets (level × 4, at least 1); bounty
+  and salvage plates scale with it (durasteel chance × level, at most 50%).
+
+  | post | Vex | level |
+  |---|---|---|
+  | Moon | 2 | 0.4 |
+  | Earth–Moon L4, L5 | 2 each | 0.55 |
+  | Venus, Mars | 2, 3 | 1.0 |
+  | Mercury | 3 | 1.3 |
+  | Main belt | 3 | 1.5 |
+  | Jupiter, Saturn, Uranus, Neptune, Pluto | 3 each | 1.8, 2.1, 2.4, 2.7, 3.0 |
+
+  All are more than 300,000 km from the station. A destroyed Vex respawns
+  at its post 90 s later, once no player is within 100 km of it.
 - **PvP**: players are hostile to each other (lasers gimbal on, rockets lock
   on). There is no player-vs-player damage within 20 km of the station or on
   docked ships; Waypoint control says so to the shooter.
@@ -227,6 +245,14 @@ SHIPS.md.
   go back into the hold and the new launchers load from it.
 - Credits persist with the pilot record (`--data-dir`), keyed by callsign for
   now and by the OIDC subject later.
+- **The ship waits where you left it.** Leaving (or a server restart) saves
+  the ship: sector, position, heading, dock, hull and module damage,
+  magazines, shields and energy; it is also saved every minute in case the
+  server stops without warning. Launching the same design again puts it back
+  exactly so, at rest; a different design, or a ship that was destroyed,
+  starts fresh at the home station. Leaving ends a practice (the ship as it
+  was before it) and stops a workshop job (a rebuild's plates go back into
+  the hold).
 
 ## Docking and orbit
 
@@ -256,8 +282,9 @@ One key, [y=] (ACTION 9), and the pilot decides; nothing docks by itself.
 ## Missions (patrol)
 
 - After launch a player gets **patrol orders**: destroy *N* Vex (N = min(3,
-  garrison size)) at the nearest garrisoned body within 2 sectors, for
-  example "Destroy 2 Vex at Planet 2, sector 128,128. Set course on the map."
+  garrison size)) at the nearest garrisoned body within 2 sectors, distance
+  weighted by the post's level (so a new pilot is sent to the Moon first),
+  for example "Destroy 2 Vex at Moon, sector 128,128. Set course on the map."
 - Only kills from that garrison count. Training drones never count.
 
 ## Client assets

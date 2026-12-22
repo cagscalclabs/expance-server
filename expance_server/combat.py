@@ -171,6 +171,20 @@ class Hull:
             m.max_hp = PARTS[m.part].hp * ALLOYS[m.alloy].strength
             m.hp = m.max_hp
 
+    def scale(self, k: float) -> None:
+        """A tougher or weaker build of the same design (Vex garrisons by
+        level): structure, keel, armor and module hit points times k."""
+        for st in self.sections:
+            st.max_structure *= k
+            st.structure = st.max_structure
+            st.max_armor *= k
+            st.armor = st.max_armor
+        self.max_keel *= k
+        self.keel = self.max_keel
+        for m in self.modules:
+            m.max_hp *= k
+            m.hp = m.max_hp
+
     def in_section(self, s: int) -> list[Module]:
         return [m for m in self.modules if m.section == s]
 

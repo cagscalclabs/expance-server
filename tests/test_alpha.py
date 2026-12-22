@@ -7,7 +7,7 @@ from expance_server import ships as SH
 from expance_server import sim as S
 from expance_server import vec as V
 from expance_server.combat import Damage
-from expance_server.galaxy import EARTH_R, HOME, MOON_DIST, Galaxy
+from expance_server.galaxy import AU, EARTH_R, HOME, MOON_DIST, Galaxy
 from expance_server.protocol import Action, BodyKind, ContactKind, CreditReason, EventKind
 from expance_server.ships import PartId
 
@@ -26,20 +26,54 @@ def undock_to(sim, s, pos):
 
 # ---- the world ------------------------------------------------------------
 
-def test_alpha_is_one_sector_with_earth_at_the_centre(alpha):
+def test_alpha_is_one_sector_holding_the_solar_system(alpha):
     g = alpha.galaxy
     assert g.single and g.valid(*HOME)
     assert not g.valid(HOME[0] + 1, HOME[1]) and not g.valid(HOME[0], HOME[1] - 1)
     info = g.sector(*HOME)
     names = {b.name: b for b in info.bodies}
+    assert names["Sun"].kind == BodyKind.STAR and names["Sun"].pos == (0.0, 0.0, 0.0)
+    for planet in ("Mercury", "Venus", "Earth", "Mars", "Jupiter", "Saturn", "Uranus",
+                   "Neptune", "Pluto"):
+        assert names[planet].kind == BodyKind.PLANET
     earth, station = names["Earth"], names["Waypoint"]
-    assert earth.kind == BodyKind.PLANET and earth.pos == (0.0, 0.0, 0.0)
     assert earth.radius == EARTH_R
+    assert V.length(earth.pos) == pytest.approx(AU, rel=0.02)          # ~1 AU out
+    assert V.length(names["Jupiter"].pos) == pytest.approx(5.2 * AU, rel=0.02)
     assert station.kind == BodyKind.STATION
-    assert V.length(station.pos) == pytest.approx(3 * EARTH_R)      # high orbit
+    assert V.dist(station.pos, earth.pos) == pytest.approx(3 * EARTH_R)   # high orbit
     assert names["Moon"].kind == BodyKind.PLANET
-    assert V.length(names["Moon"].pos) == pytest.approx(MOON_DIST, rel=0.01)
+    assert V.dist(names["Moon"].pos, earth.pos) == pytest.approx(MOON_DIST, rel=0.01)
     assert g.nearest_station(*HOME)[2] is station
+    for b in info.bodies:                       # every name fits the wire
+        assert 0 < len(b.name) <= P.BODY_NAME_MAX
+        assert P.is_valid_text(b.name)
+    assert len(info.bodies) <= 32
+
+
+def test_the_wire_names_the_bodies(alpha):
+    pid, s = pilot(alpha)
+    sec = alpha.galaxy.sector(*HOME)
+    wire = [b.name for b in P.decode(0x90, P.encode(alpha.sector_msg(pid))[3:]).bodies]
+    assert wire == [b.name for b in sec.bodies]
+
+
+def test_vex_are_weak_at_the_moon_and_stronger_further_out(alpha):
+    info = alpha.galaxy.sector(*HOME)
+    level = {info.bodies[g.body].name: g.level for g in info.garrisons}
+    assert level["Moon"] < 0.5
+    assert level["Moon"] < level["Mars"] < level["Jupiter"] < level["Neptune"]
+    assert level["Moon"] < level["Venus"]
+    pid, s = pilot(alpha)
+    by = {}
+    for v in alpha.ships.values():
+        if v.kind == ContactKind.HOSTILE and v.garrison:
+            by.setdefault(info.bodies[v.garrison[2]].name, v)
+    moon, mars = by["Moon"], by["Mars"]
+    assert moon.hull.max_keel < mars.hull.max_keel
+    assert sum(st.max_structure for st in moon.hull.sections) == pytest.approx(
+        level["Moon"] * sum(st.max_structure for st in mars.hull.sections) / level["Mars"])
+    assert sum(w.mag for w in moon.weapons) < sum(w.mag for w in mars.weapons)
 
 
 def test_vex_garrisons_are_far_from_the_station(alpha):
@@ -52,6 +86,13 @@ def test_vex_garrisons_are_far_from_the_station(alpha):
     vex = [o for o in alpha.ships.values() if o.kind == ContactKind.HOSTILE]
     assert len(vex) == sum(g.count for g in info.garrisons)
     assert min(V.dist(v.pos, station.pos) for v in vex) > 300_000_000.0
+
+
+def test_the_first_patrol_is_at_the_moon(alpha):
+    pid, s = pilot(alpha)
+    info = alpha.galaxy.sector(*HOME)
+    m = alpha.players[pid].mission
+    assert m is not None and info.bodies[m.body].name == "Moon"
 
 
 def test_course_names_the_body(alpha):

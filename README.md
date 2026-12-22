@@ -52,14 +52,16 @@ python3 -m expance_server --host 0.0.0.0 --port 7470 --seed 7470 --max-players 1
     --data-dir ./data --world alpha
 ```
 
-`--data-dir` keeps pilot records, saved design and credits (`designs.json`,
+`--data-dir` keeps pilot records: saved design, credits, cargo and the ship as
+the pilot left it (where it is, its damage and magazines) (`designs.json`,
 rewritten atomically on every change, so records survive restarts and
 redeploys as long as the directory is on a persistent volume; the startup log
 prints the path and pilot count; records from 1.2 that hold only a design
 still load). Without it, records live
 in memory only. `--world alpha` (the default) is the one-sector alpha test
-world: Earth and the Waypoint station at the centre, Vex out at the Moon and
-the L4/L5 points, PvP on (no PvP within 20 km of the station); `--world
+world: the solar system (the Sun at the centre, the planets where they really
+are on 2026-12-20), the Waypoint station over Earth, Vex posts from the Moon
+(weakest) out to Pluto (strongest), PvP on (no PvP within 20 km of the station); `--world
 galaxy` is the full generated galaxy. `--training-drones 1` gives each newly
 launched ship a weak Vex drone to practise on (dev only; compose reads
 `EXPANCE_TRAINING_DRONES`, default 0, and `EXPANCE_WORLD`, default alpha).

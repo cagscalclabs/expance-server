@@ -16,7 +16,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from .protocol import GALAXY_SIZE, MAX_BODIES, Body, BodyKind, to_fix
+from .protocol import BODY_NAME_MAX, GALAXY_SIZE, MAX_BODIES, Body, BodyKind, to_fix
 
 MASK32 = 0xFFFFFFFF
 LS = 299_792_458.0                 # metres per light-second (the chart unit)
@@ -78,10 +78,12 @@ class SBody:
     radius: float                  # m
     orbit: Vec | None = None       # planets: the high-orbit point
     name: str = ""                 # a proper name (the alpha world: Earth, Moon...)
+    look: str = ""                 # planets: defaults.PLANET_KINDS entry ("": from the seed)
 
     def wire(self) -> Body:
+        name = self.name if len(self.name) <= BODY_NAME_MAX else ""
         return Body(int(self.kind), to_fix(self.pos[0] / LS), to_fix(self.pos[1] / LS),
-                    to_fix(self.pos[2] / LS), max(1, int(round(self.radius / 1000.0))))
+                    to_fix(self.pos[2] / LS), max(1, int(round(self.radius / 1000.0))), name)
 
     @property
     def arrival(self) -> Vec:
@@ -94,6 +96,7 @@ class Garrison:
     body: int                      # index of the body it guards
     pos: Vec                       # m
     count: int
+    level: float = 1.0             # Vex strength here: hull x level (see Sim.spawn_vex)
 
 
 @dataclass(frozen=True)
@@ -225,10 +228,18 @@ def generate_sector(seed: int, sx: int, sy: int) -> SectorInfo:
     return SectorInfo(sx, sy, seed16, tuple(bodies), tuple(garrisons))
 
 
-# ---- the alpha world: one sector, Earth at its centre ----------------------
-# Real sizes and distances. The Waypoint station is in Earth's high orbit (3
-# radii); the Vex hold the Moon and the two Earth-Moon Trojan points (L4/L5,
-# where faint dust clouds are thought to gather), all ~384 000 km away.
+# ---- the alpha world: one sector, the solar system ---------------------------
+# The Sun at the sector's centre and its planets, the larger moons, Ceres and
+# Pluto at their real sizes and mean distances (circular orbits in the
+# ecliptic plane, tilted by each orbit's inclination), placed where they are
+# on ALPHA_EPOCH from their mean longitudes (J2000 elements, Standish). x
+# points to the vernal equinox, z to the ecliptic north pole. Neptune is ~15
+# 000 ls out and Pluto ~19 700: the sector reaches 32 768.
+#
+# The Waypoint station is in Earth's high orbit (3 radii). The Vex hold the
+# Moon and the two Earth-Moon Trojan points (L4/L5, where faint dust clouds
+# are thought to gather) weakly, and grow stronger the further a world is
+# from Earth (Garrison.level).
 EARTH_R = 6_371e3
 MOON_R = 1_737.4e3
 MOON_DIST = 384_400e3
@@ -236,28 +247,111 @@ SUN_R = 696_000e3
 AU = 149_597_870.7e3
 L_CLOUD_R = 20_000e3               # the Trojan dust clouds' extent
 WORLDS = ("galaxy", "alpha")
+ALPHA_EPOCH_JD = 2461394.5         # 2026-12-20 00:00 UT (the alpha release)
+_J2000 = 2451545.0
+
+# name: (a AU, mean longitude at J2000 deg, deg per Julian century,
+#        inclination deg, ascending node deg, radius km, look)
+PLANETS = {
+    "Mercury": (0.38709927, 252.25032350, 149472.67411175, 7.005, 48.33, 2_439.7, "barren"),
+    "Venus":   (0.72333566, 181.97909950, 58517.81538729, 3.395, 76.68, 6_051.8, "venus"),
+    "Earth":   (1.00000261, 100.46457166, 35999.37244981, 0.0, 0.0, 6_371.0, "terran"),
+    "Mars":    (1.52371034, -4.55343205, 19140.30268499, 1.850, 49.56, 3_389.5, "desert"),
+    "Ceres":   (2.7675, 153.0, 7820.0, 10.59, 80.31, 469.7, "barren"),
+    "Jupiter": (5.20288700, 34.39644051, 3034.74612775, 1.304, 100.47, 69_911.0, "gas_warm"),
+    "Saturn":  (9.53667594, 49.95424423, 1222.49362201, 2.486, 113.66, 58_232.0, "gas_pale"),
+    "Uranus":  (19.18916464, 313.23810451, 428.48202785, 0.773, 74.02, 25_362.0, "gas_cool"),
+    "Neptune": (30.06992276, -55.12002969, 218.45945325, 1.770, 131.78, 24_622.0, "gas_cool"),
+    "Pluto":   (39.48211675, 238.92903833, 145.20780515, 17.14, 110.30, 1_188.3, "ice"),
+}
+# name: (host, distance km, radius km, look); the Moon's place is computed
+MOONS = {
+    "Moon":     ("Earth", 384_400, 1_737.4, "barren"),
+    "Phobos":   ("Mars", 9_376, 11.1, "barren"),
+    "Deimos":   ("Mars", 23_463, 6.2, "barren"),
+    "Io":       ("Jupiter", 421_700, 1_821.6, "ember"),
+    "Europa":   ("Jupiter", 671_034, 1_560.8, "ice"),
+    "Ganymede": ("Jupiter", 1_070_412, 2_634.1, "barren"),
+    "Callisto": ("Jupiter", 1_882_709, 2_410.3, "barren"),
+    "Titan":    ("Saturn", 1_221_870, 2_574.7, "venus"),
+    "Triton":   ("Neptune", 354_759, 1_353.4, "ice"),
+}
+# where the Vex are: body name -> (count, level). The level grows with the
+# distance from Earth: 0.4 at the Moon (much weaker than the 1.0 baseline),
+# 3.0 at Pluto.
+VEX_POSTS = {
+    "Moon": (2, 0.4), "L4 cloud": (2, 0.55), "L5 cloud": (2, 0.55),
+    "Venus": (2, 1.0), "Mars": (3, 1.0), "Mercury": (3, 1.3), "Main belt": (3, 1.5),
+    "Jupiter": (3, 1.8), "Saturn": (3, 2.1), "Uranus": (3, 2.4), "Neptune": (3, 2.7),
+    "Pluto": (3, 3.0),
+}
+
+
+def _heliocentric(a_au: float, l0: float, rate: float, inc: float, node: float) -> Vec:
+    t = (ALPHA_EPOCH_JD - _J2000) / 36525.0
+    lon = math.radians((l0 + rate * t) % 360.0)
+    i, om = math.radians(inc), math.radians(node)
+    u = lon - om                                    # argument of latitude (circular orbit)
+    r = a_au * AU
+    x = r * (math.cos(om) * math.cos(u) - math.sin(om) * math.sin(u) * math.cos(i))
+    y = r * (math.sin(om) * math.cos(u) + math.cos(om) * math.sin(u) * math.cos(i))
+    return (x, y, r * math.sin(u) * math.sin(i))
+
+
+def _add(a: Vec, b: Vec) -> Vec:
+    return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
 
 
 def generate_alpha() -> SectorInfo:
     sx, sy = HOME
-    earth = SBody(BodyKind.PLANET, (0.0, 0.0, 0.0), EARTH_R,
-                  (-HIGH_ORBIT * EARTH_R * 0.8, -HIGH_ORBIT * EARTH_R * 0.6, 0.0), "Earth")
-    # the Sun off to one side (1 AU), lighting Earth's day side for the camera
-    sun = SBody(BodyKind.STAR, (-AU * 0.6, AU * 0.8, AU * 0.02), SUN_R, None, "Sun")
-    a = math.radians(35.0)
-    moon_pos = (MOON_DIST * math.cos(a), MOON_DIST * math.sin(a), MOON_DIST * 0.05)
-    moon = SBody(BodyKind.PLANET, moon_pos, MOON_R, _toward(moon_pos, (0.0, 0.0, 0.0),
-                                                             HIGH_ORBIT * MOON_R), "Moon")
-    l4 = (MOON_DIST * math.cos(a + math.pi / 3), MOON_DIST * math.sin(a + math.pi / 3), 0.0)
-    l5 = (MOON_DIST * math.cos(a - math.pi / 3), MOON_DIST * math.sin(a - math.pi / 3), 0.0)
-    cloud4 = SBody(BodyKind.ASTEROIDS, l4, L_CLOUD_R, None, "L4 cloud")
-    cloud5 = SBody(BodyKind.ASTEROIDS, l5, L_CLOUD_R, None, "L5 cloud")
-    station = SBody(BodyKind.STATION, earth.orbit, STATION_RADIUS, None, "Waypoint")
-    bodies = (sun, earth, station, moon, cloud4, cloud5)
-    garrisons = (Garrison(bodies.index(moon), moon.orbit, 3),
-                 Garrison(bodies.index(cloud4), l4, 2),
-                 Garrison(bodies.index(cloud5), l5, 2))
-    return SectorInfo(sx, sy, mix32(0xA1FA, sx, sy) & 0xFFFF, bodies, garrisons)
+    sun = SBody(BodyKind.STAR, (0.0, 0.0, 0.0), SUN_R, None, "Sun")
+    bodies: list[SBody] = [sun]
+    where: dict[str, int] = {}
+
+    def add(b: SBody) -> SBody:
+        where[b.name] = len(bodies)
+        bodies.append(b)
+        return b
+
+    origin = (0.0, 0.0, 0.0)
+    for name, (a, l0, rate, inc, node, r_km, look) in PLANETS.items():
+        pos = _heliocentric(a, l0, rate, inc, node)
+        r = r_km * 1000.0
+        # high orbit on the day side (the Sun behind a ship arriving there)
+        planet = add(SBody(BodyKind.PLANET, pos, r, _toward(pos, origin, HIGH_ORBIT * r),
+                           name, look))
+        if name == "Earth":
+            earth = planet
+            add(SBody(BodyKind.STATION, earth.orbit, STATION_RADIUS, None, "Waypoint"))
+            # the Moon where it is on the epoch (mean longitude), and the
+            # Trojan points 60 degrees ahead of and behind it
+            d = ALPHA_EPOCH_JD - _J2000
+            a_m = math.radians((218.316 + 13.176396 * d) % 360.0)
+            moon_pos = _add(pos, (MOON_DIST * math.cos(a_m), MOON_DIST * math.sin(a_m),
+                                  MOON_DIST * 0.05))
+            add(SBody(BodyKind.PLANET, moon_pos, MOON_R, _toward(moon_pos, pos, HIGH_ORBIT * MOON_R),
+                      "Moon", "barren"))
+            for tag, da in (("L4 cloud", math.pi / 3), ("L5 cloud", -math.pi / 3)):
+                lp = _add(pos, (MOON_DIST * math.cos(a_m + da), MOON_DIST * math.sin(a_m + da), 0.0))
+                add(SBody(BodyKind.ASTEROIDS, lp, L_CLOUD_R, None, tag))
+        if name == "Ceres":
+            # the main belt's densest stretch, around Ceres
+            off = _toward(pos, origin, -0.02 * AU)
+            add(SBody(BodyKind.ASTEROIDS, off, 3_000_000e3, None, "Main belt"))
+    for name, (host, d_km, r_km, look) in MOONS.items():
+        if name == "Moon":
+            continue
+        h = bodies[where[host]]
+        ang = (mix32(0x3005, sum(map(ord, name))) & 0xFFFF) / 65536.0 * math.tau
+        d = d_km * 1000.0
+        pos = _add(h.pos, (d * math.cos(ang), d * math.sin(ang), 0.0))
+        r = r_km * 1000.0
+        add(SBody(BodyKind.PLANET, pos, r, _toward(pos, h.pos, HIGH_ORBIT * r) if d > HIGH_ORBIT * r * 2
+                  else None, name, look))
+    assert len(bodies) <= MAX_BODIES, len(bodies)
+    garrisons = tuple(Garrison(where[n], bodies[where[n]].arrival, c, lvl)
+                      for n, (c, lvl) in VEX_POSTS.items())
+    return SectorInfo(sx, sy, mix32(0xA1FA, sx, sy) & 0xFFFF, tuple(bodies), garrisons)
 
 
 def _toward(frm: Vec, to: Vec, d: float) -> Vec:

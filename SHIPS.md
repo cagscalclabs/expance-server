@@ -140,6 +140,8 @@ every part, frame and item has one.
 - Cargo is bought and sold at a docked Waypoint station (TRADE / MARKET;
   the client's [y=] Supplies screen). Stations pay back half the price.
 - Cargo is saved with the pilot (`designs.json`) and lost with the ship.
+  So is the ship itself between sessions: where it is and its damage
+  (DESIGN.md, Credits).
   Commissioning a design with less hold space sells the excess at half
   price.
 - A launcher fires from its own magazine (a pod: 4 rounds) until it is
@@ -310,6 +312,15 @@ lasers inside), against the Vex AI. Skill 0.6 means the pilot steers on only
 | 1 v 2, wins / losses / draws | 0 / 9 / 1 | 3 / 7 / 0 | 0 / 10 / 0 | 4 / 5 / 1 |
 
 (Re-run after the dogfighting Vex AI and leading, dodgeable bolts.)
+
+Those are level-1.0 Vex (Venus, Mars). The alpha world's posts scale them
+(`--level`, see DESIGN.md "The alpha world"); a Skiff Patrol, 6 seeds:
+
+| Vex level | 1 v 1 wins | 1 v 2 wins (skill 1.0 / 0.6) |
+|---|---|---|
+| 0.4 (Moon) | 6/6, ~7 s, no damage | 6/6 / 6/6, 84–90 % structure left |
+| 1.0 (Mars) | 6/6, ~13 s | 0/6 / 2/6 |
+| 1.8 (Jupiter) | 4/6 / 5/6, 40–75 s | 1/6 / 0/6 |
 
 Reading it:
 

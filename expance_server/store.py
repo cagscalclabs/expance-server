@@ -94,6 +94,23 @@ class PilotStore:
         self.data[_key(name)] = rec
         self._save()
 
+    def ship(self, name: str) -> dict | None:
+        """The pilot's ship as they left it (Sim.ship_state), or None."""
+        raw = self._record(name).get("ship")
+        return raw if isinstance(raw, dict) else None
+
+    def put_ship(self, name: str, state: dict | None) -> None:
+        """Save (or, None, drop) the ship's state; no write if unchanged."""
+        rec = dict(self._record(name))
+        if rec.get("ship") == state:
+            return
+        if state is None:
+            rec.pop("ship", None)
+        else:
+            rec["ship"] = state
+        self.data[_key(name)] = rec
+        self._save()
+
     def forget(self, name: str) -> None:
         """Drop a pilot's record (design, credits, cargo). An account keeps
         its callsign."""

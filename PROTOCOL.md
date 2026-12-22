@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.10
+# ExpanCE wire protocol, version 1.11
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -24,6 +24,7 @@ here and lands in both repos together.
 | 1.8 | TARGET flag 0x02: follow mode (the autopilot stays on the locked ship at its own turn rate while sensors are above 50 %) |
 | 1.9 | Saved sign-in: TOKENS (a session token and the provider's refresh token) after a sign-in; HELLO sends them back, so a calculator stays signed in across server restarts |
 | 1.10 | Alloys and the ship's workshop: SYSTEMS_OP / SYSTEMS (repair a part from alloy plates in the hold, rebuild it in a better alloy); MARKET items 4–6 (steel, titanium and durasteel plates; durasteel is not sold). A destroyed Vex pays its bounty and salvage plates straight to the killer: credit caches (CONTACTS kind 7, credits reason 4) are no longer sent |
+| 1.11 | SECTOR bodies carry a name (`str`, at most 12 chars; empty = the client names it). The alpha world is the solar system |
 
 ## Transport
 
@@ -74,7 +75,7 @@ Trailing bytes after a known message's fields are ignored.
 
 | type | name   | payload |
 |------|--------|---------|
-| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=10), `str name` (1–16 chars), `u8 s` (0 or 32), `s` bytes session token, `u16 r` (≤ 960), `r` bytes refresh token (printable ASCII, no spaces): the TOKENS of an earlier sign-in to this server, or empty (below) |
+| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=11), `str name` (1–16 chars), `u8 s` (0 or 32), `s` bytes session token, `u16 r` (≤ 960), `r` bytes refresh token (printable ASCII, no spaces): the TOKENS of an earlier sign-in to this server, or empty (below) |
 | 0x02 | PING   | `u16 token` |
 | 0x03 | BYE    | — |
 | 0x10 | INPUT  | `u8 seq`, `u16 controls` (bitfield below), `u16 t`: the client's clock when it sent this (ms, wrapping) |
@@ -351,10 +352,13 @@ it. A client that forgets a server forgets its tokens too.
 u8  sx, u8 sy
 u16 seed
 u8  count           // static bodies, at most 32
-count × { u8 kind, fix32 x, fix32 y, fix32 z, u32 radius_km }
+count × { u8 kind, fix32 x, fix32 y, fix32 z, u32 radius_km, str name }
 ```
 
 Static body kinds: 1 star, 2 planet, 3 station, 4 asteroid field, 5 nebula.
+`name` is at most 12 printable ASCII chars ("Earth", "Waypoint", "Main belt");
+empty means the body has no proper name and the client calls it by kind
+("Planet 2"). A longer name is a protocol error.
 A body's index in this list is what COURSE refers to.
 
 ### STATUS

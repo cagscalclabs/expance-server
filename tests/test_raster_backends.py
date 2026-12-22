@@ -102,6 +102,8 @@ def test_the_gpu_draws_the_same_picture(sprite_calls):
                                                                               b.scale_log2)
         assert np.mean(np.abs(a.alpha - b.alpha)) < 0.01        # the silhouette
         both = (a.alpha > 0) & (b.alpha > 0)
+        if not both.any():          # a speck: nothing both drew to compare
+            continue
         assert np.mean(np.abs(a.rgb - b.rgb)[both]) < 1.0        # the colours
 
 

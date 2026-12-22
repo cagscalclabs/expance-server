@@ -25,6 +25,7 @@ import contextlib
 import copy
 import logging
 import itertools
+import json
 import math
 import random
 from dataclasses import dataclass, field
@@ -240,6 +241,7 @@ BOUNTY_SPREAD = 200               # +- (uniform)
 # salvage from a destroyed Vex, straight into the killer's hold:
 # (alloy, chance, fewest, most) plates
 VEX_SALVAGE = ((Alloy.STEEL, 0.85, 2, 6), (Alloy.DURASTEEL, 0.08, 1, 2))
+VEX_LEVEL_MIN, VEX_LEVEL_MAX = 0.2, 4.0   # garrison levels (galaxy.Garrison.level)
 SAFE_ZONE = 20_000.0              # m around a station: no player-vs-player damage
 VEX_RESPAWN_CLEAR = 100_000.0     # m: one-sector worlds respawn a garrison once no
                                   # player is this close to it
@@ -371,6 +373,7 @@ class Ship:
     ap_warp: float | None = None
     training: bool = False
     practice: bool = False  # a practice drone (booked at a station; see Practice)
+    level: float = 1.0      # Vex: strength of its garrison (galaxy.Garrison.level)
     owner: int = 0          # training/practice drones: the pilot it was spawned for
     post: tuple[int, int, V.Vec] | None = None    # Vex: garrison sector + position
     garrison: tuple[int, int, int] | None = None  # Vex: (sx, sy, body index)
@@ -671,9 +674,19 @@ class Sim:
         return s
 
     def spawn_vex(self, sx: int, sy: int, pos: V.Vec, training: bool = False,
-                  garrison: tuple[int, int, int] | None = None) -> Ship:
+                  garrison: tuple[int, int, int] | None = None, level: float = 1.0) -> Ship:
+        """A Vex. `level` scales its hull (1.0: the standard raider); a weak
+        one (below 1) also carries fewer rockets, and the bounty and salvage
+        for it scale with it."""
         v = self._make_ship(self._alloc_id(), HOSTILE, "Vex drone" if training else "Vex",
                             sx, sy, pos, VEX_DESIGN)
+        level = max(VEX_LEVEL_MIN, min(VEX_LEVEL_MAX, level))
+        if level != 1.0:
+            v.level = level
+            v.hull.scale(level)
+            for w in v.weapons:
+                if w.ammo is not None and level < 1.0:
+                    w.mag = max(1, round(w.mag * level))
         v.training = training
         v.garrison = garrison
         v.post = (sx, sy, pos)
@@ -686,7 +699,8 @@ class Sim:
         r = random.Random(info.seed16 * 977 + gi * 31 + k)
         off = (r.uniform(-1, 1), r.uniform(-1, 1), r.uniform(-0.3, 0.3))
         pos = V.add(g.pos, V.mul(V.norm(off), r.uniform(2000.0, 6000.0)))
-        return self.spawn_vex(info.sx, info.sy, pos, garrison=(info.sx, info.sy, g.body))
+        return self.spawn_vex(info.sx, info.sy, pos, garrison=(info.sx, info.sy, g.body),
+                              level=g.level)
 
     def activate(self, sx: int, sy: int) -> None:
         """Spawn a sector's Vex garrisons the first time anyone comes near."""
@@ -723,8 +737,10 @@ class Sim:
         pos = V.add(station.pos, V.mul(away, station.radius + SPAWN_OFFSET))
         return pos, V.sub(station.pos, pos)
 
-    def launch(self, pid: int, design: Design) -> Ship:
-        """Commission a validated design and put the ship in space."""
+    def launch(self, pid: int, design: Design, saved: dict | None = None) -> Ship:
+        """Commission a validated design and put the ship in space: at the
+        home station, or where and as the pilot left it (`saved`, from
+        ship_state()) if that was this same design."""
         st = self.players[pid]
         validate(design)
         info, _, station = self.galaxy.nearest_station(*HOME)
@@ -734,6 +750,9 @@ class Sim:
         pos = V.add(pos, V.mul(side, (n % 6) * 120.0))
         ship = self._make_ship(pid, PLAYER, st.name, info.sx, info.sy, pos, design)
         ship.frame = V.Frame(facing)
+        resumed = saved is not None and self._restore_ship(ship, saved)
+        if resumed:
+            info = self.galaxy.sector(ship.sx, ship.sy)
         ship.cargo = st.cargo
         self.ships[pid] = ship
         self._fit_cargo(ship, sell=True)
@@ -741,10 +760,122 @@ class Sim:
         self.activate_around(info.sx, info.sy)
         self.send(pid, P.Event(EventKind.LAUNCHED, 0, 0))
         self.send(pid, self.sector_msg(pid))
+        if resumed:
+            self.send(pid, P.Msg(Channel.SYSTEM, "Back where you left off, as you left it."))
         self.assign_mission(pid)
-        if self.training_drones:
+        if self.training_drones and not resumed:
             self._spawn_training(ship)
         return ship
+
+    # ---- the ship between sessions
+    SHIP_STATE_VERSION = 2   # 2: the solar-system alpha map (older saves start fresh)
+
+    def ship_state(self, pid: int, leaving: bool = True) -> dict | None:
+        """What to save of a pilot's ship (JSON-ready): where it is and its
+        damage, magazines and energy. None if there is no ship or it is
+        destroyed (they start at the home station).
+
+        Leaving, a practice is ended first (the ship as it was before it)
+        and a workshop job stopped (a rebuild's plates back in the hold).
+        A periodic save (leaving=False) changes nothing; during a practice
+        it returns the ship as it was before the practice."""
+        s = self.ships.get(pid)
+        st = self.players.get(pid)
+        if s is None or st is None or s.destroyed:
+            return None
+        if leaving:
+            if st.practice is not None:
+                self._end_practice(pid, "cancelled")
+            if st.job is not None:
+                WS.stop(self, s, st)
+        elif st.practice is not None and st.practice.snapshot is not None:
+            hull, shield, cap, weapons, _cargo = st.practice.snapshot
+            return self._state_of(s, hull, shield, cap, weapons)
+        return self._state_of(s, s.hull, s.shield, s.capacitor, s.weapons)
+
+    def _state_of(self, s: Ship, h, shield: float, cap: float, weapons) -> dict:
+        return {
+            "v": self.SHIP_STATE_VERSION,
+            "design": s.design.to_json(),
+            "sector": [s.sx, s.sy],
+            "pos": list(s.pos),
+            "fwd": list(s.frame.fwd),
+            "up": list(s.frame.up),
+            "docked": s.docked,
+            "sections": [[x.structure, x.armor] for x in h.sections],
+            "keel": h.keel,
+            "modules": [[m.section, m.slot, m.hp] for m in h.modules],
+            "mags": [w.mag for w in weapons],
+            "shield": shield,
+            "capacitor": cap,
+        }
+
+    def _restore_ship(self, s: Ship, saved: dict) -> bool:
+        """Put a just-built ship back as ship_state() saved it, if that was
+        the same design and the record makes sense. True if it did."""
+        def num(v, lo, hi):
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+                raise ValueError(v)
+            return min(hi, max(lo, float(v)))
+
+        def vec(v, lim):
+            if not isinstance(v, list) or len(v) != 3:
+                raise ValueError(v)
+            return (num(v[0], -lim, lim), num(v[1], -lim, lim), num(v[2], -lim, lim))
+        try:
+            if not isinstance(saved, dict) or saved.get("v") != self.SHIP_STATE_VERSION:
+                return False
+            if saved.get("design") != json.loads(json.dumps(s.design.to_json())):
+                return False                     # a different ship: a fresh one at home
+            sx, sy = saved["sector"]
+            if not (isinstance(sx, int) and isinstance(sy, int) and self.galaxy.valid(sx, sy)):
+                return False
+            pos = vec(saved["pos"], SECTOR_HALF)
+            fwd, up = vec(saved["fwd"], 2.0), vec(saved["up"], 2.0)
+            if V.length(fwd) < 0.5:
+                return False
+            h = s.hull
+            secs = saved["sections"]
+            if not isinstance(secs, list) or len(secs) != len(h.sections):
+                return False
+            vals = [(num(a, 0.0, x.max_structure), num(b, 0.0, x.max_armor))
+                    for x, (a, b) in zip(h.sections, secs)]
+            keel = num(saved["keel"], 0.0, h.max_keel)
+            hps: dict[int, float] = {}               # index in hull.modules -> hp
+            where = {(m.section, m.slot): i for i, m in enumerate(h.modules)}
+            for row in saved["modules"]:
+                sec, slot, hp = row
+                i = where.get((sec, slot)) if isinstance(sec, int) and isinstance(slot, int) else None
+                if i is not None:
+                    hps[i] = num(hp, 0.0, h.modules[i].max_hp)
+            mags = saved["mags"]
+            shield = num(saved["shield"], 0.0, h.stats.shields)
+            cap = num(saved["capacitor"], 0.0, h.stats.capacitor)
+            docked = saved.get("docked")
+        except (KeyError, TypeError, ValueError) as e:
+            log.info("%s: saved ship not restored (%s: %s)", s.name, type(e).__name__, e)
+            return False
+        if keel <= 0:
+            return False                         # it was a wreck: a fresh one
+        info = self.galaxy.sector(sx, sy)
+        if not (isinstance(docked, int) and 0 <= docked < len(info.bodies)
+                and info.bodies[docked].kind == BodyKind.STATION):
+            docked = None
+        s.sx, s.sy, s.pos = sx, sy, pos
+        s.frame = V.Frame(fwd, up)
+        s.vel, s.set_speed = V.ZERO, 0.0         # back at rest, out of warp
+        s.docked = docked
+        for x, (a, b) in zip(h.sections, vals):
+            x.structure, x.armor, x.heat = a, b, 0.0
+        h.keel = keel
+        for i, hp in hps.items():
+            h.modules[i].hp = hp
+        if isinstance(mags, list) and len(mags) == len(s.weapons):
+            for w, n in zip(s.weapons, mags):
+                if isinstance(n, int) and not isinstance(n, bool):
+                    w.mag = max(0, min(w.mag, n))     # never more than a fresh magazine
+        s.shield, s.capacitor = shield, cap
+        return True
 
     def refit(self, pid: int, design: Design) -> Ship:
         """Rebuild a docked ship to a new design where it sits. Position,
@@ -1727,7 +1858,7 @@ class Sim:
             if dl.sprites is not None and rad >= 2.0:
                 sun = next((x for x in info.bodies if x.kind == BodyKind.STAR), None)
                 light = V.norm(V.sub(sun.pos, b.pos)) if sun is not None else None
-                dl.sphere(D.planet(seed), p[0], p[1], rad, cam, light, obj=obj, fallback=col)
+                dl.sphere(D.planet(seed, b.look), p[0], p[1], rad, cam, light, obj=obj, fallback=col)
             else:
                 dl.disc(p[0], p[1], max(2.0, rad), col)
                 dl.disc(p[0], p[1], max(3.0, rad + 1), Color.LTBLUE, ring=True)
@@ -3073,23 +3204,26 @@ class Sim:
             key = (target.garrison[0], target.garrison[1])
             self.vex_timers.setdefault(key, VEX_RESPAWN_TICKS)
         if killer in self.players:
-            amount = BOUNTY + self.rng.randint(-BOUNTY_SPREAD, BOUNTY_SPREAD)
-            got = self._salvage(killer)
+            amount = round((BOUNTY + self.rng.randint(-BOUNTY_SPREAD, BOUNTY_SPREAD)) * target.level)
+            got = self._salvage(killer, target.level)
             self.pay(killer, amount, CreditReason.BOUNTY,
                      f"Vex destroyed: {amount} cr{got}.")
             self._credit_kill(killer, target)
 
-    def _salvage(self, pid: int) -> str:
+    def _salvage(self, pid: int, level: float = 1.0) -> str:
         """Alloy plates from a Vex wreck into the killer's hold, as far as it
-        has room. Returns the text for the kill message ("" if none)."""
+        has room (more from a stronger Vex: counts times its level, the
+        durasteel chance too). Returns the text for the kill message."""
         s = self.ships.get(pid)
         if s is None:
             return ""
         found, left = [], 0
         for alloy, chance, lo, hi in VEX_SALVAGE:
+            if alloy == Alloy.DURASTEEL:
+                chance = min(0.5, chance * level)
             if self.rng.random() >= chance:
                 continue
-            n = self.rng.randint(lo, hi)
+            n = max(1, round(self.rng.randint(lo, hi) * level))
             item = ALLOYS[alloy].item
             fit = min(n, (self.hold_capacity(s) - cargo_kg(s.cargo)) // ITEMS[item].mass_kg)
             if fit > 0:
@@ -3117,8 +3251,12 @@ class Sim:
             return
 
         def key(g):
+            # the nearest post, weighted by how strong its Vex are (Moon
+            # before the Lagrange clouds, Mars before Jupiter)
             info = self.galaxy.sector(g[0], g[1])
-            return (V.length(self.rel_to(s, g[0], g[1], info.bodies[g[2]].arrival)), g)
+            far = V.length(self.rel_to(s, g[0], g[1], info.bodies[g[2]].arrival))
+            gar = next((x for x in info.garrisons if x.body == g[2]), None)
+            return (far * (gar.level if gar else 1.0), g)
         g = min(posts, key=key)
         need = min(MISSION_MAX_KILLS, posts[g])
         st.mission = Mission((g[0], g[1]), g[2], need)

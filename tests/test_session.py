@@ -295,8 +295,8 @@ def test_ping_pong_before_and_after_welcome():
 
 @pytest.mark.parametrize("hello,reason", [
     (P.Hello(2, 0, "Kai"), P.RejectReason.BAD_VERSION),
-    (P.Hello(1, 9, "Kai"), P.RejectReason.BAD_VERSION),        # old revision
-    (P.Hello(1, 11, "Kai"), P.RejectReason.BAD_VERSION),       # newer revision
+    (P.Hello(1, 10, "Kai"), P.RejectReason.BAD_VERSION),       # old revision
+    (P.Hello(1, 12, "Kai"), P.RejectReason.BAD_VERSION),       # newer revision
     (P.Hello(name=""), P.RejectReason.BAD_NAME),
     (P.Hello(name="x" * 17), P.RejectReason.BAD_NAME),
     (P.Hello(name=" Kai"), P.RejectReason.BAD_NAME),
@@ -834,3 +834,50 @@ def test_systems_op_is_answered_and_rebuilt_alloys_survive_a_rejoin(tmp_path):
         assert s.design.alloy(sec, i) == SH.Alloy.TITANIUM
         assert s.hull.module_at(sec, i) is None or s.hull.module_at(sec, i).alloy == SH.Alloy.TITANIUM
     run(t, data_dir=str(tmp_path))
+
+
+def _player_ship(server):
+    return next(x for x in server.sim.ships.values() if x.is_player)
+
+
+def _damage_and_move(s):
+    s.docked, s.vel = None, V.ZERO
+    s.pos = V.add(s.pos, (5_000_000.0, 0.0, 0.0))
+    s.hull.sections[1].structure *= 0.5
+    s.hull.keel *= 0.8
+    return s.pos, [x.structure for x in s.hull.sections], s.hull.keel
+
+
+def test_the_ship_is_where_and_as_the_pilot_left_it(tmp_path):
+    async def t(server, port):
+        a = await Client.connect(port)
+        await a.play("Kai", WARDEN)
+        pos, hull, keel = _damage_and_move(_player_ship(server))
+        a.send(P.Bye())
+        assert await a.closed()
+        while server.player_count():
+            await asyncio.sleep(0.01)
+        b = await Client.connect(port)
+        seen = await b.play("Kai", WARDEN)
+        s = _player_ship(server)
+        assert V.dist(s.pos, pos) < 1.0 and s.hull.keel == pytest.approx(keel)
+        assert [x.structure for x in s.hull.sections] == pytest.approx(hull, abs=0.5)
+        await b.until(lambda m: isinstance(m, P.Msg) and "left off" in m.text)
+    run(t, data_dir=str(tmp_path))
+
+
+def test_the_ship_survives_a_server_restart(tmp_path):
+    async def first(server, port):
+        a = await Client.connect(port)
+        await a.play("Kai", WARDEN)
+        first.saved = _damage_and_move(_player_ship(server))
+        await asyncio.sleep(0.05)          # still connected when the server stops
+
+    async def second(server, port):
+        b = await Client.connect(port)
+        await b.play("Kai", WARDEN)
+        s = _player_ship(server)
+        pos, hull, keel = first.saved
+        assert V.dist(s.pos, pos) < 1.0 and s.hull.keel == pytest.approx(keel)
+    run(first, data_dir=str(tmp_path))
+    run(second, data_dir=str(tmp_path))

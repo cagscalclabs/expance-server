@@ -19,6 +19,8 @@ from .render_pool import RenderPool, WorldConfig
 from .sprites import SpriteCache
 from .store import PilotStore, account_key
 
+SHIP_SAVE_TICKS = 600   # 60 s: a playing pilot's ship is saved this often (and on leaving)
+
 log = logging.getLogger("expance.session")
 
 IDLE_TIMEOUT = 10.0          # seconds without a complete frame before drop
@@ -499,7 +501,7 @@ class Session:
                      SH.FRAMES[d.frame].name, -charge, st.credits)
             self.send_status(force=True)
             return
-        self.server.sim.launch(self.pid, d)
+        self.server.sim.launch(self.pid, d, self.server.store.ship(self.key))
         self.launched = True
         log.info("%s: %r launched a %s (%+d cr, %d left)", self.peer, self.name,
                  SH.FRAMES[d.frame].name, -charge, st.credits)
@@ -591,6 +593,15 @@ class Session:
         if (sim.ticks + self.pid + 2) % POWER_EVERY == 0:
             self.send(sim.power_msg(self.pid))
         self.save_dirty()
+        if (sim.ticks + self.pid) % SHIP_SAVE_TICKS == 0:
+            self.save_ship(leaving=False)
+
+    def save_ship(self, leaving: bool = True) -> None:
+        """Save where the ship is and its damage, so the pilot comes back
+        to it (leaving: also ends a practice and stops a workshop job)."""
+        if not self.launched or self.pid is None:
+            return
+        self.server.store.put_ship(self.key, self.server.sim.ship_state(self.pid, leaving))
 
     def save_dirty(self) -> None:
         """Save credits, cargo and the design if the sim changed them."""
@@ -730,6 +741,7 @@ class GameServer:
 
     def leave(self, session: Session) -> None:
         if session.pid is not None:
+            session.save_ship()                 # (may put a rebuild's plates back)
             session.save_dirty()                # what changed since the last tick
             st = self.sim.players.get(session.pid)
             if st is not None and st.combat["shots"] + st.combat["hit_by"]:

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Dev tool: headless duels (scripted pilot vs Vex AI) for combat balance.
 
-    python3 tools/balance.py [--seeds 20]
+    python3 tools/balance.py [--seeds 20] [--level 1.0]
 
 Prints win/loss per starter template, 1v1 and 1v2, at two pilot skill levels.
 The scripted pilot keeps its nose on the nearest Vex, fires when aligned, uses
@@ -25,7 +25,7 @@ from expance_server.protocol import Controls  # noqa: E402
 
 
 def duel(template: int, seed: int, nvex: int = 1, dist: float = 4000.0,
-         skill: float = 1.0, max_ticks: int = 3000):
+         skill: float = 1.0, max_ticks: int = 3000, level: float = 1.0):
     sim = S.Sim(Galaxy(7470), seed=seed)
     rng = random.Random(seed)
     pid = sim.add_player("Pilot")
@@ -36,7 +36,7 @@ def duel(template: int, seed: int, nvex: int = 1, dist: float = 4000.0,
         off = V.add(V.mul(me.frame.fwd, dist), (rng.uniform(-1500, 1500),
                                                rng.uniform(-1500, 1500),
                                                rng.uniform(-500, 500)))
-        vs.append(sim.spawn_vex(me.sx, me.sy, V.add(me.pos, off)))
+        vs.append(sim.spawn_vex(me.sx, me.sy, V.add(me.pos, off), level=level))
     for t in range(max_ticks):
         alive = [v for v in vs if v.id in sim.ships]
         if not alive:
@@ -75,12 +75,14 @@ def duel(template: int, seed: int, nvex: int = 1, dist: float = 4000.0,
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--seeds", type=int, default=20)
+    ap.add_argument("--level", type=float, default=1.0,
+                    help="Vex garrison level (Moon 0.4, Mars 1.0, Pluto 3.0)")
     a = ap.parse_args()
     n = a.seeds
     for nvex in (1, 2):
         for tpl in range(len(SH.TEMPLATES)):
             for skill in (1.0, 0.6):
-                res = [duel(tpl, s, nvex, skill=skill) for s in range(n)]
+                res = [duel(tpl, s, nvex, skill=skill, level=a.level) for s in range(n)]
                 w = [r for r in res if r[0] == "win"]
                 lo = [r for r in res if r[0] == "loss"]
                 print(f"1v{nvex} {SH.TEMPLATES[tpl].name:16} skill {skill:.1f}  "

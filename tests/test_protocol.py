@@ -63,11 +63,11 @@ VECTORS = [
      frame(0xA6, bytes([0x03, 5, 0, 0x02, 0x01, 0, 0, 2, 1, 4, 2]) + struct.pack("<H", 300)
            + bytes([87, 1, 1, 4, 0x95, 1, 50, 6, 0x01, 0x02, 2]) + b"Ok")),
     (P.Systems(), frame(0xA6, bytes(14) + bytes([0, 0]))),
-    (P.Sector(128, 9, 0xA1B2, [P.Body(1, 0, -65536, 32768, 700000),
+    (P.Sector(128, 9, 0xA1B2, [P.Body(1, 0, -65536, 32768, 700000, "Earth"),
                                P.Body(3, -1, 2, 3, 1)]),
      frame(0x90, bytes([128, 9, 0xB2, 0xA1, 2])
-           + struct.pack("<BiiiI", 1, 0, -65536, 32768, 700000)
-           + struct.pack("<BiiiI", 3, -1, 2, 3, 1))),
+           + struct.pack("<BiiiI", 1, 0, -65536, 32768, 700000) + bytes([5]) + b"Earth"
+           + struct.pack("<BiiiI", 3, -1, 2, 3, 1) + bytes([0]))),
     (P.Sector(0, 0, 0, []), bytes([0x06, 0x00, 0x90, 0, 0, 0, 0, 0])),
     (P.Status(0x0203, 4, 5, 65536, -32768, 7, 64, 0x2D, 300, 250, 89_937_737, 23, 60, 19,
               70, 255, 99, SECS, 0,
@@ -273,6 +273,16 @@ def test_count_limits_on_encode():
         P.encode(P.Sector(0, 0, 0, [P.Body(1, 0, 0, 0, 1)] * 33))
     P.encode(P.Contacts([P.Contact(i, 1, 0, 0, 0, 0, 0, 0) for i in range(P.MAX_CONTACTS)]))
     assert len(P.encode(P.Sector(0, 0, 0, [P.Body(1, 0, 0, 0, 1)] * 32))) <= P.MAX_FRAME + 2
+    named = P.Body(1, 0, 0, 0, 1, "x" * P.BODY_NAME_MAX)
+    assert len(P.encode(P.Sector(0, 0, 0, [named] * 32))) <= P.MAX_FRAME + 2
+
+
+def test_sector_body_names_are_bounded():
+    long = P.encode(P.Sector(0, 0, 0, [P.Body(1, 0, 0, 0, 1, "x" * 20)]))
+    assert P.decode(0x90, long[3:]).bodies[0].name == "x" * P.BODY_NAME_MAX   # cut to fit
+    bad = bytes([0, 0, 0, 0, 1]) + bytes(17) + bytes([P.BODY_NAME_MAX + 1]) + b"x" * 13
+    with pytest.raises(P.ProtocolError):
+        P.decode(0x90, bad)
 
 
 def test_unknown_type():
@@ -305,7 +315,7 @@ def test_frame_too_long():
 # ---- 1.1+ specifics ---------------------------------------------------------
 
 def test_version_constants():
-    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 10)
+    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 11)
     assert (P.Hello(name="x").major, P.Hello(name="x").minor) == P.PROTO_VERSION
 
 

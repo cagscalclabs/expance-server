@@ -148,6 +148,8 @@ class FlatLook:
 
 
 PLANET_KINDS = ("terran", "desert", "gas", "ice", "ember", "verdant")
+# looks only named bodies use (galaxy.SBody.look): the solar system
+NAMED_KINDS = ("barren", "venus", "gas_warm", "gas_cool", "gas_pale")
 TEX_W, TEX_H = 256, 128
 
 
@@ -174,10 +176,12 @@ def _planet_tex(kind: str, seed: int) -> np.ndarray:
         col = col * (0.75 + 0.25 * cr[..., None])
         cap = alat > 0.88
         col[cap] = col[cap] * 0.4 + 140
-    elif kind == "gas":
+    elif kind in ("gas", "gas_warm", "gas_cool", "gas_pale"):
         warp = fbm(d * np.array([2.0, 2.0, 1.0]) * 2.5, seed, 5)
         band = np.sin(lat * (9 + seed % 5) + warp * 5.0) * 0.5 + 0.5
-        warm = seed % 2 == 0
+        warm = kind in ("gas_warm", "gas_pale") or (kind == "gas" and seed % 2 == 0)
+        if kind == "gas_pale":                              # Saturn: soft butterscotch
+            band = band * 0.6 + 0.2
         stops = ([(0.0, (120, 70, 40)), (0.35, (200, 140, 90)), (0.6, (235, 205, 160)),
                   (0.8, (180, 110, 70)), (1.0, (240, 225, 200))] if warm else
                  [(0.0, (40, 70, 120)), (0.35, (90, 140, 190)), (0.6, (190, 215, 235)),
@@ -188,6 +192,17 @@ def _planet_tex(kind: str, seed: int) -> np.ndarray:
         dd = ((lon - c_lon + math.pi) % (2 * math.pi) - math.pi) ** 2 / 0.09 + (lat - c_lat) ** 2 / 0.012
         storm = np.clip(1.2 - dd, 0, 1)[..., None]
         col = col * (1 - storm) + np.array((230, 120, 80) if warm else (240, 250, 255)) * storm
+    elif kind == "barren":                                  # grey, cratered (the Moon)
+        n = fbm(d * 2.6, seed, 5)
+        col = _ramp(n, [(0.2, (70, 70, 72)), (0.5, (125, 123, 120)), (0.8, (185, 182, 176))])
+        cr = ridged(d * 6, seed + 3, 4)
+        col = col * (0.7 + 0.3 * cr[..., None])
+        maria = fbm(d * 1.3, seed + 17, 3) < 0.42
+        col[maria] = col[maria] * 0.6
+    elif kind == "venus":                                   # thick pale-yellow cloud
+        warp = fbm(d * 2.0, seed, 4)
+        band = np.sin(lat * 5 + warp * 4.0) * 0.5 + 0.5
+        col = _ramp(band, [(0.0, (190, 160, 100)), (0.5, (230, 205, 150)), (1.0, (245, 230, 190))])
     elif kind == "ice":
         n = fbm(d * 2.5, seed, 5)
         col = _ramp(n, [(0.2, (150, 190, 215)), (0.5, (205, 228, 240)), (0.8, (245, 250, 255))])
@@ -212,12 +227,16 @@ def _planet_tex(kind: str, seed: int) -> np.ndarray:
 
 
 ATMOSPHERE = {"terran": (110, 170, 255), "desert": (240, 170, 110), "gas": (230, 210, 180),
-              "ice": (190, 230, 255), "ember": None, "verdant": (120, 230, 210)}
+              "ice": (190, 230, 255), "ember": None, "verdant": (120, 230, 210),
+              "barren": None, "venus": (250, 225, 160), "gas_warm": (230, 210, 180),
+              "gas_cool": (170, 210, 240), "gas_pale": (240, 220, 170)}
 
 
 @lru_cache(maxsize=48)
-def planet(seed: int) -> SphereLook:
-    kind = PLANET_KINDS[seed % len(PLANET_KINDS)]
+def planet(seed: int, kind: str = "") -> SphereLook:
+    """A planet's look: `kind` (PLANET_KINDS or NAMED_KINDS) or one from the seed."""
+    if kind not in ATMOSPHERE:
+        kind = PLANET_KINDS[seed % len(PLANET_KINDS)]
     return SphereLook(f"planet:{kind}:{seed}", _planet_tex(kind, seed), ATMOSPHERE[kind])
 
 
