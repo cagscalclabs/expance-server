@@ -4,13 +4,15 @@ rebuilds the crew does in flight, one job at a time, out of the cargo hold.
 * Repair: a module back toward full hit points, 1 point per
   REPAIR_S_PER_POINT; an armor plate's row repairs its section's armor the
   same way; the "hull" row (section structure and keel) HULL_POINTS_PER_S.
-  Paid in plates of the part's own alloy (the hull: steel): a repair from
-  nothing to full costs REPAIR_SHARE of a rebuild.
-* Build: a part rebuilt in a better alloy (steel < titanium < durasteel).
-  The plates (ships.build_plates) come out of the hold when it starts; it
-  takes BUILD_S_PER_TONNE per tonne of the part, STATION_SPEEDUP times
-  faster docked or near a station. The part keeps working meanwhile and
-  comes back at full strength in its new alloy.
+  Paid in plates of the part's own alloy (the hull: the frame's alloy): a
+  repair from nothing to full costs REPAIR_SHARE of a rebuild.
+* Build: a part, or the hull frame, rebuilt in a better alloy (steel <
+  titanium < durasteel). The plates (ships.build_plates, ships.hull_plates)
+  come out of the hold when it starts; it takes BUILD_S_PER_TONNE per tonne
+  of the part (of the empty frame), STATION_SPEEDUP times faster docked or
+  near a station. The part keeps working meanwhile and comes back at full
+  strength in its new alloy; a rebuilt frame comes back with every
+  section's structure and the keel whole.
 
 Nothing progresses during a fight (Fight in fights.py); docked, the station
 repairs everything itself, so only builds run there.
@@ -23,8 +25,8 @@ from typing import TYPE_CHECKING
 from . import protocol as P
 from . import vec as V
 from .protocol import Channel
-from .ships import (ALLOYS, ARMOR_PER_PLATE, PARTS, REPAIR_SHARE, SECTION_NAMES, Alloy,
-                    PartId, build_plates)
+from .ships import (ALLOYS, ARMOR_PER_PLATE, FRAMES, PARTS, REPAIR_SHARE, SECTION_NAMES,
+                    PartId, build_plates, hull_plates)
 
 if TYPE_CHECKING:
     from .sim import PlayerState, Ship, Sim
@@ -32,7 +34,7 @@ if TYPE_CHECKING:
 TICK = 0.1
 REPAIR_S_PER_POINT = 5.0      # s per module (or armor) point
 HULL_POINTS_PER_S = 1.0       # structure / keel points per s
-HULL_PLATE_POINTS = 10.0      # hull points per steel plate
+HULL_PLATE_POINTS = 10.0      # hull points per plate, times the frame alloy's strength
 BUILD_S_PER_TONNE = 20.0      # s per tonne of the part, in open space
 STATION_SPEEDUP = 4.0         # docked, or within STATION_NEAR of a station
 STATION_NEAR = 50_000.0       # m
@@ -82,7 +84,7 @@ def _deficit(s: Ship, section: int, slot: int) -> tuple[float, float]:
     if section == HULL:
         miss = h.max_keel - h.keel + sum(st.max_structure - max(0.0, st.structure)
                                         for st in h.sections)
-        return max(0.0, miss), HULL_PLATE_POINTS
+        return max(0.0, miss), HULL_PLATE_POINTS * ALLOYS[s.design.hull_alloy].strength
     part = _part(s, section, slot)
     alloy = s.design.alloy(section, slot)
     if part == PartId.ARMOR:
@@ -132,6 +134,20 @@ def _say(sim: Sim, s: Ship, text: str) -> None:
     sim.send(s.id, P.Msg(Channel.SYSTEM, text))
 
 
+def _plates(s: Ship, section: int, slot: int) -> int:
+    """Plates a rebuild of that row takes."""
+    if section == HULL:
+        return hull_plates(s.design.frame)
+    return build_plates(_part(s, section, slot))
+
+
+def _tonnes(s: Ship, section: int, slot: int) -> float:
+    """What a rebuild of that row works through (its time scales with it)."""
+    if section == HULL:
+        return FRAMES[s.design.frame].mass
+    return PARTS[_part(s, section, slot)].mass
+
+
 def build_seconds(sim: Sim, s: Ship, part: int) -> float:
     base = PARTS[part].mass * BUILD_S_PER_TONNE
     return base / STATION_SPEEDUP if near_station(sim, s) else base
@@ -145,7 +161,7 @@ def stop(sim: Sim, s: Ship, st: PlayerState, text: str | None = None) -> None:
     st.job = None
     if job.kind == BUILD:
         item = ALLOYS[job.alloy].item
-        s.cargo[item] = s.cargo.get(item, 0) + build_plates(_part(s, job.section, job.slot))
+        s.cargo[item] = s.cargo.get(item, 0) + _plates(s, job.section, job.slot)
         sim._cargo_changed(s)
     if text:
         _say(sim, s, text)
@@ -175,27 +191,30 @@ def start(sim: Sim, s: Ship, st: PlayerState, op: int, section: int, slot: int,
         miss, _ = _deficit(s, section, slot)
         if miss <= 0:
             return "Nothing to repair."
-        pay = Alloy.STEEL if section == HULL else s.design.alloy(section, slot)
+        pay = s.design.hull_alloy if section == HULL else s.design.alloy(section, slot)
         if s.cargo.get(ALLOYS[pay].item, 0) <= 0:
             return f"Needs {ALLOYS[pay].name.lower()} plates in the hold."
         stop(sim, s, st)
         st.job = Job(REPAIR, section, slot, pay)
         return f"Repairing {_name(s, section, slot)}."[:60]
     if op == OP_BUILD:
-        if section == HULL:
-            return "The hull frame is steel."
         if alloy not in ALLOYS:
             return "Unknown alloy."
-        if alloy <= s.design.alloy(section, slot):
-            return f"Already {ALLOYS[s.design.alloy(section, slot)].name.lower()} or better."
-        n = build_plates(part)
+        if section == HULL:
+            slot = 0
+        have = s.design.hull_alloy if section == HULL else s.design.alloy(section, slot)
+        if alloy <= have:
+            return f"Already {ALLOYS[have].name.lower()} or better."
+        n = _plates(s, section, slot)
         if s.cargo.get(ALLOYS[alloy].item, 0) < n:
             return f"Needs {n} {ALLOYS[alloy].name.lower()} plates."
         stop(sim, s, st)
         _take_plate(s, alloy, n)
         sim._cargo_changed(s)
-        st.job = Job(BUILD, section, slot, alloy, need=PARTS[part].mass * BUILD_S_PER_TONNE)
-        return f"Rebuilding in {ALLOYS[alloy].name.lower()}: {n} plates."
+        st.job = Job(BUILD, section, slot, alloy,
+                     need=_tonnes(s, section, slot) * BUILD_S_PER_TONNE)
+        return f"Rebuilding {'the hull ' if section == HULL else ''}in " \
+               f"{ALLOYS[alloy].name.lower()}: {n} plates."[:60]
     return "Unknown order."
 
 
@@ -219,9 +238,14 @@ def step(sim: Sim, s: Ship, st: PlayerState) -> None:
         job.done += TICK * (STATION_SPEEDUP if near_station(sim, s) else 1.0)
         if job.done >= job.need:
             what = _name(s, job.section, job.slot)
-            d = s.design.with_alloy(job.section, job.slot, job.alloy)
-            s.design = d
-            s.hull.rebuild(d, job.section, job.slot)
+            if job.section == HULL:
+                d = s.design.with_hull_alloy(job.alloy)
+                s.design = d
+                s.hull.rebuild_hull(d)
+            else:
+                d = s.design.with_alloy(job.section, job.slot, job.alloy)
+                s.design = d
+                s.hull.rebuild(d, job.section, job.slot)
             st.job = None
             st.design_dirty = True
             _say(sim, s, f"Rebuilt {what} in {ALLOYS[job.alloy].name.lower()}."[:60])
@@ -281,7 +305,10 @@ def systems_msg(sim: Sim, pid: int, text: str = "") -> P.Systems:
     return P.Systems(flags, plates, job.kind if job else 0, job.section if job else 0,
                      job.slot if job else 0, job.alloy if job else 0,
                      min(0xFFFF, round(left)), round(100 * have / full) if full else 0,
-                     rows, text)
+                     rows, text, hull_alloy=s.design.hull_alloy,
+                     hull_plates=min(0xFFFF, hull_plates(s.design.frame)),
+                     hull_build_s=min(0xFFFF, round(_tonnes(s, HULL, 0) * BUILD_S_PER_TONNE
+                                                    / speed)))
 
 
 __all__ = ["Job", "start", "step", "stop", "systems_msg"]

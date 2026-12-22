@@ -351,11 +351,24 @@ ALLOYS: dict[int, AlloySpec] = {
 ALLOY_SHARE = 0.2             # of a module's mass is its alloy structure
 PLATES_PER_TONNE = 2          # plates to (re)build a module, per tonne of it
 REPAIR_SHARE = 0.25           # repairing from 0 to full costs this much of a rebuild
+HULL_PLATES_PER_TONNE = 0.5   # plates to rebuild the hull frame, per tonne of the empty frame
 
 
 def build_plates(part: int) -> int:
     """Plates of any alloy to build (or rebuild) one of this part."""
     return max(1, round(PARTS[part].mass * PLATES_PER_TONNE))
+
+
+def hull_plates(frame: int) -> int:
+    """Plates to rebuild a hull frame in another alloy."""
+    return max(1, round(FRAMES[frame].mass * HULL_PLATES_PER_TONNE))
+
+
+def alloy_mass(mass: float, alloy: int = Alloy.STEEL) -> float:
+    """Tonnes of something `mass` t in steel, built in `alloy` instead: the
+    alloy's density changes its structural share (ALLOY_SHARE)."""
+    a = ALLOYS.get(alloy, ALLOYS[Alloy.STEEL])
+    return mass * (1.0 - ALLOY_SHARE + ALLOY_SHARE * a.density)
 
 
 def resist(alloy: int, kind: str) -> float:
@@ -366,8 +379,7 @@ def resist(alloy: int, kind: str) -> float:
 
 def part_mass(part: int, alloy: int = Alloy.STEEL) -> float:
     """Tonnes: the alloy's density changes the structural share."""
-    a = ALLOYS.get(alloy, ALLOYS[Alloy.STEEL])
-    return PARTS[part].mass * (1.0 - ALLOY_SHARE + ALLOY_SHARE * a.density)
+    return alloy_mass(PARTS[part].mass, alloy)
 
 
 # what each launcher fires (and reloads from the hold)
@@ -433,6 +445,7 @@ class Design:
     slots: tuple[tuple[int, ...], ...]   # 6 tuples, part id or 0 per slot
     # the alloy of each slot's part (same shape as slots); None = all steel
     alloys: tuple[tuple[int, ...], ...] | None = None
+    hull_alloy: int = Alloy.STEEL        # the frame's (structure and keel)
 
     def parts(self):
         """Yield (section, slot index, Part) for every filled slot."""
@@ -455,7 +468,10 @@ class Design:
         rows[s][i] = int(alloy)
         out = tuple(tuple(r) for r in rows)
         return Design(self.frame, self.slots,
-                      None if not any(a for r in out for a in r) else out)
+                      None if not any(a for r in out for a in r) else out, self.hull_alloy)
+
+    def with_hull_alloy(self, alloy: int) -> "Design":
+        return Design(self.frame, self.slots, self.alloys, int(alloy))
 
     def count(self, pid: int) -> int:
         return sum(1 for row in self.slots for p in row if p == pid)
@@ -467,6 +483,8 @@ class Design:
         out = {"frame": int(self.frame), "slots": [list(r) for r in self.slots]}
         if self.alloys is not None:
             out["alloys"] = [list(r) for r in self.alloys]
+        if self.hull_alloy:
+            out["hull_alloy"] = int(self.hull_alloy)
         return out
 
     @classmethod
@@ -479,15 +497,20 @@ class Design:
             alloys = tuple(tuple(int(a) if int(a) in ALLOYS else 0 for a in r) for r in raw)
             if not any(a for r in alloys for a in r):
                 alloys = None
-        return cls(int(d["frame"]), slots, alloys)
+        hull = d.get("hull_alloy", 0)
+        hull = hull if isinstance(hull, int) and not isinstance(hull, bool) \
+            and hull in ALLOYS else Alloy.STEEL
+        return cls(int(d["frame"]), slots, alloys, hull)
 
 
 def carry_alloys(old: Design | None, new: Design) -> Design:
     """`new` with the alloys of `old` wherever the same part stays in the
-    same slot (a refit keeps what was built; new parts are steel)."""
+    same slot, and the hull frame's if it is the same frame (a refit keeps
+    what was built; new parts and a new frame are steel)."""
+    hull = old.hull_alloy if old is not None and old.frame == new.frame else Alloy.STEEL
+    d = Design(new.frame, new.slots, None, hull)
     if old is None or old.alloys is None:
-        return Design(new.frame, new.slots)
-    d = Design(new.frame, new.slots)
+        return d
     for s, row in enumerate(new.slots):
         for i, pid in enumerate(row):
             if pid and s < len(old.slots) and i < len(old.slots[s]) \
@@ -563,7 +586,7 @@ def derive(d: Design) -> Stats:
     st = Stats(price=f.cost, mass=f.mass, armor=[f.base_armor] * NSECT,
                capacitor=f.capacitor)
     thrust = 0.0
-    mass = float(f.mass)
+    mass = alloy_mass(f.mass, d.hull_alloy)
     for sec, i, p in d.parts():
         a = d.alloy(sec, i)
         st.price += p.cost

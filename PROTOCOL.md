@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.11
+# ExpanCE wire protocol, version 1.12
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -25,6 +25,7 @@ here and lands in both repos together.
 | 1.9 | Saved sign-in: TOKENS (a session token and the provider's refresh token) after a sign-in; HELLO sends them back, so a calculator stays signed in across server restarts |
 | 1.10 | Alloys and the ship's workshop: SYSTEMS_OP / SYSTEMS (repair a part from alloy plates in the hold, rebuild it in a better alloy); MARKET items 4–6 (steel, titanium and durasteel plates; durasteel is not sold). A destroyed Vex pays its bounty and salvage plates straight to the killer: credit caches (CONTACTS kind 7, credits reason 4) are no longer sent |
 | 1.11 | SECTOR bodies carry a name (`str`, at most 12 chars; empty = the client names it). The alpha world is the solar system |
+| 1.12 | The hull frame has an alloy too: SYSTEMS carries the hull row's `hull_alloy`, `hull_plates` and `hull_build_s` after `hull`, and SYSTEMS_OP op 2 (rebuild) takes section 0xFF. Hull repairs are paid in the frame's alloy |
 
 ## Transport
 
@@ -704,6 +705,9 @@ u8  job             // 0 none, 1 repair, 2 rebuild
 u8  job_section, job_slot, job_alloy   // what it works on (section 0xFF: the hull)
 u16 job_left        // s, estimate
 u8  hull            // 0..100 %: section structure and keel together
+u8  hull_alloy      // the frame's alloy (0 steel, 1 titanium, 2 durasteel)
+u16 hull_plates     // plates of the new alloy a frame rebuild takes
+u16 hull_build_s    // s a frame rebuild would take from here
 u8  count           // <= 24
 count × { u8 section, u8 slot, u8 part, u8 alloy, u8 health, u8 plates,
           u16 build_s }
@@ -719,19 +723,28 @@ SHIPS.md. A row is one fitted part: its `part` id (PARTS), `alloy`, `health`
 new alloy a rebuild takes) and `build_s` (how long a rebuild would take from
 here). Refitting keeps the alloy of every part that stays in its slot.
 
+The **hull frame** (section structure and keel) has an alloy of its own,
+`hull_alloy`, and is the hull row, section 0xFF (`slot` is ignored). Its
+strength scales every section's structure and the keel, and its resistances
+scale what structure and keel lose to each kind of damage. Its density
+changes the frame's mass. `hull_plates` and `hull_build_s` are what a frame
+rebuild takes. Refitting keeps the frame's alloy if the frame stays the
+same; a new frame is steel.
+
 The ship runs one job at a time:
 
 * **Repair** (op 1) mends the part 1 hit point (or armor point) per 5 s,
   paid in plates of the part's own alloy as it goes; the hull row (section
-  0xFF) mends structure and keel 1 point/s for one steel plate per 10
-  points. It stops when the part is whole or the plates run out. Docked,
+  0xFF) mends structure and keel 1 point/s, paid in plates of the frame's
+  alloy, 10 points per plate times the alloy's strength. It stops when the part is whole or the plates run out. Docked,
   repair is refused: the station repairs the ship itself.
-* **Rebuild** (op 2) remakes the part in a better alloy (a higher number
-  only). The plates come out of the hold when it starts and go back if the
+* **Rebuild** (op 2) remakes the part, or the hull frame (section 0xFF), in
+  a better alloy (a higher number only). The plates come out of the hold when it starts and go back if the
   job is stopped (op 3) before it finishes. It takes 20 s per tonne of the
-  part, 4 times faster docked or within 50 km of a station. The part keeps
-  working meanwhile and comes back whole in its new alloy, which is saved
-  with the ship's design.
+  part (of the empty frame), 4 times faster docked or within 50 km of a
+  station. The part keeps working meanwhile and comes back whole in its new
+  alloy, which is saved with the ship's design. A rebuilt frame comes back
+  with every section's structure and the keel whole.
 
 During a fight (`flags` 0x01) jobs pause, and repair and rebuild are refused.
 A refused or finished order says why in `text`; the server also reports

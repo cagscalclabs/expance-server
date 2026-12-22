@@ -295,8 +295,8 @@ def test_ping_pong_before_and_after_welcome():
 
 @pytest.mark.parametrize("hello,reason", [
     (P.Hello(2, 0, "Kai"), P.RejectReason.BAD_VERSION),
-    (P.Hello(1, 10, "Kai"), P.RejectReason.BAD_VERSION),       # old revision
-    (P.Hello(1, 12, "Kai"), P.RejectReason.BAD_VERSION),       # newer revision
+    (P.Hello(1, 11, "Kai"), P.RejectReason.BAD_VERSION),       # old revision
+    (P.Hello(1, 13, "Kai"), P.RejectReason.BAD_VERSION),       # newer revision
     (P.Hello(name=""), P.RejectReason.BAD_NAME),
     (P.Hello(name="x" * 17), P.RejectReason.BAD_NAME),
     (P.Hello(name=" Kai"), P.RejectReason.BAD_NAME),

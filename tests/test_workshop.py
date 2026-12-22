@@ -1,4 +1,4 @@
-"""Alloys and the ship's workshop (protocol 1.10, SYSTEMS / SYSTEMS_OP)."""
+"""Alloys and the ship's workshop (protocol 1.10, SYSTEMS / SYSTEMS_OP; the hull frame 1.12)."""
 import pytest
 
 from expance_server import protocol as P
@@ -280,3 +280,90 @@ def test_bad_orders_are_harmless(world):
         m = world.systems(pid, op, sec, slot, alloy)
         assert isinstance(m, P.Systems) and m.text
     assert world.players[pid].job is None
+
+
+# ---- the hull frame -----------------------------------------------------------
+
+def test_the_hull_frames_alloy_sets_structure_keel_and_mass():
+    f = SH.FRAMES[PATROL.frame]
+    steel, ti = Hull(PATROL), Hull(PATROL.with_hull_alloy(Alloy.TITANIUM))
+    assert steel.sections[0].max_structure == f.structure and steel.max_keel == f.keel
+    assert ti.sections[0].max_structure == pytest.approx(f.structure * 1.3)
+    assert ti.max_keel == pytest.approx(f.keel * 1.3)
+    assert SH.derive(PATROL.with_hull_alloy(Alloy.TITANIUM)).mass < SH.derive(PATROL).mass
+
+
+@pytest.mark.parametrize("kind,dmg", [("thermal", Damage(thermal=200)),
+                                      ("kinetic", Damage(kinetic=200))])
+def test_the_hull_frames_alloy_resists_structure_damage(kind, dmg):
+    """Same hit, stripped section: the durasteel frame loses kinetic x0.65 of
+    what steel loses, thermal x1.05 (each relative to its own strength)."""
+    lost = {}
+    for a in (Alloy.STEEL, Alloy.DURASTEEL):
+        h = Hull(PATROL.with_hull_alloy(a))
+        sec = h.sections[SH.Section.FORE]
+        sec.armor = 0.0
+        before = sec.structure + h.keel
+        h.apply(SH.Section.FORE, dmg.scaled(0.05))
+        lost[a] = before - sec.structure - h.keel
+    assert lost[Alloy.DURASTEEL] == pytest.approx(
+        lost[Alloy.STEEL] * SH.resist(Alloy.DURASTEEL, kind))
+
+
+def test_a_refit_keeps_the_frames_alloy_only_on_the_same_frame():
+    d = PATROL.with_hull_alloy(Alloy.TITANIUM)
+    same = SH.Design(d.frame, d.slots)
+    assert SH.carry_alloys(d, same).hull_alloy == Alloy.TITANIUM
+    other = SH.TEMPLATES[3].design
+    assert other.frame != d.frame
+    assert SH.carry_alloys(d, SH.Design(other.frame, other.slots)).hull_alloy == Alloy.STEEL
+    assert SH.Design.from_json(d.to_json()) == d
+    assert "hull_alloy" not in PATROL.to_json()                       # steel: as before
+    assert SH.Design.from_json({**d.to_json(), "hull_alloy": 9}).hull_alloy == Alloy.STEEL
+
+
+def test_the_hull_frame_is_rebuilt_whole_and_saved(world):
+    pid, s = far(world)
+    st = world.players[pid]
+    n = SH.hull_plates(PATROL.frame)
+    m = world.systems(pid)
+    assert (m.hull_alloy, m.hull_plates) == (Alloy.STEEL, n)
+    need = SH.FRAMES[PATROL.frame].mass * WS.BUILD_S_PER_TONNE
+    assert m.hull_build_s == round(need)
+    s.cargo[ItemId.TITANIUM] = n - 1
+    assert f"Needs {n}" in world.systems(pid, WS.OP_BUILD, WS.HULL, 0, Alloy.TITANIUM).text
+    s.cargo[ItemId.TITANIUM] = n
+    m = world.systems(pid, WS.OP_BUILD, WS.HULL, 0, Alloy.TITANIUM)
+    assert m.job == WS.BUILD and m.job_section == WS.HULL and ItemId.TITANIUM not in s.cargo
+    s.hull.sections[0].structure = 5.0
+    st.design_dirty = False
+    run(world, round(need * TICKS_PER_S) + 1)
+    assert s.design.hull_alloy == Alloy.TITANIUM and st.job is None and st.design_dirty
+    assert s.hull.sections[0].structure == s.hull.sections[0].max_structure \
+        == pytest.approx(SH.FRAMES[PATROL.frame].structure * 1.3)
+    assert world.systems(pid).hull_alloy == Alloy.TITANIUM
+    assert "already" in world.systems(pid, WS.OP_BUILD, WS.HULL, 0, Alloy.TITANIUM).text.lower()
+
+
+def test_stopping_a_frame_rebuild_refunds_its_plates(world):
+    pid, s = far(world)
+    n = SH.hull_plates(PATROL.frame)
+    s.cargo[ItemId.TITANIUM] = n
+    world.systems(pid, WS.OP_BUILD, WS.HULL, 0, Alloy.TITANIUM)
+    run(world, 10)
+    assert world.systems(pid, WS.OP_STOP).job == 0
+    assert s.cargo[ItemId.TITANIUM] == n and s.design.hull_alloy == Alloy.STEEL
+
+
+def test_hull_repairs_are_paid_in_the_frames_alloy(world):
+    pid, s = far(world)
+    s.design = s.design.with_hull_alloy(Alloy.TITANIUM)
+    s.hull.rebuild_hull(s.design)
+    s.hull.sections[0].structure -= 10
+    s.cargo[ItemId.STEEL] = 5
+    assert "titanium" in world.systems(pid, WS.OP_REPAIR, WS.HULL, 0).text.lower()
+    s.cargo[ItemId.TITANIUM] = 1
+    world.systems(pid, WS.OP_REPAIR, WS.HULL, 0)
+    run(world, 10 * TICKS_PER_S + 1)
+    assert s.hull.sections[0].structure == s.hull.sections[0].max_structure   # 13 pts/plate
+    assert ItemId.TITANIUM not in s.cargo and s.cargo[ItemId.STEEL] == 5

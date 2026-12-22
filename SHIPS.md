@@ -265,10 +265,19 @@ No weapon fires in warp, and warp needs 1 s after the last shot.
 
 ### Alloys
 
-Every part is built from an alloy; a new ship is all steel. `ships.py
-ALLOYS`. Strength scales a module's hit points and an armor plate's armor;
-the three resistances multiply the damage of that kind that reaches a module
-(lower is better); density scales the alloy share (20 %) of the part's mass.
+Every part, and the hull frame, is built from an alloy; a new ship is all
+steel. `ships.py ALLOYS`. Strength scales a module's hit points and an armor
+plate's armor; the three resistances multiply the damage of that kind that
+reaches a module (lower is better); density scales the alloy share (20 %) of
+the part's mass.
+
+The **hull frame's** alloy (`Design.hull_alloy`) works the same way on the
+frame: strength scales every section's structure and the keel, the
+resistances scale what structure and keel lose to each kind of damage (the
+modules in a struck section are still hit by the damage as it arrived), and
+density scales 20 % of the empty frame's mass. A titanium Skiff frame has
+52 structure per section and a 91 keel, takes 75 % of laser damage to them,
+and weighs 55 t instead of 60.
 
 | Alloy | Strength | Thermal | Kinetic | Explosive | Density | Real-life basis |
 |---|---|---|---|---|---|---|
@@ -281,13 +290,20 @@ the three resistances multiply the damage of that kind that reaches a module
 
 - **Repair** a part 1 point per 5 s, paid in plates of its own alloy: a
   repair from nothing to full costs a quarter of a rebuild. The hull row
-  (structure and keel) mends 1 point/s for one steel plate per 10 points.
+  (structure and keel) mends 1 point/s for one plate of the frame's alloy
+  per 10 × its strength points.
   Docked, the station repairs instead.
 - **Rebuild** a part in a better alloy (steel < titanium < durasteel): 2
   plates per tonne of the part, taken when it starts and refunded if it is
   stopped; 20 s per tonne, 4× faster docked or within 50 km of a station.
   The part keeps working and comes back whole. Refits keep the alloy of
   every part that stays in its slot; the design (with alloys) is saved.
+- **Rebuild the hull frame** in a better alloy: 1 plate per 2 tonnes of the
+  empty frame (Skiff 30, Corvette 70), 20 s per tonne (Skiff 20 min,
+  Corvette about 47 min; 4× faster at a station). Every section's structure
+  and the keel come back whole. A refit to the same frame keeps its alloy;
+  a new frame is steel, and the old one is bought back at the usual half of
+  its steel price.
 - Jobs pause during a fight.
 
 ### Repair

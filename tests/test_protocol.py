@@ -59,10 +59,12 @@ VECTORS = [
      frame(0x85, bytes([32]) + bytes(range(32)) + bytes([4, 0]) + b"rt-2")),
     (P.Tokens(bytes(32), ""), frame(0x85, bytes([32]) + bytes(32) + bytes([0, 0]))),
     (P.Systems(0x03, (5, 0x0102, 0), 2, 1, 4, 2, 300, 87,
-               [P.SystemRow(1, 4, 0x95, 1, 50, 6, 0x0201)], "Ok"),
+               [P.SystemRow(1, 4, 0x95, 1, 50, 6, 0x0201)], "Ok",
+               hull_alloy=1, hull_plates=30, hull_build_s=0x0496),
      frame(0xA6, bytes([0x03, 5, 0, 0x02, 0x01, 0, 0, 2, 1, 4, 2]) + struct.pack("<H", 300)
-           + bytes([87, 1, 1, 4, 0x95, 1, 50, 6, 0x01, 0x02, 2]) + b"Ok")),
-    (P.Systems(), frame(0xA6, bytes(14) + bytes([0, 0]))),
+           + bytes([87, 1, 30, 0, 0x96, 0x04])
+           + bytes([1, 1, 4, 0x95, 1, 50, 6, 0x01, 0x02, 2]) + b"Ok")),
+    (P.Systems(), frame(0xA6, bytes(19) + bytes([0, 0]))),
     (P.Sector(128, 9, 0xA1B2, [P.Body(1, 0, -65536, 32768, 700000, "Earth"),
                                P.Body(3, -1, 2, 3, 1)]),
      frame(0x90, bytes([128, 9, 0xB2, 0xA1, 2])
@@ -315,7 +317,7 @@ def test_frame_too_long():
 # ---- 1.1+ specifics ---------------------------------------------------------
 
 def test_version_constants():
-    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 11)
+    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 12)
     assert (P.Hello(name="x").major, P.Hello(name="x").minor) == P.PROTO_VERSION
 
 

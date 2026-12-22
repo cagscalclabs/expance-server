@@ -15,6 +15,11 @@ and each part interacts with armor, structure, heat and modules in its own way:
 * **explosive** (rocket warheads): armor soaks it, then structure. A fraction
   splashes onto the four adjacent sections. Also adds a little heat.
 
+The hull frame is built from an alloy too (Design.hull_alloy): its strength
+scales every section's structure and the keel, and its resistance to the
+kind of damage scales what structure and keel lose (the modules there are
+hit by the damage as it arrived, before the frame's resistance).
+
 Structure damage also damages the modules in that section, scaled by each
 module's alloy resistance to the kind of damage (ships.ALLOYS). A section with
 zero structure is *breached*: its modules are lost, and any further damage
@@ -137,7 +142,8 @@ class Hull:
         self.frame = FRAMES[design.frame]
         self.stats: Stats = derive(design)
         self.rng = rng or random.Random(0)
-        self.sections = [SectionState(self.frame.structure, self.frame.structure,
+        k = ALLOYS[design.hull_alloy].strength
+        self.sections = [SectionState(self.frame.structure * k, self.frame.structure * k,
                                       self.stats.armor[s], self.stats.armor[s])
                          for s in range(NSECT)]
         self.modules: list[Module] = []
@@ -146,8 +152,8 @@ class Hull:
                 a = design.alloy(sec, slot)
                 hp = p.hp * ALLOYS[a].strength
                 self.modules.append(Module(p.id, int(sec), slot, hp, hp, a))
-        self.keel = float(self.frame.keel)
-        self.max_keel = float(self.frame.keel)
+        self.keel = float(self.frame.keel * k)
+        self.max_keel = float(self.frame.keel * k)
         self.dead = False
         self.cause = ""
         self.volatile = False      # the hold carries explosives (set by the sim)
@@ -170,6 +176,16 @@ class Hull:
             m.alloy = design.alloy(s, slot)
             m.max_hp = PARTS[m.part].hp * ALLOYS[m.alloy].strength
             m.hp = m.max_hp
+
+    def rebuild_hull(self, design: Design) -> None:
+        """The hull frame was rebuilt in another alloy: new stats, and every
+        section's structure and the keel come back whole at its strength."""
+        self.design = design
+        self.stats = derive(design)
+        k = ALLOYS[design.hull_alloy].strength
+        for st in self.sections:
+            st.max_structure = st.structure = self.frame.structure * k
+        self.max_keel = self.keel = float(self.frame.keel * k)
 
     def scale(self, k: float) -> None:
         """A tougher or weaker build of the same design (Vex garrisons by
@@ -264,9 +280,11 @@ class Hull:
         if amount <= 0 or self.dead:
             return
         st = self.sections[s]
-        take = min(st.structure, amount)
-        st.structure -= take
-        rep.structure += amount
+        # the frame's alloy: r of each point reaches structure (and keel)
+        r = resist(self.design.hull_alloy, kind)
+        take = min(st.structure / r, amount) if r > 0 else amount   # damage the section absorbs
+        st.structure = max(0.0, st.structure - take * r)
+        rep.structure += amount * r
         overflow = amount - take
         if take > 0:
             mods = [m for m in self.in_section(s) if m.online]
@@ -281,7 +299,7 @@ class Hull:
                 if m.online:
                     self._hurt_module(m, m.hp, rep)
         if overflow > 0:
-            self.keel -= overflow
+            self.keel -= overflow * r
 
     def _hurt_module(self, m: Module, amount: float, rep: HitReport) -> None:
         if not m.online:

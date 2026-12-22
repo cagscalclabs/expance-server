@@ -14,7 +14,7 @@ from typing import ClassVar
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 11
+PROTO_MINOR = 12
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = 10
@@ -1524,6 +1524,10 @@ class Systems(Message):
     hull: int = 0                        # 0..100 % structure + keel
     rows: list[SystemRow] = field(default_factory=list)
     text: str = ""                       # result of the last SYSTEMS_OP (<= 60 chars)
+    # the hull row (section 0xFF), on the wire after `hull` (1.12)
+    hull_alloy: int = 0                  # the frame's alloy
+    hull_plates: int = 0                 # plates (of the new alloy) a frame rebuild takes
+    hull_build_s: int = 0                # seconds a frame rebuild takes from here, now
 
     def write(self, w):
         w.u8(self.flags)
@@ -1531,6 +1535,7 @@ class Systems(Message):
             w.u16(n)
         w.u8(self.job).u8(self.job_section).u8(self.job_slot).u8(self.job_alloy)
         w.u16(self.job_left).u8(self.hull)
+        w.u8(self.hull_alloy).u16(self.hull_plates).u16(self.hull_build_s)
         rows = self.rows[:MAX_SYSTEM_ROWS]
         w.u8(len(rows))
         for x in rows:
@@ -1542,6 +1547,7 @@ class Systems(Message):
     def read(cls, r):
         m = cls(r.u8(), (r.u16(), r.u16(), r.u16()), r.u8(), r.u8(), r.u8(), r.u8(),
                 r.u16(), r.u8())
+        m.hull_alloy, m.hull_plates, m.hull_build_s = r.u8(), r.u16(), r.u16()
         n = r.u8()
         if n > MAX_SYSTEM_ROWS:
             raise ProtocolError("SYSTEMS: too many rows")
