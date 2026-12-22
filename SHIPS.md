@@ -106,7 +106,12 @@ same record with boosted fields (`Tech.upgraded`).
 aft behind, port left, starboard right, dorsal up, ventral down. It engages
 only within its arc (half-angle about that axis, in the tables below), the
 target's silhouette counting. The starters mount their guns fore. Follow
-mode turns the ship to put the target in the selected weapon's arc.
+mode turns the ship to put the target in the selected weapon's arc and
+paces it at 80 % of the weapon's full-damage range (800 m to 2 km; 1.5 km
+for a launcher): close enough that bolts land before a Vex can jink. Over
+20 duels (Patrol and Warden, pulse lasers, fire held) that took the hit rate
+from 76 % to 87 %, Vex killed from 12 to 17, and fights from 63 s to 36 s,
+against the old fixed 2 km.
 
 | Energy weapon | Family | Cooldown | PU/shot | Damage (≤ full → at range) | Full / range | Heat/shot | Bolt speed | Arc | Volley |
 |---|---|---|---|---|---|---|---|---|---|
@@ -150,6 +155,13 @@ screen (MARKET item 0x95), not in the shipyard. Buying it fits it into the
 first free slot at once; selling removes it for half price. It is weak on
 purpose: 15 points stops one pulse-laser hit, not a fight. Mass 4 t: half an
 emitter, a single small projector coil and its power conditioning.
+
+The Supplies screen also fits the other station modules on the spot: the
+radiator, sensor, capacitor, RCS thrusters and armor plate, and the
+launchers (rocket pod, torpedo tube and dart rack, any section but aft), so
+the rockets, torpedoes and darts sold there have something to fire them. A
+launcher fitted at the station starts empty and loads from the hold. Masses
+are the parts' own (torpedo tube 14 t, rocket pod 8 t, dart rack 6 t).
 
 Torpedoes are slow and turn badly but break a ship; darts are cheap and
 agile but need many hits; burst lasers trade reach for rate; the beam laser

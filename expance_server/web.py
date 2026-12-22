@@ -62,7 +62,7 @@ MEDIA = "https://cagscalclabs.net"   # gameplay recordings shown on the home pag
 SECURITY_HEADERS = (
     ("Content-Security-Policy",
      "default-src 'none'; script-src 'self'; style-src 'self'; "
-     f"img-src 'self' {MEDIA}; connect-src 'self'; form-action 'self'; "
+     f"img-src 'self' {MEDIA}; media-src 'self'; connect-src 'self'; form-action 'self'; "
      "base-uri 'none'; frame-ancestors 'none'"),
     ("X-Content-Type-Options", "nosniff"),
     ("X-Frame-Options", "DENY"),
@@ -76,17 +76,43 @@ TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
 # URL -> file in SITE_DIR
 PAGES = {"/": "index.html", "/map": "map.html", "/help": "help.html", "/legal": "legal.html"}
 FILES = {"/index.css": "index.css", "/map.css": "map.css", "/doc.css": "doc.css",
-         "/site.js": "site.js", "/map.js": "map.js",
+         "/site.js": "site.js", "/map.js": "map.js", "/films.js": "films.js",
          "/assets/sky-wide.webp": "assets/sky-wide.webp",
          "/assets/sky-tall.webp": "assets/sky-tall.webp"}
 # old addresses -> where that content lives now
 MOVED = {"/assets": "/legal#content", "/dmca": "/legal#content", "/policy": "/legal#content",
          "/privacy": "/legal#privacy", "/terms": "/legal#terms"}
-REASONS = {200: "OK", 301: "Moved Permanently", 303: "See Other", 400: "Bad Request", 404: "Not Found",
+REASONS = {200: "OK", 206: "Partial Content", 301: "Moved Permanently", 303: "See Other", 400: "Bad Request", 404: "Not Found",
            405: "Method Not Allowed", 408: "Request Timeout", 411: "Length Required",
            413: "Content Too Large", 415: "Unsupported Media Type",
+           416: "Range Not Satisfiable",
            429: "Too Many Requests", 500: "Internal Server Error", 431: "Request Header Fields Too Large",
            501: "Not Implemented", 503: "Service Unavailable", 505: "HTTP Version Not Supported"}
+
+
+MAX_FILMS_LISTED = 60
+FILM_CACHE = "public, max-age=86400, immutable"   # a film never changes under its id
+FILE_CHUNK = 64 * 1024
+
+
+def parse_range(value: str, size: int) -> tuple[int, int] | tuple[()] | None:
+    """A single `bytes=` range -> (first, last) byte; () if it can't be
+    satisfied; None for no range (or one we don't do: the whole file)."""
+    value = value.strip()
+    if not value.startswith("bytes=") or "," in value or size <= 0:
+        return None
+    a, sep, b = value[6:].strip().partition("-")
+    if not sep or (a and not a.isdigit()) or (b and not b.isdigit()) or len(a) > 15 or len(b) > 15:
+        return None
+    if not a:                                  # the last b bytes
+        if not b or int(b) == 0:
+            return ()
+        return max(0, size - int(b)), size - 1
+    first = int(a)
+    last = min(int(b), size - 1) if b else size - 1
+    if first >= size or last < first:
+        return ()
+    return first, last
 
 
 def esc(s: object) -> str:
@@ -126,11 +152,17 @@ class Response:
     ctype: str = "text/html; charset=utf-8"
     extra: tuple[tuple[str, str], ...] = ()
     cache: str = "no-store"
+    # a file sent in chunks instead of `body` (battle films): bytes
+    # [start, start + length) of it
+    file: Path | None = None
+    start: int = 0
+    length: int = 0
 
     def encode(self, head_only: bool = False) -> bytes:
+        size = self.length if self.file is not None else len(self.body)
         lines = [f"HTTP/1.1 {self.status} {REASONS.get(self.status, 'OK')}",
                  f"Content-Type: {self.ctype}",
-                 f"Content-Length: {len(self.body)}",
+                 f"Content-Length: {size}",
                  "Connection: close",
                  f"Server: expance/{__version__}",
                  f"Cache-Control: {self.cache}"]
@@ -273,8 +305,10 @@ class Site:
     def __init__(self, info: SiteInfo, data_dir: str | None = None,
                  status: Callable[[], dict] | None = None,
                  clock: Callable[[], float] = time.monotonic,
-                 world_map: Callable[[], bytes] | None = None) -> None:
+                 world_map: Callable[[], bytes] | None = None,
+                 films=None) -> None:
         self.info = info
+        self.films = films            # battles.FilmLibrary, or None
         self.notices_path = Path(data_dir) / "notices.jsonl" if data_dir else None
         self.status = status or (lambda: {})
         self.world_map = world_map
@@ -293,8 +327,11 @@ class Site:
             body, ctype = self.files[path]
             return Response(200, body, ctype,
                             cache="no-cache" if path in PAGES else STATIC_CACHE)
+        if path.startswith("/battles/"):
+            return self.film_file(req, path[len("/battles/"):])
         page = {"/contact": self.contact, "/map.json": self.map_json,
-                "/status.json": self.status_json, "/robots.txt": self.robots}.get(path)
+                "/status.json": self.status_json, "/robots.txt": self.robots,
+                "/battles.json": self.battles_json}.get(path)
         if page is None:
             return self.page(404, "Not found", "<h2>Not found</h2><p>No such page. "
                              "<a href=\"/\">Back to the home page</a>.</p>")
@@ -319,13 +356,46 @@ Not affiliated with Texas Instruments.</small></p></section></div></main></body>
         return Response(status, doc.encode("utf-8"))
 
     def robots(self, req: Request) -> Response:
-        return Response(200, b"User-agent: *\nDisallow: /contact\nDisallow: /map.json\n",
-                        "text/plain; charset=utf-8")
+        return Response(200, b"User-agent: *\nDisallow: /contact\nDisallow: /map.json\n"
+                        b"Disallow: /battles\n", "text/plain; charset=utf-8")
 
     def map_json(self, req: Request) -> Response:
         if self.world_map is None:
             raise HttpError(404, "no world map on this server")
         return Response(200, self.world_map(), "application/json")
+
+    # ---- battle films (battles.py)
+    def battles_json(self, req: Request) -> Response:
+        """The newest films, for the World Map page: only these fields."""
+        films = self.films.films()[:MAX_FILMS_LISTED] if self.films is not None else []
+        keep = ("id", "time", "title", "subtitle", "seconds", "pilots", "vex", "kills",
+                "losses", "width", "height")
+        out = [{k: f[k] for k in keep if k in f} for f in films]
+        return Response(200, json.dumps({"films": out}).encode(), "application/json")
+
+    def film_file(self, req: Request, name: str) -> Response:
+        """/battles/<id>.mp4 or .jpg, with byte ranges (video seeking)."""
+        if self.films is None or req.method == "POST" or name.count(".") != 1:
+            raise HttpError(404)
+        fid, ext = name.split(".")
+        path = self.films.path(fid, ext)          # validated: a film id, mp4/jpg, exists
+        if path is None:
+            raise HttpError(404)
+        try:
+            size = path.stat().st_size
+        except OSError:
+            raise HttpError(404)
+        ctype = "video/mp4" if ext == "mp4" else "image/jpeg"
+        extra = (("Accept-Ranges", "bytes"),)
+        rng = parse_range(req.headers.get("range", ""), size)
+        if rng is None:
+            return Response(200, b"", ctype, extra, FILM_CACHE, file=path, start=0, length=size)
+        if rng == ():
+            return Response(416, b"", "text/plain",
+                            extra + (("Content-Range", f"bytes */{size}"),))
+        a, b = rng
+        return Response(206, b"", ctype, extra + (("Content-Range", f"bytes {a}-{b}/{size}"),),
+                        FILM_CACHE, file=path, start=a, length=b - a + 1)
 
     def status_json(self, req: Request) -> Response:
         st = self.status()
@@ -502,6 +572,25 @@ class WebServer:
             self.server.close()
             await self.server.wait_closed()
 
+    async def _send_file(self, writer: asyncio.StreamWriter, resp: Response) -> None:
+        """The file's range in chunks; each must drain within REQUEST_TIMEOUT
+        (a stalled reader is dropped)."""
+        loop = asyncio.get_running_loop()
+        try:
+            f = open(resp.file, "rb")
+        except OSError:
+            return                    # (rotated out meanwhile: the client sees a short body)
+        with f:
+            f.seek(resp.start)
+            left = resp.length
+            while left > 0:
+                chunk = await loop.run_in_executor(None, f.read, min(FILE_CHUNK, left))
+                if not chunk:
+                    break
+                writer.write(chunk)
+                left -= len(chunk)
+                await asyncio.wait_for(writer.drain(), REQUEST_TIMEOUT)
+
     async def _handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         if self.active >= MAX_CONNECTIONS:
             writer.transport.abort()
@@ -524,6 +613,8 @@ class WebServer:
                 resp = Response(500, b"500 Internal Server Error\n", "text/plain; charset=utf-8")
             writer.write(resp.encode(head_only))
             await asyncio.wait_for(writer.drain(), REQUEST_TIMEOUT)
+            if resp.file is not None and not head_only:
+                await self._send_file(writer, resp)
         except (ConnectionError, asyncio.TimeoutError, TimeoutError):
             pass
         finally:

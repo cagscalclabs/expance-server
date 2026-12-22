@@ -1,0 +1,346 @@
+"""Battle films: the recorder, the camera director, the film library and its
+quota, the website's film routes, and (with OpenGL and ffmpeg here) a
+whole film composed end to end."""
+import asyncio
+import gzip
+import json
+import math
+import os
+import shutil
+import sys
+import time
+
+import numpy as np
+import pytest
+
+from expance_server import battlefilm as BF
+from expance_server import battles as B
+from expance_server import protocol as P
+from expance_server import sim as S
+from expance_server import vec as V
+from expance_server import web as W
+from expance_server.galaxy import HOME, Galaxy
+
+from tests.test_sim import ahead, clear_vex, pilot
+
+
+def stage(seed=11, nvex=2, practice=False):
+    """A pilot near Waypoint (Earth behind) fighting `nvex` Vex with fire at will."""
+    sim = S.Sim(Galaxy(11, "alpha"), seed=seed)
+    clear_vex(sim)
+    pid, s = pilot(sim)
+    s.docked = None
+    info = sim.galaxy.sector(*HOME)
+    s.pos = V.add(info.bodies[4].pos, (40000.0, 25000.0, 3000.0))
+    s.frame = V.Frame(V.norm(V.sub(info.bodies[3].pos, s.pos)))
+    vs = []
+    for k in range(nvex):
+        v = sim.spawn_vex(s.sx, s.sy, ahead(s, 2500 + 800 * k, right=600 - 1500 * k, up=300 * k))
+        v.hostile.add(pid)
+        v.practice = practice
+        vs.append(v)
+    return sim, pid, s, vs
+
+
+def fight(sim, pid, s, vs, rec, ticks=3000, done=None):
+    for i in range(ticks):
+        if i % 10 == 0:
+            foes = [x for x in vs if x.id in sim.ships and not x.destroyed]
+            if foes and s.target not in [f.id for f in foes]:
+                sim.set_target(pid, foes[0].id, follow=True)
+            if foes:
+                sim.action(pid, P.Action.FIRE_AT_WILL)
+        sim.step()
+        sim.drain(pid)
+        rec.observe(sim)
+        if done:
+            return i
+    return ticks
+
+
+@pytest.fixture(scope="module")
+def recording(tmp_path_factory):
+    d = tmp_path_factory.mktemp("rec")
+    done = []
+    sim, pid, s, vs = stage()
+    rec = B.Recorder(d, done.append, "alpha", clock=lambda: 1_800_000_000)
+    fight(sim, pid, s, vs, rec, done=done)
+    assert len(done) == 1
+    return done[0]
+
+
+def read(path):
+    with gzip.open(path, "rt") as f:
+        lines = [json.loads(x) for x in f]
+    return lines[0], lines[1:-1], lines[-1]
+
+
+# ------------------------------------------------------------------ recorder
+def test_a_fight_is_recorded_and_closed_when_quiet(recording):
+    head, frames, tail = read(recording)
+    assert recording.name.endswith(".rec.gz") and B.FILM_ID.match(head["id"])
+    assert head["format"] == B.FORMAT and head["world"] == "alpha" and head["near"] == "Waypoint"
+    kinds = {b["kind"] for b in head["bodies"]}
+    assert {P.BodyKind.STAR, P.BodyKind.PLANET, P.BodyKind.STATION} <= kinds   # sun, Earth, Waypoint
+    assert tail["pilots"] == ["A"] and tail["vex"] == 2 and tail["hits"] > 0
+    assert tail["kills"] >= 1 and list(tail["players"].values()) == ["A"]
+    # every tick from the first shot to BATTLE_QUIET past the last
+    ticks = [f["t"] for f in frames]
+    assert ticks == list(range(ticks[0], ticks[0] + len(ticks)))
+    assert ticks[-1] - tail["last"] == B.BATTLE_QUIET - 1
+    assert tail["end"] == tail["last"] + B.BATTLE_TAIL
+    row = frames[0]["s"][0]
+    assert len(row) == 19 and row[1] in (1, 2, 3)      # stock model numbers only
+    assert any(f["b"] for f in frames) and any(f["e"] for f in frames)
+    assert all(len(b) == 12 for f in frames for b in f["b"])
+
+
+def test_practice_and_slight_scraps_are_not_filmed(tmp_path):
+    done = []
+    sim, pid, s, vs = stage(practice=True)
+    rec = B.Recorder(tmp_path, done.append)
+    fight(sim, pid, s, vs, rec, ticks=400)
+    assert not rec.battles and not done
+    # one shot into empty space: no hit, nothing kept
+    sim, pid, s, vs = stage(nvex=0)
+    rec = B.Recorder(tmp_path, done.append)
+    sim._fire_laser(s)
+    for _ in range(B.BATTLE_QUIET + 5):
+        sim.step()
+        rec.observe(sim)
+    assert not done and not list(tmp_path.iterdir())
+
+
+def test_recording_failure_does_not_stop_the_game(tmp_path, monkeypatch):
+    sim, pid, s, vs = stage()
+    rec = B.Recorder(tmp_path, lambda p: None)
+
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(B.gzip, "open", full)
+    fight(sim, pid, s, vs, rec, ticks=50)
+    assert rec.failed and not rec.battles
+
+
+# ------------------------------------------------------------------ director
+def test_camera_moves_and_never_jumps(recording):
+    rec = BF.load(str(recording))
+    fps = 30
+    eye, look, shots = BF.plan(rec, fps)
+    assert len(eye) == (rec.n - 1) * 3 + 1 and np.isfinite(eye).all() and np.isfinite(look).all()
+    hero = BF.pick_hero(rec)
+    assert rec.names[hero.id] == "A"
+    step = np.linalg.norm(np.diff(eye, axis=0), axis=1)
+    top = max(float(np.linalg.norm(BF._velocity(hero, k))) for k in range(rec.n))
+    assert step.max() <= (top + BF.CAM_SPEED) / fps + 1e-6
+    # and its speed changes smoothly (no snap from one framing to the next)
+    assert np.abs(np.diff(step)).max() < 6.0
+    # the hero is in view (in front of the camera, within the frame) most of the time
+    seen = 0
+    for i in range(0, len(eye), 3):
+        s = BF.sample_track(hero, i / 3)
+        if s is None:
+            continue
+        f, r, u = BF.camera_basis(eye[i], look[i], None)
+        d = s[0] - eye[i]
+        z = float(np.dot(d, f))
+        half = math.tan(math.radians(BF.FOV_Y) / 2) * z
+        seen += z > 0 and abs(np.dot(d, u)) < half and abs(np.dot(d, r)) < half * 16 / 9
+    assert seen >= 0.6 * (len(eye) / 3)
+    assert {BF.CHASE, BF.WIDE} <= set(shots)
+
+
+def test_titles():
+    rec = BF.Recording({"sector": [3, 4], "near": "Planet 2"},
+                       {"pilots": ["Ace", "Bee"], "vex": 3, "kills": 2}, np.zeros(2), {}, [], [],
+                       np.zeros((0, 12)), {}, np.zeros((2, 3)))
+    assert BF.film_titles(rec) == ("Sector 3,4, near Planet 2", "Ace, Bee vs 3 Vex  //  2 destroyed")
+
+
+# ------------------------------------------------------------------- library
+def fake_film(lib, fid, size, t):
+    (lib.root / f"{fid}.mp4").write_bytes(b"\0" * size)
+    (lib.root / f"{fid}.jpg").write_bytes(b"\xff\xd8")
+    (lib.root / f"{fid}.json").write_text(json.dumps({"id": fid, "time": t, "title": "x"}))
+    for ext in ("mp4", "jpg", "json"):
+        os.utime(lib.root / f"{fid}.{ext}", (t, t))
+
+
+def test_library_rotates_the_oldest_films_out(tmp_path):
+    lib = B.FilmLibrary(tmp_path, quota=3000)
+    ids = [f"{i:016x}" for i in range(5)]
+    for i, fid in enumerate(ids):
+        fake_film(lib, fid, 1000, 1_800_000_000 + i)
+    gone = lib.rotate()
+    assert gone == ids[:3] and lib.size() <= 3000
+    assert [f["id"] for f in lib.films()] == [ids[4], ids[3]]       # newest first
+    assert lib.path(ids[4], "mp4") is not None and lib.path(ids[0], "mp4") is None
+    (lib.root / "ABCDEF0123456789.mp4").write_bytes(b"x")
+    for bad in ("../../etc/passwd", "ABCDEF0123456789", ids[4] + "0", "", "x" * 16, "rec"):
+        assert lib.path(bad, "mp4") is None
+    assert lib.path(ids[4], "json") is None
+
+
+def test_library_tidies_half_written_films(tmp_path):
+    lib = B.FilmLibrary(tmp_path)
+    (tmp_path / "aaaaaaaaaaaaaaaa.mp4.part").write_bytes(b"x")
+    (tmp_path / "bbbbbbbbbbbbbbbb.mp4").write_bytes(b"x")         # no record: never finished
+    fake_film(lib, "cccccccccccccccc", 10, 1_800_000_000)
+    lib.tidy()
+    assert sorted(p.name for p in tmp_path.iterdir()) == [
+        "cccccccccccccccc.jpg", "cccccccccccccccc.json", "cccccccccccccccc.mp4"]
+
+
+# --------------------------------------------------------------------- maker
+FAKE_COMPOSER = """
+import json, sys
+a = sys.argv[1:]
+rec, video, poster = a[-3:]
+if "fail" in rec:
+    sys.exit(2)
+open(video, "wb").write(b"video")
+open(poster, "wb").write(b"poster")
+print(json.dumps({"id": rec.split("/")[-1][:16], "time": 1800000000, "title": "t",
+                  "seconds": 1.0, "bytes": 5}))
+"""
+
+
+def test_film_maker_runs_the_compositor_and_files_the_film(tmp_path):
+    script = tmp_path / "fake.py"
+    script.write_text(FAKE_COMPOSER)
+    lib = B.FilmLibrary(tmp_path / "films")
+    rec_dir = tmp_path / "rec"
+    rec_dir.mkdir()
+    good = rec_dir / "0123456789abcdef.rec.gz"
+    bad = rec_dir / "fail456789abcdef.rec.gz"
+    good.write_bytes(b"x")
+    bad.write_bytes(b"x")
+    (rec_dir / "ffffffffffffffff.rec.gz.part").write_bytes(b"x")    # cut off by a restart
+    m = B.FilmMaker(lib, rec_dir, command=[sys.executable, str(script)])
+    m.start()
+    deadline = time.monotonic() + 20
+    while (m.jobs.qsize() or good.exists() or bad.exists()) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    m.close()
+    assert [f["id"] for f in lib.films()] == ["0123456789abcdef"]
+    assert (lib.root / "0123456789abcdef.mp4").read_bytes() == b"video"
+    assert not list(rec_dir.iterdir())                       # recordings are consumed
+    assert not [p for p in lib.root.iterdir() if p.name.endswith(".part")]
+
+
+def test_films_wait_while_the_server_is_busy(tmp_path):
+    busy = [True]
+    lib = B.FilmLibrary(tmp_path / "films")
+    m = B.FilmMaker(lib, tmp_path, busy=lambda: busy[0], command=["false"])
+    m.thread.start()
+    (tmp_path / "0123456789abcdef.rec.gz").write_bytes(b"x")
+    m.submit(tmp_path / "0123456789abcdef.rec.gz")
+    time.sleep(0.3)
+    assert m.child is None and (tmp_path / "0123456789abcdef.rec.gz").exists()
+    m.close()
+
+
+# ----------------------------------------------------------------------- web
+def film_site(tmp_path):
+    lib = B.FilmLibrary(tmp_path)
+    fid = "0123456789abcdef"
+    fake_film(lib, fid, 1000, 1_800_000_000)
+    rec = json.loads((tmp_path / f"{fid}.json").read_text())
+    rec.update(pilots=["Ace"], subtitle="Ace vs 1 Vex", seconds=12.5, renderer="secret gpu")
+    (tmp_path / f"{fid}.json").write_text(json.dumps(rec))
+    return W.Site(W.SiteInfo(), films=lib), fid
+
+
+def req(s, path, headers=None, method="GET"):
+    return s.handle(W.Request(method, path, "", headers or {}, b"", "1.2.3.4"))
+
+
+def test_film_list_and_files(tmp_path):
+    s, fid = film_site(tmp_path)
+    films = json.loads(req(s, "/battles.json").body)["films"]
+    assert [f["id"] for f in films] == [fid] and films[0]["subtitle"] == "Ace vs 1 Vex"
+    assert "renderer" not in films[0]                    # only the listed fields go out
+    r = req(s, f"/battles/{fid}.mp4")
+    assert r.status == 200 and r.ctype == "video/mp4" and r.length == 1000 and r.file
+    assert ("Accept-Ranges", "bytes") in r.extra and "immutable" in r.cache
+    r = req(s, f"/battles/{fid}.mp4", {"range": "bytes=100-199"})
+    assert r.status == 206 and (r.start, r.length) == (100, 100)
+    assert ("Content-Range", f"bytes 100-199/1000") in r.extra
+    assert req(s, f"/battles/{fid}.mp4", {"range": "bytes=-10"}).start == 990
+    assert req(s, f"/battles/{fid}.mp4", {"range": "bytes=5000-"}).status == 416
+    assert req(s, f"/battles/{fid}.jpg").ctype == "image/jpeg"
+    for bad in (f"/battles/{fid}.json", "/battles/../designs.json", f"/battles/{fid}",
+                "/battles/0123456789abcdee.mp4", f"/battles/{fid}.mp4.jpg"):
+        with pytest.raises(W.HttpError) as e:
+            req(s, bad)
+        assert e.value.status == 404, bad
+    # a server without films lists none
+    assert json.loads(req(W.Site(W.SiteInfo()), "/battles.json").body) == {"films": []}
+    page = req(s, "/map").body.decode()
+    assert 'id="reel"' in page and '<script src="/films.js"' in page
+    assert "media-src 'self'" in req(s, "/map").encode().decode()
+
+
+@pytest.mark.parametrize("value,expect", [
+    ("bytes=0-0", (0, 0)), ("bytes=10-", (10, 999)), ("bytes=990-5000", (990, 999)),
+    ("bytes=-2000", (0, 999)), ("bytes=-0", ()), ("bytes=1000-", ()), ("bytes=5-4", ()),
+    ("bytes=0-1,5-6", None), ("items=0-1", None), ("bytes=a-b", None), ("", None),
+    ("bytes=" + "9" * 20 + "-", None)])
+def test_parse_range(value, expect):
+    assert W.parse_range(value, 1000) == expect
+
+
+def test_films_stream_over_http_with_ranges(tmp_path):
+    s, fid = film_site(tmp_path)
+    data = bytes(range(256)) * 400                       # 100 KiB, more than one chunk
+    (tmp_path / f"{fid}.mp4").write_bytes(data)
+
+    async def fetch(port, extra=b""):
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        w.write(f"GET /battles/{fid}.mp4 HTTP/1.1\r\nHost: x\r\n".encode() + extra + b"\r\n")
+        await w.drain()
+        out = await asyncio.wait_for(r.read(), 5)
+        w.close()
+        return out.split(b"\r\n\r\n", 1)
+
+    async def main():
+        srv = W.WebServer(s)
+        port = await srv.start("127.0.0.1", 0)
+        try:
+            head, body = await fetch(port)
+            assert head.startswith(b"HTTP/1.1 200") and body == data
+            head, body = await fetch(port, b"Range: bytes=70000-70009\r\n")
+            assert head.startswith(b"HTTP/1.1 206") and body == data[70000:70010]
+            assert f"Content-Range: bytes 70000-70009/{len(data)}".encode() in head
+        finally:
+            await srv.stop()
+    asyncio.run(main())
+
+
+# --------------------------------------------------------------- end to end
+def _gl_ok():
+    if shutil.which("ffmpeg") is None:
+        return False
+    try:
+        ctx, _, _ = BF.open_context("auto")
+        ctx.release()
+        return True
+    except Exception:
+        return False
+
+
+@pytest.mark.skipif(not _gl_ok(), reason="needs OpenGL 3.3 (moderngl) and ffmpeg")
+def test_a_whole_film(recording, tmp_path):
+    video, poster = tmp_path / "f.mp4", tmp_path / "f.jpg"
+    meta = BF.compose(str(recording), str(video), str(poster), size=(320, 180), fps=10)
+    assert video.stat().st_size > 1000 and poster.read_bytes()[:2] == b"\xff\xd8"
+    assert meta["id"] == recording.name[:16] and meta["pilots"] == ["A"]
+    assert meta["title"] == "Sector 128,128, near Waypoint" and meta["kills"] >= 1
+    assert meta["seconds"] == pytest.approx(BF.load(str(recording)).n / 10, abs=0.2)
+    probe = shutil.which("ffprobe")
+    if probe:
+        import subprocess
+        out = subprocess.run([probe, "-v", "error", "-show_entries", "stream=codec_name,width",
+                              "-of", "json", str(video)], capture_output=True, text=True).stdout
+        st = json.loads(out)["streams"][0]
+        assert st["codec_name"] == "h264" and st["width"] == 320

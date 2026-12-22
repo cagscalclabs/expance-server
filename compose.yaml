@@ -12,7 +12,8 @@ services:
     #   --fresh-pilots 1     every join starts a new pilot (no saved design,
     #                        starting credits), for scripted test clients
     # Ship designs, takedown
-    # strikes (asset_policy.json) and contact-form submissions (notices.jsonl)
+    # strikes (asset_policy.json), contact-form submissions (notices.jsonl)
+    # and battle films (battles/, at most EXPANCE_BATTLE_FILMS_QUOTA_MB)
     # persist in /data.
     command: ["--host", "0.0.0.0", "--port", "7470", "--seed", "${EXPANCE_SEED:-7470}",
               "--max-players", "${EXPANCE_MAX_PLAYERS:-16}", "--data-dir", "/data",
@@ -20,6 +21,8 @@ services:
               "--training-drones", "${EXPANCE_TRAINING_DRONES:-0}",
               "--fresh-pilots", "${EXPANCE_FRESH_PILOTS:-0}", "--http-port", "8080",
               "--log-level", "${EXPANCE_LOG_LEVEL:-INFO}",
+              "--battle-films", "${EXPANCE_BATTLE_FILMS:-auto}",
+              "--battle-films-quota-mb", "${EXPANCE_BATTLE_FILMS_QUOTA_MB:-4096}",
               "--site-url", "${EXPANCE_SITE_URL:-}",
               "--site-operator", "${EXPANCE_SITE_OPERATOR:-CagsCalcLabs}",
               "--contact-email", "${EXPANCE_CONTACT_EMAIL:-}",

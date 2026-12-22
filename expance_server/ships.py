@@ -255,7 +255,9 @@ AMMO: dict[int, int] = {pid: munitions_for(t.family)[0] for pid, t in LAUNCHERS.
 MODULE_ITEM = 0x80
 PRACTICE_ITEM = 0xF0      # MARKET: book a practice drone (free; not cargo, not a module)
 STATION_MODULES = (PartId.LIGHT_SHIELD, PartId.RADIATOR, PartId.SENSOR, PartId.CAPACITOR,
-                   PartId.RCS, PartId.ARMOR)
+                   PartId.RCS, PartId.ARMOR,
+                   # launchers, so the rounds sold here have something to fire them
+                   PartId.ROCKET_POD, PartId.TORPEDO_TUBE, PartId.DART_RACK)
 
 
 def fit_module(d: Design, part: int) -> Design | None:

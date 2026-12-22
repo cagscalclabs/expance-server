@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.14
+# ExpanCE wire protocol, version 1.15
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -28,6 +28,7 @@ here and lands in both repos together.
 | 1.12 | The hull frame has an alloy too: SYSTEMS carries the hull row's `hull_alloy`, `hull_plates` and `hull_build_s` after `hull`, and SYSTEMS_OP op 2 (rebuild) takes section 0xFF. Hull repairs are paid in the frame's alloy |
 | 1.13 | Weapons and the workshop queue: weapons fire from their section's mount within an arc; ACTION 10 fire at will; power failure (STATUS `flags2` after `credits`); MARKET rows carry a category (`cat` after `max_buy`, up to 24 rows) and sell salvo rockets, heavy torpedoes and hardpoint kits (items 7–9); PARTS may span several frames (`total`, `first` before `count`); SYSTEMS carries `queued`, `kits`, `slot_plates`, `slot_mask` after `hull_build_s`; SYSTEMS_OP ops 4–7 (part stats, upgrade, load a munition, fit a hardpoint) and the PART message (0xA7); a design row may be longer than the frame's slot count by the hardpoints fitted |
 | 1.14 | Saved sign-in without sending secrets again: TOKENS carries a session ID (8 bytes) and a key (32 bytes); HELLO names the ID only, the server answers CHALLENGE (0x86, a nonce) and the client proves it holds the key with PROOF (0x04, an HMAC-SHA256). The provider's refresh token is no longer sent to the client |
+| 1.15 | MARKET also answers TRADE in space: `station` 0xFF, the hold's capacity and mass, and one row per item in the hold (prices 0), for the client's hold view; station modules include the launchers (rocket pod, torpedo tube, dart rack) |
 
 ## Transport
 
@@ -78,7 +79,7 @@ Trailing bytes after a known message's fields are ignored.
 
 | type | name   | payload |
 |------|--------|---------|
-| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=14), `str name` (1–16 chars), `u8 n` (0 or 8), `n` bytes session ID: the saved sign-in this client holds for this server, or none (below) |
+| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=15), `str name` (1–16 chars), `u8 n` (0 or 8), `n` bytes session ID: the saved sign-in this client holds for this server, or none (below) |
 | 0x02 | PING   | `u16 token` |
 | 0x03 | BYE    | — |
 | 0x04 | PROOF  | `32 bytes mac`: the answer to CHALLENGE (below) |
@@ -168,12 +169,15 @@ With flag 0x02 (it wins over 0x01) the ship follows the locked ship instead:
 the autopilot keeps it in the firing arc of the selected weapon group (the
 nose, for a fore mount; the ship turns its side or back to it for a side
 or aft mount; a ship without weapons, the nose), leading it by its
-velocity and turning no faster than the ship's own turn rate, and paces it about 2 km back at sublight (dropping out of warp).
+velocity and turning no faster than the ship's own turn rate, and paces it at sublight (dropping out of warp)
+inside the selected weapon's full-damage range: 80 % of it, 800 m to 2 km
+(1.5 km with a launcher selected; it changes when the weapon group does).
 It never arrives; it needs the ship's sensors above 50 % effectiveness
 (refused with a MESSAGE otherwise). STATUS shows it as an autopilot course
 (flag 0x04) and VIEW `turn` is 0. It ends, with a MESSAGE, on pitch, yaw,
 roll, speed or warp inputs, ACTION 4 or 8, a COURSE, a lost or changed lock
 (TARGET without 0x02 included), or sensors falling to 50 % or below.
+ACTION 2 (next target) during follow moves follow to the new lock.
 
 ACTION 9 (the client's [y=]) is the only way to dock; nothing docks by
 itself. Within a station's ring + 600 m and out of warp, it sets the speed to
@@ -683,6 +687,11 @@ u8 has_current
 [design]            // the player's saved design, if has_current
 ```
 
+Sent at join, and again during play whenever the server changes the ship's
+design itself (a hardpoint fitted, a module bought or sold at Supplies), so
+the shipyard starts a refit from the ship as it is. The client replaces its
+templates and saved design with the new ones.
+
 ### DESIGN_RESULT
 
 ```
@@ -736,12 +745,20 @@ is not sold (`max_buy` 0, buying it is refused): it comes only from Vex
 salvage, and stations buy it back. A trade that cannot happen (not
 docked, hold full, no credits) changes nothing and says why in `text`.
 
+**In space** (not docked) MARKET still answers a TRADE: `station` is 0xFF,
+`hold_kg` and `cargo_kg` are the ship's, and the rows are only the items in
+the hold (`have` > 0), with `price`, `sell` and `max_buy` 0; `text` says to
+dock. TRADE with count 0 there is how the client views its hold.
+
 **Station modules** have item id `0x80 | part id` (a PARTS id), for example
 `0x95` the light shield. Buying one fits it into the first free slot that
 takes it (one per TRADE, whatever the count); selling one takes one out and
 pays back `sell`. For a module `mass_kg` is the part's mass, `have` the
 number fitted and `max_buy` 1 if there is a free slot and the credits, else
-0. Modules do not use the cargo hold.
+0. Modules do not use the cargo hold. The modules are the light shield,
+radiator, sensor, capacitor, RCS thrusters, armor plate and the launchers:
+rocket pod, torpedo tube and dart rack (not aft). A launcher fitted here
+starts empty and loads its rounds from the hold.
 
 Item **0xF0** is a **practice drone**: free (`price`, `sell` and `mass_kg`
 0), `have` 1 while one is booked or flying, `max_buy` 1 if none is. Buying

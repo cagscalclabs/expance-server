@@ -12,9 +12,11 @@ WORKDIR /app
 # /dev/dri is passed in (compose.gpu.yaml), else by numba-compiled code;
 # numpy and Pillow do the rest
 # (g++ only while pip runs: some platforms, ARM among them, build moderngl
-# from source)
+# from source). Battle films (battles.py, battlefilm.py) render with the same
+# OpenGL and encode with ffmpeg.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends libegl1 libgl1 libegl-mesa0 libgl1-mesa-dri g++ \
+       ffmpeg \
     && pip install --no-cache-dir "numpy>=2.0,<3" "pillow>=10,<13" "numba>=0.60,<1" \
        "moderngl>=5.10,<6" \
     && apt-get purge -y --auto-remove g++ \

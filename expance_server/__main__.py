@@ -10,6 +10,7 @@ import urllib.parse
 
 from . import __version__
 from . import web as W
+from .battles import DEFAULT_QUOTA, FILM_BACKENDS
 from .galaxy import WORLDS
 from .oidc import AUTH_METHODS, DEFAULT_SCOPE, OidcClient
 from .protocol import DEFAULT_PORT, MAX_STR, is_valid_text
@@ -61,6 +62,14 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
     p.add_argument("--stock-only", action="store_true",
                    help="never show one player's custom assets to another (use while "
                         "recording or streaming)")
+    p.add_argument("--battle-films", choices=FILM_BACKENDS, default=dflt("BATTLE_FILMS", "auto"),
+                   help="record every fight and render it into a video for the website's "
+                        "World Map page (needs --data-dir, ffmpeg and OpenGL): gpu, software "
+                        "(Mesa on the CPU), off; default auto: the GPU, else software")
+    p.add_argument("--battle-films-quota-mb", type=int,
+                   default=dflt("BATTLE_FILMS_QUOTA_MB", DEFAULT_QUOTA >> 20),
+                   help="disk space the films may fill; the oldest go first "
+                        f"(default {DEFAULT_QUOTA >> 20} MiB)")
     w = p.add_argument_group("website (game info, content & IP policy, contact form)")
     w.add_argument("--http-port", type=int, default=8080,
                    help="HTTP port for the website (default 8080; compose maps 80 to it)")
@@ -121,6 +130,8 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
     args.render_auto = args.render_workers < 0
     if args.render_auto:
         args.render_workers = default_workers()
+    if not 16 <= args.battle_films_quota_mb <= 1 << 20:
+        p.error("--battle-films-quota-mb must be 16-1048576")
     if not 0 <= args.game_port <= 65535:
         p.error("--game-port must be 0-65535")
     for flag in ("site_url", "game_host", "site_operator", "contact_email", "dmca_agent"):
@@ -143,7 +154,8 @@ async def amain(args: argparse.Namespace) -> None:
                         world=args.world, fresh_pilots=bool(args.fresh_pilots),
                         stock_only=args.stock_only, site_url=args.site_url,
                         oidc=args.oidc, render_workers=args.render_workers,
-                        raster=args.raster)
+                        raster=args.raster, battle_films=args.battle_films,
+                        battle_quota=args.battle_films_quota_mb << 20)
     port = await server.start(args.host, args.port)
     log.info("ExpanCE server %s listening on %s:%d (%s world, seed %d, max %d players%s)",
              __version__, args.host, port, args.world, args.seed, args.max_players,
@@ -162,7 +174,7 @@ async def amain(args: argparse.Namespace) -> None:
         feed = MapFeed(server.sim, args.world)
         map_task = asyncio.create_task(feed.run())
         web = W.WebServer(W.Site(info, args.data_dir, server.web_status,
-                                 world_map=feed.body))
+                                 world_map=feed.body, films=server.film_library))
         hport = await web.start(args.host, args.http_port)
         log.info("website on %s:%d (world map %d s behind the game)", args.host, hport,
                  MAP_DELAY)

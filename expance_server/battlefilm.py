@@ -1,0 +1,1257 @@
+"""Battle film compositor: a battle recording (battles.py) -> an H.264 video
+and a poster image, rendered on the GPU.
+
+    python -m expance_server.battlefilm [--backend auto|gpu|software]
+                                        [--size 1280x720] [--fps 30]
+                                        RECORDING VIDEO POSTER
+
+The server's FilmMaker thread runs this as a child process, at low
+priority, one film at a time; it prints one JSON line (the film's record
+for the website) and exits 0, or exits non-zero with the reason on stderr.
+
+The film is shot in third person by a virtual camera director:
+
+* The hero is the pilot who did the most fighting. The usual shot looks over
+  the hero's shoulder at the foe they are engaging; it alternates with a
+  wide shot framing both, and a reverse shot from behind the foe. A ship
+  destroyed takes the camera to the explosion for a few seconds.
+* Every shot is a target for the camera, not a cut: the desired eye and
+  look-at points are smoothed (a zero-phase filter: no lag on steady
+  motion) and the eye's speed is capped, so the camera flies from one
+  framing to the next and never jumps.
+
+The renderer draws the stock art only (ships by their frame's model
+number, scenery from defaults.py), at the recorded 10 ticks a second
+interpolated to the film's frame rate: lit meshes for ships and stations,
+textured spheres for planets and suns, a starfield, and additive glows for
+bolts, rockets, engines, shields and explosions. Text (title, callsigns)
+goes on with Pillow, the encoding is ffmpeg's libx264.
+
+Without a GPU, `--backend auto` falls back to Mesa's software renderer at
+a lower resolution (`gpu` refuses to); the result is the same film, slower.
+"""
+from __future__ import annotations
+
+import argparse
+import gzip
+import json
+import math
+import os
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+
+from . import defaults as D
+from . import fx as FX
+from . import raster as R
+from .protocol import BodyKind, Color
+
+FORMAT = 1
+TICK_S = 0.1
+SIZE = (1280, 720)
+SOFT_SIZE = (854, 480)
+FPS = 30
+FOV_Y = 50.0                  # degrees
+NEAR, FAR = 0.5, 2.0e5        # m: the battle pass
+FAR_NEAR, FAR_FAR = 50.0, 1.0e11   # m: scenery pass (planets, suns)
+MSAA = 4
+STARS = 3200
+SHOT_S = 9.0                  # s per shot before the director changes framing
+KILL_SHOT_S = 3.5             # s on an explosion
+WIDE_MAX = 700.0              # m: a wide shot pulls back at most this far (ships stay visible)
+IN_FRAME = 0.7               # the subject is kept within this share of the half-frame
+SMOOTH_S = 0.9                # s, the camera's smoothing time constant
+CAM_SPEED = 900.0             # m/s the eye may move beyond the hero's own speed
+TITLE_S = 4.5
+LABEL_MIN_PX = 3.0            # ships smaller than this on screen get a marker
+TEAM_RGB = {0: R.UI_RGB[Color.CYAN], 1: R.UI_RGB[Color.RED]}
+ENGINE_RGB = {0: (255, 170, 80), 1: (255, 90, 170)}
+SHIELD_RGB = (90, 170, 255)
+
+
+# ------------------------------------------------------------------ recording
+@dataclass
+class Track:
+    id: int
+    model: int
+    team: int
+    pos: np.ndarray           # (n, 3), NaN where absent
+    fwd: np.ndarray
+    up: np.ndarray
+    alive: np.ndarray         # (n,) bool
+    thrust: np.ndarray
+    dead: np.ndarray          # (n,) int: section bitmask
+    hot: np.ndarray
+    part: np.ndarray          # in the fight (not a bystander)
+    jump: np.ndarray          # arrived by a jump at this tick (no interpolation into it)
+    shield: np.ndarray
+    activity: np.ndarray = field(default=None)   # (n,) recent fighting, 0..
+
+
+@dataclass
+class Recording:
+    header: dict
+    trailer: dict
+    ticks: np.ndarray                         # (n,) tick numbers
+    tracks: dict[int, Track]
+    bolts: list[np.ndarray]                   # per tick, (k, 12)
+    rockets: list[np.ndarray]                 # per tick, (k, 10)
+    effects: np.ndarray                       # (m, 12): tick index + the e row
+    names: dict[int, str]                     # ship id -> callsign
+    centres: np.ndarray                       # (n, 3): the action's centre each tick
+
+    @property
+    def n(self) -> int:
+        return len(self.ticks)
+
+
+def load(path: str) -> Recording:
+    header, trailer, frames = None, None, []
+    with gzip.open(path, "rt", encoding="ascii") as f:
+        for line in f:
+            rec = json.loads(line)
+            if header is None:
+                header = rec
+            elif "t" in rec:
+                frames.append(rec)
+            else:
+                trailer = rec
+    if header is None or header.get("format") != FORMAT:
+        raise ValueError("not a battle recording (or a different format)")
+    if trailer is None:
+        raise ValueError("recording has no end (cut off)")
+    end = trailer.get("end", frames[-1]["t"] if frames else 0)
+    frames = [fr for fr in frames if fr["t"] <= end]
+    if len(frames) < 2:
+        raise ValueError("recording too short")
+    n = len(frames)
+    ticks = np.array([fr["t"] for fr in frames], np.int64)
+    ids: dict[int, tuple[int, int]] = {}
+    for fr in frames:
+        for row in fr["s"]:
+            ids.setdefault(int(row[0]), (int(row[1]), int(row[2])))
+    tracks = {}
+    for sid, (model, team) in ids.items():
+        nan = np.full((n, 3), np.nan)
+        tracks[sid] = Track(sid, model, team, nan.copy(), nan.copy(), nan.copy(),
+                            np.zeros(n, bool), np.zeros(n, bool), np.zeros(n, np.int32),
+                            np.zeros(n, np.int32), np.zeros(n, bool), np.zeros(n, bool),
+                            np.zeros(n, bool))
+    bolts, rockets, effects = [], [], []
+    for k, fr in enumerate(frames):
+        for row in fr["s"]:
+            t = tracks[int(row[0])]
+            t.pos[k] = row[3:6]
+            t.fwd[k] = row[6:9]
+            t.up[k] = row[9:12]
+            t.alive[k] = bool(row[12])
+            t.thrust[k] = bool(row[13])
+            t.dead[k] = int(row[14])
+            t.hot[k] = int(row[15])
+            t.part[k] = bool(row[16])
+            t.jump[k] = bool(row[17])
+            t.shield[k] = bool(row[18])
+        bolts.append(np.array(fr["b"], np.float64).reshape(-1, 12))
+        rockets.append(np.array(fr["r"], np.float64).reshape(-1, 10))
+        for row in fr["e"]:
+            effects.append([k, *row])
+    eff = np.array(effects, np.float64).reshape(-1, 12)
+    # activity: shots fired and hits taken, decaying over ~3 s
+    for t in tracks.values():
+        act = np.zeros(n)
+        for k in range(n):
+            b = bolts[k]
+            r = rockets[k]
+            act[k] += np.count_nonzero(b[:, 1] == t.id) * 0.3 + np.count_nonzero(r[:, 1] == t.id)
+        if len(eff):
+            for k, on in zip(eff[:, 0].astype(int), eff[:, 2].astype(int)):
+                if on == t.id:
+                    act[k] += 1.0
+        decay = math.exp(-1.0 / 30.0)
+        out = np.zeros(n)
+        acc = 0.0
+        for k in range(n):
+            acc = acc * decay + act[k]
+            out[k] = acc
+        back = 0.0
+        for k in range(n - 1, -1, -1):           # a little anticipation too
+            back = back * math.exp(-1.0 / 10.0) + act[k]
+            out[k] += 0.5 * back
+        t.activity = out
+    names = {}
+    for key, v in (trailer.get("players") or {}).items():     # callsigns, by ship id
+        try:
+            names[int(key)] = str(v)[:32]
+        except ValueError:
+            pass
+    centres = np.array([fr.get("c", (0, 0, 0)) for fr in frames], np.float64)
+    return Recording(header, trailer, ticks, tracks, bolts, rockets, eff, names, centres)
+
+
+# ------------------------------------------------------------- interpolation
+def _norm(v: np.ndarray) -> np.ndarray:
+    n = np.linalg.norm(v, axis=-1, keepdims=True)
+    return v / np.maximum(n, 1e-9)
+
+
+def sample_track(t: Track, tau: float) -> tuple[np.ndarray, np.ndarray, np.ndarray] | None:
+    """(pos, fwd, up) of a ship at time tau (ticks from the start), or None
+    if it isn't there (or is destroyed)."""
+    n = len(t.alive)
+    k = int(math.floor(tau))
+    if k < 0 or k >= n or not t.alive[k] or np.isnan(t.pos[k, 0]):
+        return None
+    f = tau - k
+    if k + 1 < n and t.alive[k + 1] and not np.isnan(t.pos[k + 1, 0]) and not t.jump[k + 1]:
+        p = t.pos[k] * (1 - f) + t.pos[k + 1] * f
+        fw = _norm(t.fwd[k] * (1 - f) + t.fwd[k + 1] * f)
+        up = t.up[k] * (1 - f) + t.up[k + 1] * f
+    else:
+        p, fw, up = t.pos[k], _norm(t.fwd[k]), t.up[k]
+    right = _norm(np.cross(fw, up))
+    up = np.cross(right, fw)
+    return p, fw, up
+
+
+def _velocity(t: Track, k: int) -> np.ndarray:
+    n = len(t.alive)
+    a, b = max(0, k - 1), min(n - 1, k + 1)
+    if b == a or np.isnan(t.pos[a, 0]) or np.isnan(t.pos[b, 0]):
+        return np.zeros(3)
+    return (t.pos[b] - t.pos[a]) / ((b - a) * TICK_S)
+
+
+# ------------------------------------------------------------------- director
+CHASE, WIDE, REVERSE, KILL = range(4)
+SHOTS = (CHASE, WIDE, CHASE, REVERSE)
+UP = np.array((0.0, 0.0, 1.0))
+
+
+def pick_hero(rec: Recording) -> Track | None:
+    players = [t for t in rec.tracks.values() if t.team == 0 and t.part.any()]
+    if not players:
+        return None
+    return max(players, key=lambda t: (float(t.activity.sum()), -t.id))
+
+
+def _foe_of(rec: Recording, hero: Track, k: int, hp: np.ndarray) -> Track | None:
+    best, bs = None, -1.0
+    for t in rec.tracks.values():
+        if t is hero or not t.alive[k] or not t.part[k] or np.isnan(t.pos[k, 0]):
+            continue
+        if t.team == hero.team and t.team == 0 and not t.activity[k]:
+            continue
+        d = float(np.linalg.norm(t.pos[k] - hp))
+        score = (1.0 + t.activity[k]) / (1.0 + d / 800.0)
+        if score > bs:
+            best, bs = t, score
+    return best
+
+
+def _side(a: np.ndarray, prev: np.ndarray | None) -> np.ndarray:
+    s = np.cross(a, UP)
+    if np.linalg.norm(s) < 1e-6:
+        s = np.cross(a, (1.0, 0.0, 0.0))
+    s = s / np.linalg.norm(s)
+    if prev is not None and np.dot(s, prev) < 0:
+        s = -s
+    return s
+
+
+def plan(rec: Recording, fps: int = FPS) -> tuple[np.ndarray, np.ndarray, list[int]]:
+    """The camera: (eye, look) for every film frame, and the shot of each."""
+    nframes = int((rec.n - 1) * TICK_S * fps) + 1
+    per_tick = 1.0 / (TICK_S * fps)
+    hero = pick_hero(rec)
+    eye = np.zeros((nframes, 3))
+    look = np.zeros((nframes, 3))
+    subject = np.full((nframes, 3), np.nan)       # what must stay in frame
+    shots = []
+    side_prev = None
+    last_hero = None
+    # explosions of ships: kill shots
+    kills = []
+    if len(rec.effects):
+        for row in rec.effects:
+            if int(row[9]) == FX.DEATH:
+                kills.append((row[0], row[3:6].copy()))
+    for i in range(nframes):
+        tau = i * per_tick
+        k = min(rec.n - 1, int(tau))
+        sec = i / fps
+        shot = SHOTS[int(sec // SHOT_S) % len(SHOTS)]
+        kill = next((p for kt, p in kills if 0 <= tau - kt < KILL_SHOT_S / TICK_S), None)
+        hs = sample_track(hero, tau) if hero is not None else None
+        if hs is not None:
+            last_hero = hs
+        if hs is None:
+            hs = last_hero if last_hero is not None else (rec.centres[k], np.array((1.0, 0, 0)), UP)
+        hp, hf, _ = hs
+        hr = _radius(hero)
+        foe = _foe_of(rec, hero, k, hp) if hero is not None else None
+        fp = None
+        if foe is not None:
+            fs = sample_track(foe, tau)
+            fp = fs[0] if fs is not None else None
+        if kill is not None:
+            shot = KILL
+        if shot == KILL:
+            centre = kill
+            a = _norm(centre - hp) if np.linalg.norm(centre - hp) > 1 else hf
+            side_prev = _side(a, side_prev)
+            dist = 320.0
+            e = centre - a * dist * 0.55 + side_prev * dist * 0.75 + UP * dist * 0.3
+            lk = centre
+        elif fp is None:                         # nobody to face: circle the hero slowly
+            ang = sec * math.radians(8.0)
+            back = -hf * math.cos(ang) + _side(hf, side_prev) * math.sin(ang)
+            side_prev = _side(hf, side_prev)
+            e = hp + back * (6.0 * hr + 40.0) + UP * (2.0 * hr + 10.0)
+            lk = hp + hf * 60.0
+        else:
+            a = fp - hp
+            d = float(np.linalg.norm(a))
+            a = a / max(d, 1e-6)
+            side_prev = _side(a, side_prev)
+            sway = math.sin(sec * 2 * math.pi / 23.0) * 0.35
+            if shot == CHASE:
+                back = 4.0 * hr + 40.0
+                e = hp - a * back + side_prev * back * (0.3 + 0.5 * sway) + UP * back * 0.22
+                lk = hp + a * min(d, 300.0) * 0.4
+            elif shot == REVERSE and foe is not None:
+                fr = _radius(foe)
+                back = 4.0 * fr + 40.0
+                e = fp + a * back + side_prev * back * (0.3 + 0.5 * sway) + UP * back * 0.22
+                lk = fp - a * min(d, 300.0) * 0.4
+            else:                                 # wide: both in frame, from the side
+                mid = (hp + fp) / 2
+                span = d / 2 + max(hr, 20.0) * 2
+                dist = span / math.tan(math.radians(FOV_Y * 0.42)) + 30.0
+                dist = min(dist, WIDE_MAX)
+                mid = hp + (fp - hp) * min(0.5, WIDE_MAX * 0.6 / max(d, 1.0))   # the hero stays big
+                e = mid + side_prev * dist * (0.92 + 0.2 * sway) + UP * dist * 0.28 - a * dist * 0.2
+                lk = mid
+        eye[i], look[i] = e, lk
+        if shot == KILL:
+            subject[i] = kill
+        elif hs is not None:
+            subject[i] = hp
+        shots.append(shot)
+    # smooth (zero phase: forward then backward), then cap the eye's speed
+    alpha = 1.0 - math.exp(-1.0 / (SMOOTH_S * fps))
+    for arr in (eye, look):
+        _zero_phase(arr, alpha)
+    hero_speed = np.zeros(nframes)
+    if hero is not None:
+        for i in range(nframes):
+            k = min(rec.n - 1, int(i * per_tick))
+            hero_speed[i] = float(np.linalg.norm(_velocity(hero, k)))
+    _cap_speed(eye, (hero_speed + CAM_SPEED) / fps)
+    _cap_speed(look, (hero_speed + CAM_SPEED * 2.5) / fps)
+    _keep_in_frame(eye, look, subject, alpha)
+    return eye, look, shots
+
+
+def _radius(t: Track | None) -> float:
+    if t is None:
+        return 15.0
+    from .view import MODELS
+    m = MODELS.get(t.model)
+    return float(m["radius"]) if m else 15.0
+
+
+def _keep_in_frame(eye: np.ndarray, look: np.ndarray, subject: np.ndarray,
+                   alpha: float) -> None:
+    """Turn the camera just enough that the subject stays inside the frame
+    (IN_FRAME of the half-height from the centre), then smooth that turn."""
+    limit = math.atan(math.tan(math.radians(FOV_Y) / 2) * IN_FRAME)
+    for i in range(len(eye)):
+        if np.isnan(subject[i, 0]):
+            continue
+        to_s = subject[i] - eye[i]
+        ds = float(np.linalg.norm(to_s))
+        to_l = look[i] - eye[i]
+        dl = float(np.linalg.norm(to_l))
+        if ds < 1e-3 or dl < 1e-3:
+            continue
+        a, b = to_l / dl, to_s / ds
+        ang = math.acos(max(-1.0, min(1.0, float(np.dot(a, b)))))
+        if ang <= limit:
+            continue
+        # rotate the view direction toward the subject (slerp) until it is at the limit
+        t = 1.0 - limit / ang
+        so = math.sin(ang)
+        d = (math.sin((1 - t) * ang) * a + math.sin(t * ang) * b) / max(so, 1e-6)
+        look[i] = eye[i] + d * dl
+    _zero_phase(look, min(1.0, alpha * 3.0))
+
+
+def _zero_phase(a: np.ndarray, alpha: float) -> None:
+    for _ in range(2):                        # two passes each way: a smoother curve
+        for i in range(1, len(a)):
+            a[i] = a[i - 1] + (a[i] - a[i - 1]) * alpha
+        for i in range(len(a) - 2, -1, -1):
+            a[i] = a[i + 1] + (a[i] - a[i + 1]) * alpha
+
+
+def _cap_speed(a: np.ndarray, step: np.ndarray) -> None:
+    for i in range(1, len(a)):
+        d = a[i] - a[i - 1]
+        n = float(np.linalg.norm(d))
+        if n > step[i]:
+            a[i] = a[i - 1] + d * (step[i] / n)
+
+
+def camera_basis(eye: np.ndarray, look: np.ndarray, prev_up: np.ndarray | None
+                 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    f = look - eye
+    f = f / max(float(np.linalg.norm(f)), 1e-6)
+    up = UP if prev_up is None else prev_up
+    if abs(float(np.dot(f, UP))) < 0.97:
+        up = UP
+    r = np.cross(f, up)
+    r = r / max(float(np.linalg.norm(r)), 1e-6)
+    u = np.cross(r, f)
+    return f, r, u
+
+
+# -------------------------------------------------------------------- shaders
+_MESH_VS = """
+#version 330
+uniform mat4 proj;
+uniform mat3 view;
+uniform mat3 rot;
+uniform vec3 offs;
+uniform float scale;
+in vec3 in_pos;
+in vec3 in_nrm;
+in vec3 in_col;
+in vec3 in_mat;      // spec, emit, accent
+in float in_sec;
+out vec3 v_n;
+out vec3 v_w;
+flat out vec3 v_col;
+flat out vec3 v_mat;
+flat out float v_sec;
+void main() {
+    vec3 w = rot * (in_pos * scale) + offs;
+    v_w = w;
+    v_n = rot * in_nrm;
+    v_col = in_col;
+    v_mat = in_mat;
+    v_sec = in_sec;
+    gl_Position = proj * vec4(view * w, 1.0);
+}
+"""
+_MESH_FS = """
+#version 330
+uniform vec3 light;
+uniform vec3 accent;
+uniform int dead;
+uniform int hot;
+uniform float flick;
+in vec3 v_n;
+in vec3 v_w;
+flat in vec3 v_col;
+flat in vec3 v_mat;
+flat in float v_sec;
+out vec4 color;
+void main() {
+    vec3 n = normalize(v_n);
+    vec3 V = normalize(-v_w);
+    if (dot(n, V) < 0.0) n = -n;
+    vec3 base = v_mat.z > 0.5 ? accent : v_col;
+    int sec = int(v_sec + 0.5);
+    bool isdead = sec < 6 && ((dead >> sec) & 1) == 1;
+    bool ishot = sec < 6 && ((hot >> sec) & 1) == 1;
+    if (isdead) base *= 0.32;
+    float lam = max(dot(n, light), 0.0);
+    vec3 h = normalize(light + V);
+    float sp = pow(max(dot(n, h), 0.0), 28.0) * v_mat.x;
+    float rim = pow(1.0 - max(dot(n, V), 0.0), 3.0);
+    vec3 lit = base * (0.10 + 0.95 * lam) + vec3(sp) + vec3(0.10, 0.14, 0.22) * rim;
+    if (v_mat.y > 0.0) lit = mix(lit, base * 1.15, v_mat.y);
+    if (ishot) lit += vec3(1.0, 0.45, 0.1) * (0.35 + 0.25 * flick);
+    color = vec4(lit, 1.0);
+}
+"""
+_SPHERE_VS = """
+#version 330
+uniform mat4 proj;
+uniform mat3 view;
+uniform vec3 offs;
+uniform float radius;
+in vec3 in_dir;
+out vec3 v_d;
+out vec3 v_w;
+void main() {
+    vec3 w = offs + in_dir * radius;
+    v_d = in_dir;
+    v_w = w;
+    gl_Position = proj * vec4(view * w, 1.0);
+}
+"""
+_SPHERE_FS = """
+#version 330
+uniform sampler2D tex;
+uniform vec3 light;
+uniform int self_lit;
+uniform vec3 atmo;
+uniform float has_atmo;
+in vec3 v_d;
+in vec3 v_w;
+out vec4 color;
+const float PI = 3.14159265;
+void main() {
+    vec3 d = normalize(v_d);
+    float lon = atan(d.y, d.x);
+    if (lon < 0.0) lon += 2.0 * PI;
+    float lat = asin(clamp(d.z, -1.0, 1.0));
+    vec3 c = texture(tex, vec2(lon / (2.0 * PI), 0.5 - lat / PI)).rgb;
+    vec3 V = normalize(-v_w);
+    float rim = pow(1.0 - max(dot(d, V), 0.0), 2.5);
+    if (self_lit == 1) {
+        color = vec4(c * 1.1 + vec3(1.0, 0.9, 0.7) * rim * 0.6, 1.0);
+        return;
+    }
+    float lam = dot(d, light);
+    float day = smoothstep(-0.08, 0.25, lam);
+    vec3 lit = c * (0.03 + 0.97 * day * max(lam, 0.0) * 1.1 + 0.05 * day);
+    lit += atmo * has_atmo * rim * (0.25 + 0.75 * smoothstep(-0.2, 0.4, lam));
+    color = vec4(lit, 1.0);
+}
+"""
+# camera-facing quads, additive: soft glows, rings, fireballs
+_GLOW_VS = """
+#version 330
+uniform mat4 proj;
+uniform mat3 view;
+uniform float px;            // world m per pixel at 1 m (for the minimum size)
+in vec2 in_corner;
+in vec3 i_pos;
+in float i_size;
+in vec4 i_col;               // rgb, intensity
+in vec3 i_kind;              // kind, t (0..1), seed
+out vec2 v_uv;
+flat out vec4 v_col;
+flat out vec3 v_kind;
+void main() {
+    vec3 c = view * i_pos;
+    float size = max(i_size, 2.5 * px * max(-c.z, 0.0));
+    c.xy += in_corner * size;
+    v_uv = in_corner;
+    v_col = i_col;
+    v_kind = i_kind;
+    gl_Position = proj * vec4(c, 1.0);
+}
+"""
+_GLOW_FS = """
+#version 330
+in vec2 v_uv;
+flat in vec4 v_col;
+flat in vec3 v_kind;
+out vec4 color;
+float hash(vec3 p) {
+    p = fract(p * 0.3183099 + 0.1);
+    p *= 17.0;
+    return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+}
+float noise(vec3 x) {
+    vec3 i = floor(x);
+    vec3 f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(mix(hash(i), hash(i + vec3(1, 0, 0)), f.x),
+                   mix(hash(i + vec3(0, 1, 0)), hash(i + vec3(1, 1, 0)), f.x), f.y),
+               mix(mix(hash(i + vec3(0, 0, 1)), hash(i + vec3(1, 0, 1)), f.x),
+                   mix(hash(i + vec3(0, 1, 1)), hash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+}
+float fbm(vec3 p) {
+    float a = 0.5, s = 0.0;
+    for (int i = 0; i < 4; i++) { s += a * noise(p); p *= 2.03; a *= 0.5; }
+    return s;
+}
+vec3 fire(float t) {
+    vec3 c = mix(vec3(0.20, 0.18, 0.19), vec3(0.75, 0.20, 0.08), smoothstep(0.0, 0.36, t));
+    c = mix(c, vec3(1.0, 0.55, 0.10), smoothstep(0.36, 0.6, t));
+    c = mix(c, vec3(1.0, 0.85, 0.45), smoothstep(0.6, 0.85, t));
+    return mix(c, vec3(1.0), smoothstep(0.85, 1.0, t));
+}
+void main() {
+    float r = length(v_uv);
+    if (r > 1.0) discard;
+    int kind = int(v_kind.x + 0.5);
+    float t = v_kind.y;
+    vec3 rgb = v_col.rgb;
+    float k = v_col.a;
+    vec3 outc;
+    if (kind == 0) {                       // soft glow with a hot centre
+        float g = exp(-r * r * 9.0);
+        float core = exp(-r * r * 60.0);
+        outc = rgb * g * k + vec3(1.0) * core * k * 0.8;
+    } else if (kind == 1) {                // shock ring
+        float ring = exp(-pow((r - 0.85) / 0.06, 2.0));
+        outc = rgb * ring * k;
+    } else {                               // fireball
+        float n = fbm(vec3(v_uv * 3.2, v_kind.z * 7.1 + t * 2.0));
+        float front = 0.3 + 0.7 * (1.0 - pow(1.0 - t, 2.2));
+        float edge = front * (0.62 + 0.5 * n);
+        float inside = clamp((edge - r) / (0.08 * front) + 0.5, 0.0, 1.0);
+        float temp = clamp((1.15 - t * 1.05) * (1.0 - 0.75 * r / max(edge, 1e-3)) + (n - 0.5) * 0.5,
+                           0.0, 1.0);
+        float dens = clamp((2.2 - t * 2.4 + (n - 0.5) * 3.0) * 1.5, 0.0, 1.0);
+        float flash = exp(-pow(r / (0.35 + 0.3 * t), 2.0)) * pow(1.0 - t, 4.0) * 1.6;
+        outc = fire(temp) * inside * dens * k * 1.2 + vec3(1.0, 0.95, 0.85) * flash * k;
+        if (rgb.b > rgb.r) outc = outc * 0.35 + rgb * inside * dens * k;   // a shield flare
+    }
+    color = vec4(outc, 1.0);
+}
+"""
+# beams from tail to head, camera-facing
+_BOLT_VS = """
+#version 330
+uniform mat4 proj;
+uniform mat3 view;
+uniform float px;
+in vec2 in_corner;           // x: 0 tail .. 1 head, y: -1 .. 1 across
+in vec3 i_tail;
+in vec3 i_head;
+in float i_width;
+in vec3 i_col;
+out vec2 v_uv;
+flat out vec3 v_col;
+void main() {
+    vec3 t = view * i_tail;
+    vec3 h = view * i_head;
+    vec3 p = mix(t, h, in_corner.x);
+    vec3 ax = h - t;
+    float len = length(ax);
+    ax = len > 1e-4 ? ax / len : vec3(1.0, 0.0, 0.0);
+    vec3 side = cross(ax, normalize(p));
+    side = length(side) > 1e-5 ? normalize(side) : vec3(0.0, 1.0, 0.0);
+    float w = max(i_width, 1.6 * px * max(-p.z, 0.0));
+    p += side * in_corner.y * w;
+    p += ax * (in_corner.x * 2.0 - 1.0) * w;      // round the ends a little
+    v_uv = in_corner;
+    v_col = i_col;
+    gl_Position = proj * vec4(p, 1.0);
+}
+"""
+_BOLT_FS = """
+#version 330
+in vec2 v_uv;
+flat in vec3 v_col;
+out vec4 color;
+void main() {
+    float y = v_uv.y;
+    float taper = 0.25 + 0.75 * pow(clamp(v_uv.x, 0.0, 1.0), 1.4);
+    float core = exp(-y * y * 30.0) * taper;
+    float glow = exp(-y * y * 4.0) * taper;
+    color = vec4(v_col * glow * 0.9 + vec3(1.0) * core * 0.9, 1.0);
+}
+"""
+_STARS_VS = """
+#version 330
+uniform mat4 proj;
+uniform mat3 view;
+in vec3 in_dir;
+in vec3 in_col;
+in float in_size;
+out vec3 v_col;
+void main() {
+    vec3 c = view * (in_dir * 1.0e10);
+    v_col = in_col;
+    gl_PointSize = in_size;
+    gl_Position = proj * vec4(c, 1.0);
+}
+"""
+_STARS_FS = """
+#version 330
+in vec3 v_col;
+out vec4 color;
+void main() {
+    vec2 d = gl_PointCoord * 2.0 - 1.0;
+    float g = exp(-dot(d, d) * 1.6);
+    color = vec4(v_col * g, 1.0);
+}
+"""
+_FLAT_VS = """
+#version 330
+uniform mat4 proj;
+uniform mat3 view;
+uniform vec3 offs;
+uniform float radius;
+in vec2 in_corner;
+out vec2 v_uv;
+void main() {
+    vec3 c = view * offs;
+    c.xy += in_corner * radius;
+    v_uv = in_corner * 0.5 + 0.5;
+    gl_Position = proj * vec4(c, 1.0);
+}
+"""
+_FLAT_FS = """
+#version 330
+uniform sampler2D tex;
+uniform sampler2D alpha;
+in vec2 v_uv;
+out vec4 color;
+void main() {
+    color = vec4(texture(tex, v_uv).rgb * texture(alpha, v_uv).r * 0.8, 1.0);
+}
+"""
+
+
+def perspective(fov_y: float, aspect: float, near: float, far: float) -> np.ndarray:
+    f = 1.0 / math.tan(math.radians(fov_y) / 2)
+    m = np.zeros((4, 4))
+    m[0, 0] = f / aspect
+    m[1, 1] = f
+    m[2, 2] = (far + near) / (near - far)
+    m[2, 3] = 2 * far * near / (near - far)
+    m[3, 2] = -1.0
+    return m
+
+
+def _f4(m: np.ndarray) -> bytes:
+    """A matrix for a GLSL uniform (column-major)."""
+    return np.ascontiguousarray(m.T, dtype="f4").tobytes()
+
+
+# ------------------------------------------------------------------- renderer
+def open_context(backend: str):
+    """(context, renderer name, software?) or raises RuntimeError."""
+    import moderngl
+    from . import gpu
+    attempts = ([{"backend": "egl", "device_index": i} for i in range(4)]
+                if sys.platform.startswith("linux") else [{}])
+    soft = None
+    err = None
+    for kw in attempts:
+        try:
+            ctx = moderngl.create_standalone_context(require=330, **kw)
+        except Exception as e:                   # no driver, no device
+            err = err or e
+            continue
+        name = ctx.info.get("GL_RENDERER", "?")
+        if any(s in name.lower() for s in gpu.SOFTWARE):
+            if soft is None:
+                soft = (ctx, name)
+            else:
+                ctx.release()
+            continue
+        if soft is not None:
+            soft[0].release()
+        return ctx, name, False
+    if soft is not None and backend != "gpu":
+        return soft[0], soft[1], True
+    if soft is not None:
+        soft[0].release()
+    why = gpu.dri_problem() or (f"only a software renderer ({soft[1]})" if soft else str(err))
+    raise RuntimeError(f"no GPU for battle films: {why}")
+
+
+class Renderer:
+    def __init__(self, ctx, size: tuple[int, int], rec: Recording) -> None:
+        import moderngl
+        self.mgl = moderngl
+        self.ctx = ctx
+        self.W, self.H = size
+        samples = min(MSAA, ctx.max_samples)
+        self.color = ctx.renderbuffer(size, 4, samples=samples)
+        self.depth = ctx.depth_renderbuffer(size, samples=samples)
+        self.fbo = ctx.framebuffer([self.color], self.depth)
+        self.out_rb = ctx.renderbuffer(size, 4)
+        self.out = ctx.framebuffer([self.out_rb])
+        self.rec = rec
+        self.p_mesh = ctx.program(vertex_shader=_MESH_VS, fragment_shader=_MESH_FS)
+        self.p_sphere = ctx.program(vertex_shader=_SPHERE_VS, fragment_shader=_SPHERE_FS)
+        self.p_glow = ctx.program(vertex_shader=_GLOW_VS, fragment_shader=_GLOW_FS)
+        self.p_bolt = ctx.program(vertex_shader=_BOLT_VS, fragment_shader=_BOLT_FS)
+        self.p_stars = ctx.program(vertex_shader=_STARS_VS, fragment_shader=_STARS_FS)
+        self.p_flat = ctx.program(vertex_shader=_FLAT_VS, fragment_shader=_FLAT_FS)
+        self.proj = perspective(FOV_Y, self.W / self.H, NEAR, FAR)
+        self.proj_far = perspective(FOV_Y, self.W / self.H, FAR_NEAR, FAR_FAR)
+        self.px = 2 * math.tan(math.radians(FOV_Y) / 2) / self.H
+        self.meshes: dict[object, tuple] = {}
+        self.quad = ctx.buffer(np.array([-1, -1, 1, -1, -1, 1, 1, 1], "f4").tobytes())
+        self.strip = ctx.buffer(np.array([0, -1, 1, -1, 0, 1, 1, 1], "f4").tobytes())
+        self._spheres: dict[str, object] = {}
+        self._sphere_vao = self._sphere_mesh()
+        self._stars = self._starfield(int(rec.header.get("id", "0")[:8] or "0", 16))
+        self.flick = 0.0
+        hdr_bodies = rec.header.get("bodies", [])
+        star = next((b for b in hdr_bodies if b["kind"] == BodyKind.STAR), None)
+        self.sun = _norm(np.array(star["pos"], float)) if star else _norm(np.array((-0.4, 0.6, 0.5)))
+        self.bodies = hdr_bodies
+
+    # ---- one-off geometry
+    def _sphere_mesh(self):
+        n_lat, n_lon = 48, 96
+        lat = np.linspace(-math.pi / 2, math.pi / 2, n_lat + 1)
+        lon = np.linspace(0, 2 * math.pi, n_lon + 1)
+        tris = []
+        for i in range(n_lat):
+            for j in range(n_lon):
+                quad = [(lat[i], lon[j]), (lat[i], lon[j + 1]), (lat[i + 1], lon[j + 1]),
+                        (lat[i + 1], lon[j])]
+                p = [(math.cos(a) * math.cos(b), math.cos(a) * math.sin(b), math.sin(a))
+                     for a, b in quad]
+                tris += [p[0], p[1], p[2], p[0], p[2], p[3]]
+        buf = self.ctx.buffer(np.array(tris, "f4").tobytes())
+        return self.ctx.vertex_array(self.p_sphere, [(buf, "3f", "in_dir")])
+
+    def _starfield(self, seed: int):
+        rng = np.random.default_rng(seed or 1)
+        d = _norm(rng.normal(size=(STARS, 3)))
+        mag = rng.power(0.35, STARS)               # many faint, a few bright
+        tint = np.array([(1.0, 0.92, 0.8), (0.8, 0.88, 1.0), (1.0, 1.0, 1.0)])[
+            rng.integers(0, 3, STARS)]
+        col = tint * (0.35 + 1.1 * mag[:, None])
+        size = (1.8 + 3.2 * mag ** 2) * max(1.0, self.H / 720)
+        data = np.hstack([d, col, size[:, None]]).astype("f4")
+        buf = self.ctx.buffer(data.tobytes())
+        return self.ctx.vertex_array(self.p_stars, [(buf, "3f 3f 1f", "in_dir", "in_col", "in_size")])
+
+    def _mesh(self, key, model: dict):
+        vao = self.meshes.get(key)
+        if vao is not None:
+            return vao
+        verts = np.array(model["verts"], np.float64)
+        rows = []
+        for f in model["faces"]:
+            a, b, c, sec, mat, two, n, corner = f
+            if isinstance(mat, R.Material):
+                col = np.array(mat.rgb) / 255.0
+                m = (mat.spec, mat.emit, 0.0)
+            else:                                  # 0: the faction colour
+                col = np.zeros(3)
+                m = (0.3, 0.0, 1.0)
+            for vi, cn in zip((a, b, c), corner):
+                rows.append([*verts[vi], *cn, *col, *m, float(sec if sec is not None else 7)])
+        data = np.array(rows, "f4")
+        buf = self.ctx.buffer(data.tobytes())
+        vao = self.ctx.vertex_array(self.p_mesh, [(buf, "3f 3f 3f 3f 1f", "in_pos", "in_nrm",
+                                                   "in_col", "in_mat", "in_sec")])
+        engines = [np.array(e, float) for e in model.get("engines", [])]
+        self.meshes[key] = (vao, engines)
+        return self.meshes[key]
+
+    def _sphere_tex(self, look):
+        tex = self._spheres.get(look.name)
+        if tex is None:
+            img = np.ascontiguousarray(look.tex, dtype=np.uint8)
+            tex = self.ctx.texture((img.shape[1], img.shape[0]), 3, img.tobytes())
+            tex.build_mipmaps()
+            tex.repeat_y = False
+            self._spheres[look.name] = tex
+        return tex
+
+    # ---- a frame
+    def render(self, tau: float, eye: np.ndarray, basis, frame_no: int) -> np.ndarray:
+        ctx = self.ctx
+        f, r, u = basis
+        view = np.array([r, u, -f])               # world -> camera (OpenGL: looks down -z)
+        self.flick = 0.5 + 0.5 * math.sin(frame_no * 1.7)
+        self.fbo.use()
+        ctx.clear(0.0, 0.0, 0.012, 1.0)
+        # scenery: suns, planets, nebulae, the starfield
+        ctx.enable(self.mgl.DEPTH_TEST | self.mgl.BLEND)
+        ctx.blend_func = self.mgl.ONE, self.mgl.ONE
+        self.fbo.depth_mask = False
+        vt = np.ascontiguousarray(view.T, "f4").tobytes()
+        for p in (self.p_stars, self.p_flat, self.p_sphere, self.p_glow, self.p_bolt, self.p_mesh):
+            p["view"].write(vt)
+        self.p_stars["proj"].write(_f4(self.proj_far))
+        ctx.enable(self.mgl.PROGRAM_POINT_SIZE)
+        ctx.disable(self.mgl.DEPTH_TEST)          # (at the far plane: depth can't tell them apart)
+        self._stars.render(self.mgl.POINTS)
+        ctx.enable(self.mgl.DEPTH_TEST)
+        glows = []
+        self.p_flat["proj"].write(_f4(self.proj_far))
+        for b in self.bodies:
+            if b["kind"] == BodyKind.NEBULA:
+                look = D.nebula(b["seed"])
+                self._flat(look, np.array(b["pos"], float) - eye, b["radius"])
+        ctx.disable(self.mgl.BLEND)
+        self.fbo.depth_mask = True
+        self.p_sphere["proj"].write(_f4(self.proj_far))
+        stations = []
+        for b in self.bodies:
+            off = np.array(b["pos"], float) - eye
+            kind = b["kind"]
+            if kind == BodyKind.STATION:
+                stations.append((off, b["radius"]))
+            elif kind in (BodyKind.PLANET, BodyKind.STAR):
+                if float(np.linalg.norm(off)) < b["radius"] * 1.001:
+                    continue                      # (the camera is inside it)
+                look = D.star(b["seed"]) if kind == BodyKind.STAR else D.planet(b["seed"], b["look"])
+                self._sphere_tex(look).use(0)
+                p = self.p_sphere
+                p["tex"].value = 0
+                p["offs"].write(np.asarray(off, "f4").tobytes())
+                p["radius"].value = float(b["radius"])
+                p["light"].write(np.asarray(_norm(self.sun * 1e9 - np.array(b["pos"], float)),
+                                            "f4").tobytes())
+                p["self_lit"].value = 1 if kind == BodyKind.STAR else 0
+                atmo = look.atmosphere
+                p["atmo"].write(np.asarray(np.array(atmo or (0, 0, 0)) / 255.0, "f4").tobytes())
+                p["has_atmo"].value = 1.0 if atmo else 0.0
+                self._sphere_vao.render()
+                if kind == BodyKind.STAR:
+                    glows.append((off, b["radius"] * 2.6, (1.0, 0.85, 0.6), 0.9, 0, 0, 0))
+        if glows:
+            ctx.enable(self.mgl.BLEND)
+            self.fbo.depth_mask = False
+            self._glows(glows, self.proj_far)
+        # the battle itself, in front of all that: a fresh depth buffer
+        ctx.disable(self.mgl.BLEND)
+        self.fbo.depth_mask = True
+        self.fbo.color_mask = (False, False, False, False)
+        self.fbo.clear(depth=1.0)
+        self.fbo.color_mask = (True, True, True, True)
+        self.fbo.use()                            # (masks apply when it is bound)
+        p = self.p_mesh
+        p["proj"].write(_f4(self.proj))
+        p["light"].write(np.asarray(self.sun, "f4").tobytes())
+        p["flick"].value = self.flick
+        for off, radius in stations:
+            if float(np.linalg.norm(off)) > FAR * 0.9:
+                continue
+            vao, _ = self._mesh("station", D.station())
+            self._draw_mesh(vao, off, np.eye(3), radius, (0.6, 0.6, 0.6), 0, 0)
+        glows = []
+        bolts = []
+        k = min(self.rec.n - 1, int(tau))
+        frac = tau - k
+        for t in self.rec.tracks.values():
+            s = sample_track(t, tau)
+            if s is None:
+                continue
+            pos, fw, up = s
+            right = np.cross(fw, up)
+            rot = np.array([fw, right, up]).T            # model (fwd, right, up) -> world
+            model = D.ship_model(t.model)
+            radius = _radius(t)
+            if model is None:
+                continue
+            vao, engines = self._mesh(("ship", t.model), model)
+            off = pos - eye
+            accent = np.array(TEAM_RGB.get(t.team, TEAM_RGB[0])) / 255.0
+            self._draw_mesh(vao, off, rot, radius, accent, int(t.dead[k]), int(t.hot[k]))
+            if t.thrust[k]:
+                ecol = np.array(ENGINE_RGB[t.team]) / 255.0
+                for e in engines:
+                    ep = off + rot @ (e * radius)
+                    glows.append((ep, radius * (0.28 + 0.06 * self.flick), ecol, 1.0, 0, 0, 0))
+        # bolts: heads interpolated between ticks (or flown on along their path)
+        nxt = self.rec.bolts[k + 1] if k + 1 < self.rec.n else np.zeros((0, 12))
+        nxt_by_id = {int(row[0]): row for row in nxt}
+        for row in self.rec.bolts[k]:
+            bid = int(row[0])
+            head = row[2:5]
+            d = row[5:8]
+            if bid in nxt_by_id:
+                head = head * (1 - frac) + nxt_by_id[bid][2:5] * frac
+            elif frac > 0.5:
+                continue                           # it hit (or ran out) before the next tick
+            else:
+                head = head + d * row[8] * TICK_S * frac
+            streak = max(row[9], 40.0)
+            tail = head - d * streak
+            team, style = int(row[10]), int(row[11])
+            col = np.array(FX.LASER_RGB.get(team, FX.LASER_RGB[0])) / 255.0
+            width = FX.BOLT_STYLES.get(style, FX.BOLT_STYLES[0])[0] * 0.9
+            bolts.append((tail - eye, head - eye, width, col))
+        # rockets: motor glow and a trail of fading puffs
+        hist = range(max(0, k - 8), k + 1)
+        for row in self.rec.rockets[k]:
+            rid = int(row[0])
+            pos = row[2:5] + row[5:8] * TICK_S * frac
+            hot, cold = FX.MOTOR_RGB.get(int(row[9]), FX.MOTOR_RGB[0])
+            col = np.array(hot if row[8] else cold) / 255.0
+            glows.append((pos - eye, 4.5, col, 1.2, 0, 0, 0))
+            for j, kk in enumerate(hist):
+                if kk == k:
+                    continue
+                for prow in self.rec.rockets[kk]:
+                    if int(prow[0]) == rid:
+                        age = (k - kk + frac) / 8.0
+                        glows.append((prow[2:5] - eye, 3.0 + 5.0 * age,
+                                      col * (1 - age) + np.array((0.25, 0.25, 0.28)) * age,
+                                      0.45 * (1 - age), 0, 0, 0))
+                        break
+        # explosions and shield flares
+        eff = self.rec.effects
+        if len(eff):
+            for row in eff:
+                kind = int(row[9])
+                life = FX.frames_for(kind) * 1.4
+                age = tau - row[0]
+                if not 0 <= age < life:
+                    continue
+                t01 = age / life
+                pos = row[3:6] + row[6:9] * age * TICK_S - eye
+                size = float(row[10]) * (1.6 if kind == FX.DEATH else 1.2)
+                seed = float(int(row[1]) % 97)
+                if row[11]:                                       # against a shield
+                    glows.append((pos, size * 1.9, np.array(SHIELD_RGB) / 255.0,
+                                  0.9 * (1 - t01), 2, t01, seed))
+                glows.append((pos, size, (1.0, 0.6, 0.2), 1.0, 2, t01, seed))
+                if kind == FX.DEATH:
+                    glows.append((pos, size * (0.6 + 2.2 * t01), (1.0, 0.75, 0.45),
+                                  0.8 * (1 - t01), 1, t01, seed))
+                    glows.append((pos, size * 3.0, (1.0, 0.55, 0.25), 0.6 * (1 - t01) ** 2,
+                                  0, t01, seed))
+        ctx.enable(self.mgl.BLEND)
+        ctx.blend_func = self.mgl.ONE, self.mgl.ONE
+        self.fbo.depth_mask = False
+        if bolts:
+            self._bolts(bolts)
+        if glows:
+            self._glows(glows, self.proj)
+        self.fbo.depth_mask = True
+        ctx.disable(self.mgl.BLEND)
+        ctx.copy_framebuffer(self.out, self.fbo)
+        raw = self.out.read(components=3)
+        img = np.frombuffer(raw, np.uint8).reshape(self.H, self.W, 3)
+        return img[::-1].copy()
+
+    def _draw_mesh(self, vao, off, rot, scale, accent, dead, hot) -> None:
+        p = self.p_mesh
+        p["rot"].write(np.ascontiguousarray(rot.T, "f4").tobytes())
+        p["offs"].write(np.asarray(off, "f4").tobytes())
+        p["scale"].value = float(scale)
+        p["accent"].write(np.asarray(accent, "f4").tobytes())
+        p["dead"].value = int(dead)
+        p["hot"].value = int(hot)
+        vao.render()
+
+    def _glows(self, glows, proj) -> None:
+        data = np.array([[*g[0], g[1], *g[2], g[3], g[4], g[5], g[6]] for g in glows], "f4")
+        inst = self.ctx.buffer(data.tobytes())
+        p = self.p_glow
+        p["proj"].write(_f4(proj))
+        p["px"].value = self.px
+        vao = self.ctx.vertex_array(p, [(self.quad, "2f", "in_corner"),
+                                        (inst, "3f 1f 4f 3f/i", "i_pos", "i_size", "i_col",
+                                         "i_kind")])
+        vao.render(self.mgl.TRIANGLE_STRIP, instances=len(glows))
+        vao.release()
+        inst.release()
+
+    def _bolts(self, bolts) -> None:
+        data = np.array([[*t, *h, w, *c] for t, h, w, c in bolts], "f4")
+        inst = self.ctx.buffer(data.tobytes())
+        p = self.p_bolt
+        p["proj"].write(_f4(self.proj))
+        p["px"].value = self.px
+        vao = self.ctx.vertex_array(p, [(self.strip, "2f", "in_corner"),
+                                        (inst, "3f 3f 1f 3f/i", "i_tail", "i_head", "i_width",
+                                         "i_col")])
+        vao.render(self.mgl.TRIANGLE_STRIP, instances=len(bolts))
+        vao.release()
+        inst.release()
+
+    def _flat(self, look, off, radius) -> None:
+        key = "flat:" + look.name
+        tex = self._spheres.get(key)
+        if tex is None:
+            rgb = np.ascontiguousarray(np.clip(look.rgb, 0, 255).astype(np.uint8))
+            a = np.ascontiguousarray((np.clip(look.alpha, 0, 1) * 255).astype(np.uint8))
+            tex = (self.ctx.texture((rgb.shape[1], rgb.shape[0]), 3, rgb.tobytes()),
+                   self.ctx.texture((a.shape[1], a.shape[0]), 1, a.tobytes()))
+            self._spheres[key] = tex
+        tex[0].use(0)
+        tex[1].use(1)
+        p = self.p_flat
+        p["tex"].value = 0
+        p["alpha"].value = 1
+        p["offs"].write(np.asarray(off, "f4").tobytes())
+        p["radius"].value = float(radius)
+        vao = self.ctx.vertex_array(p, [(self.quad, "2f", "in_corner")])
+        vao.render(self.mgl.TRIANGLE_STRIP)
+        vao.release()
+
+    def project(self, eye, basis, p: np.ndarray) -> tuple[float, float, float] | None:
+        """Screen position (px) and distance of a world point, or None if behind."""
+        f, r, u = basis
+        d = p - eye
+        z = float(np.dot(d, f))
+        if z < 1.0:
+            return None
+        k = 1.0 / (math.tan(math.radians(FOV_Y) / 2) * z)
+        x = self.W / 2 + float(np.dot(d, r)) * k * self.H / 2
+        y = self.H / 2 - float(np.dot(d, u)) * k * self.H / 2
+        return x, y, z
+
+
+# ------------------------------------------------------------------- overlays
+def _font(size: int):
+    from PIL import ImageFont
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:                              # Pillow < 10.1
+        return ImageFont.load_default()
+
+
+class Overlay:
+    def __init__(self, size: tuple[int, int], rec: Recording) -> None:
+        self.W, self.H = size
+        s = self.H / 720
+        self.big = _font(int(34 * s))
+        self.mid = _font(int(20 * s))
+        self.small = _font(int(15 * s))
+        self.title, self.sub = film_titles(rec)
+
+    def draw(self, img: np.ndarray, sec: float, labels) -> np.ndarray:
+        from PIL import Image, ImageDraw
+        im = Image.fromarray(img)
+        d = ImageDraw.Draw(im, "RGBA")
+        s = self.H / 720
+        for x, y, text, team, tiny in labels:
+            col = TEAM_RGB.get(team, TEAM_RGB[0])
+            if tiny:
+                rr = 7 * s
+                d.rectangle((x - rr, y - rr, x + rr, y + rr), outline=(*col, 200), width=1)
+            d.text((x, y - 16 * s), text, font=self.small, fill=(*col, 220), anchor="ms")
+        if sec < TITLE_S:
+            a = min(1.0, sec / 0.6, (TITLE_S - sec) / 0.8)
+            a = max(0.0, a)
+            pad = int(36 * s)
+            d.rectangle((0, self.H - int(118 * s), self.W, self.H), fill=(0, 0, 10, int(150 * a)))
+            d.text((pad, self.H - int(76 * s)), self.title, font=self.big,
+                   fill=(255, 255, 255, int(255 * a)))
+            d.text((pad, self.H - int(36 * s)), self.sub, font=self.mid,
+                   fill=(150, 200, 255, int(255 * a)))
+        d.text((self.W - int(18 * s), int(16 * s)), "EXPANCE", font=self.mid,
+               fill=(255, 255, 255, 110), anchor="ra")
+        return np.asarray(im)
+
+
+def film_titles(rec: Recording) -> tuple[str, str]:
+    h, t = rec.header, rec.trailer
+    sx, sy = h.get("sector", (0, 0))
+    where = f"Sector {sx},{sy}" + (f", near {h['near']}" if h.get("near") else "")
+    pilots = list(t.get("pilots", []))
+    who = ", ".join(pilots[:3]) + (f" +{len(pilots) - 3}" if len(pilots) > 3 else "")
+    vex = int(t.get("vex", 0))
+    sub = who + (f" vs {vex} Vex" if vex else "")
+    kills = int(t.get("kills", 0))
+    if kills:
+        sub += f"  //  {kills} destroyed"
+    return where, sub
+
+
+# ---------------------------------------------------------------------- film
+def compose(rec_path: str, video: str, poster: str, backend: str = "auto",
+            size: tuple[int, int] | None = None, fps: int = FPS,
+            ffmpeg: str = "ffmpeg") -> dict:
+    """Render and encode one film; returns its record for the website."""
+    rec = load(rec_path)
+    ctx, gl_name, software = open_context(backend)
+    if size is None:
+        size = SOFT_SIZE if software else SIZE
+    W, H = size
+    eye, look, shots = plan(rec, fps)
+    ren = Renderer(ctx, size, rec)
+    over = Overlay(size, rec)
+    cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+           "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(fps), "-i", "pipe:0",
+           "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+           "-threads", "2", "-movflags", "+faststart", "-f", "mp4", video]
+    enc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    per_tick = 1.0 / (TICK_S * fps)
+    best, best_score, prev_up = None, -1.0, None
+    t0 = time.monotonic()
+    try:
+        for i in range(len(eye)):
+            tau = i * per_tick
+            basis = camera_basis(eye[i], look[i], prev_up)
+            prev_up = basis[2]
+            img = ren.render(tau, eye[i], basis, i)
+            labels = []
+            k = min(rec.n - 1, int(tau))
+            for t in rec.tracks.values():
+                if not t.part[k]:
+                    continue
+                s = sample_track(t, tau)
+                if s is None:
+                    continue
+                pr = ren.project(eye[i], basis, s[0])
+                if pr is None or not (0 <= pr[0] < W and 0 <= pr[1] < H):
+                    continue
+                px_size = _radius(t) / (math.tan(math.radians(FOV_Y) / 2) * pr[2]) * H / 2
+                name = rec.names.get(t.id) or ("Vex" if t.team == 1 else "")
+                if name or px_size < LABEL_MIN_PX:
+                    labels.append((pr[0], pr[1] - px_size, name, t.team, px_size < LABEL_MIN_PX))
+            img = over.draw(img, i / fps, labels)
+            enc.stdin.write(img.tobytes())
+            score = float(img.mean()) * (1.0 if i / fps > TITLE_S else 0.1)
+            if score > best_score:
+                best, best_score = img, score
+        enc.stdin.close()
+        err = enc.stderr.read().decode("utf-8", "replace")
+        if enc.wait() != 0:
+            raise RuntimeError(f"ffmpeg failed: {err.strip()[-400:]}")
+    except BaseException:
+        if enc.poll() is None:
+            enc.kill()
+        raise
+    from PIL import Image
+    if best is not None:
+        im = Image.fromarray(best)
+        im.thumbnail((640, 360))
+        im.save(poster, "JPEG", quality=82)
+    title, sub = film_titles(rec)
+    h, t = rec.header, rec.trailer
+    return {"id": h["id"], "time": int(h.get("time", 0)), "world": h.get("world", ""),
+            "sector": list(h.get("sector", (0, 0))), "near": h.get("near", ""),
+            "title": title, "subtitle": sub, "pilots": list(t.get("pilots", []))[:12],
+            "vex": int(t.get("vex", 0)), "kills": int(t.get("kills", 0)),
+            "losses": int(t.get("losses", 0)), "seconds": round(len(eye) / fps, 1),
+            "width": W, "height": H, "renderer": ("software: " if software else "") + gl_name,
+            "render_s": round(time.monotonic() - t0, 1),
+            "bytes": os.path.getsize(video)}
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(prog="python -m expance_server.battlefilm",
+                                 description="Compose a battle recording into a video.")
+    ap.add_argument("--backend", choices=("auto", "gpu", "software"), default="auto")
+    ap.add_argument("--size", default="", help="WxH (default 1280x720; 854x480 in software)")
+    ap.add_argument("--fps", type=int, default=FPS)
+    ap.add_argument("--nice", type=int, default=10, help="lower this process's priority by N")
+    ap.add_argument("recording")
+    ap.add_argument("video")
+    ap.add_argument("poster")
+    a = ap.parse_args(argv)
+    if a.nice > 0 and hasattr(os, "nice"):
+        try:
+            os.nice(a.nice)
+        except OSError:
+            pass
+    size = None
+    if a.size:
+        try:
+            w, h = (int(x) for x in a.size.lower().split("x"))
+        except ValueError:
+            ap.error("--size must be WxH")
+        if not (64 <= w <= 3840 and 64 <= h <= 2160) or w % 2 or h % 2:
+            ap.error("--size: even numbers, 64x64 to 3840x2160")
+        size = (w, h)
+    if not 1 <= a.fps <= 60:
+        ap.error("--fps must be 1-60")
+    try:
+        meta = compose(a.recording, a.video, a.poster, a.backend, size, a.fps)
+    except (RuntimeError, ValueError, OSError) as e:
+        print(f"battlefilm: {e}", file=sys.stderr)
+        return 2
+    print(json.dumps(meta))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

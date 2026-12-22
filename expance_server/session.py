@@ -9,6 +9,8 @@ import time
 
 from . import protocol as P
 from . import ships as SH
+from .battles import (BUSY_SHARE as FILM_BUSY, DEFAULT_QUOTA, FilmLibrary, FilmMaker, Recorder,
+                      start_films)
 from .galaxy import Galaxy
 from .protocol import RejectReason
 from .sim import CONTACTS_EVERY, POWER_EVERY, Sim
@@ -631,6 +633,9 @@ class Session:
             st.credits_dirty = st.cargo_dirty = st.design_dirty = False
             self.server.store.put(self.key, design=ship.design if ship else None,
                                   credits=st.credits, cargo=st.cargo)
+            if ship is not None and self.state == Session.PLAYING:
+                # the client's shipyard starts from its copy of the saved design
+                self.send(templates_msg(ship.design))
 
 
 def _shape_ok(d: SH.Design) -> bool:
@@ -673,10 +678,15 @@ def catalog_msgs(current: SH.Design | None, credits: int = SH.START_CREDITS) -> 
     frames = P.Frames(min(0xFFFFFFFF, credits), [
         P.WireFrame(int(f.id), f.name, f.slots, f.structure, f.keel, f.mass, f.cost)
         for f in SH.FRAMES.values() if f.player])
-    temps = P.Templates([P.WireTemplate(t.name, t.blurb, _wire(t.design))
-                         for t in SH.TEMPLATES],
-                        _wire(current) if current is not None else None)
-    return [*parts, frames, temps]
+    return [*parts, frames, templates_msg(current)]
+
+
+def templates_msg(current: SH.Design | None) -> P.Templates:
+    """TEMPLATES: the starter designs and the player's saved design. Sent
+    again mid-game when the server changes the design (a hardpoint fitted, a
+    module bought or sold), so the shipyard edits the ship as it now is."""
+    return P.Templates([P.WireTemplate(t.name, t.blurb, _wire(t.design)) for t in SH.TEMPLATES],
+                       _wire(current) if current is not None else None)
 
 
 class GameServer:
@@ -689,7 +699,8 @@ class GameServer:
                  site_url: str = "", world: str = "galaxy",
                  fresh_pilots: bool = False, oidc: OidcClient | None = None,
                  max_logins: int = MAX_LOGINS, render_workers: int = 0,
-                 raster: str = "numpy") -> None:
+                 raster: str = "numpy", battle_films: str = "off",
+                 battle_quota: int = DEFAULT_QUOTA) -> None:
         # MOTD goes into every WELCOME; an invalid one would make every join
         # fail at encode time, so refuse it up front.
         if not P.is_valid_text(motd) or len(motd) > P.MAX_STR:
@@ -729,6 +740,12 @@ class GameServer:
                                      raster)
         R.use(raster, warm=render_workers == 0)   # for views rendered here (no workers)
         self.pool: RenderPool | None = None
+        # battle films (battles.py): set up in start()
+        self.data_dir, self.world = data_dir, world
+        self.battle_films, self.battle_quota = battle_films, battle_quota
+        self.recorder: Recorder | None = None
+        self.films: FilmMaker | None = None
+        self.film_library: FilmLibrary | None = None
         self.idle_timeout = idle_timeout
         self.handshake_timeout = handshake_timeout
         self.max_pending = max_pending
@@ -788,6 +805,9 @@ class GameServer:
         if self.render_workers > 0 and self.pool is None:
             self.pool = RenderPool(self.render_workers, self.world_cfg, self._deliver_view,
                                    self._pool_failed)
+        if self.recorder is None and self.film_library is None:
+            self.recorder, self.films, self.film_library = start_films(
+                self.data_dir, self.battle_films, self.battle_quota, self.films_wait, self.world)
         self.server = await asyncio.start_server(self._handle, host, port)
         self._tick_task = asyncio.create_task(self._tick_loop())
         return self.server.sockets[0].getsockname()[1]
@@ -807,6 +827,16 @@ class GameServer:
         if self.pool is not None:
             await asyncio.get_running_loop().run_in_executor(None, self.pool.close)
             self.pool = None
+        if self.recorder is not None:
+            self.recorder.close()
+        if self.films is not None:
+            await asyncio.get_running_loop().run_in_executor(None, self.films.close)
+            self.films = None
+
+    def films_wait(self) -> bool:
+        """Battle films hold off while the container is short of CPU or
+        memory (FilmMaker's thread asks)."""
+        return any(x is not None and x >= FILM_BUSY for x in (self.load.cpu, self.load.memory))
 
     def web_status(self) -> dict:
         return {"players": self.player_count(), "max_players": self.max_players}
@@ -829,6 +859,8 @@ class GameServer:
 
     def tick(self) -> None:
         self.sim.step()
+        if self.recorder is not None:
+            self.recorder.observe(self.sim)
         for s in list(self.sessions):
             try:
                 s.on_tick()

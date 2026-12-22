@@ -140,7 +140,9 @@ capacitor per shot. A capacitor buffers the difference.
   neutral. [alpha] locks the selected ship (TARGET); [enter] sets an
   **intercept**: the autopilot chases it and stops 2.5 km off, matching its
   speed; [X,T,θ,n] locks it and **follows** it, keeping it in the selected
-  weapon's firing arc;
+  weapon's firing arc and inside its full-damage range (80 % of it, 800 m to
+  2 km; 1.5 km for a launcher); in flight, [X,T,θ,n] (next target) moves
+  follow to the next contact;
 - the sensor power level, and [2nd] for a LONGSCAN. Its radius is 1 sector,
   2 with sensors at ≥ 50 % power, and 3 with a sensor array fitted.
 
@@ -412,6 +414,31 @@ nebulae (two primitives each), so a detailed custom model can lose edges but
 never hides a planet.
 (With sprites a model is one primitive, so this matters mostly for
 wireframes.)
+
+## Battle films
+
+Fights are filmed for the website, never shown in game (no protocol
+change). A shot fired by or at a pilot starts a battle at that spot; action
+within 15 km of its centre joins it, and other ships within 20 km are filmed
+too. Ten times a second the recorder (`battles.py`) writes the ships
+(stock model number, position, orientation, thrust, wrecked and overheated
+sections), bolts, rockets and new explosions to a temporary gzip file.
+Ten seconds without a shot or a hit ends the battle; the film keeps 3 s
+after the last action. Battles over 5 minutes are cut into separate films.
+Not filmed: fights with a practice drone, and battles under 3 s or with no
+hit at all.
+
+The compositor (`battlefilm.py`) runs later, in a low-priority child
+process, one film at a time and only while the server has CPU and memory to
+spare. Its camera director picks a hero (the pilot who fought most) and
+alternates 9 s shots: over the hero's shoulder at the foe they are fighting,
+a wide shot of both (at most 700 m back, so ships stay visible), and a
+reverse shot from behind the foe. A ship destroyed takes the camera to the
+explosion for 3.5 s. The camera always flies to its next framing (smoothed
+both ways in time, then speed-capped) and turns just enough to keep its
+subject in frame. Films are 1280x720, 30 fps, H.264, with the default art
+only, callsigns over the ships and a title card (sector, nearest body,
+pilots, Vex count, kills).
 
 ## Network cadence
 

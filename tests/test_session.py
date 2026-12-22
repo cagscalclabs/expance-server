@@ -216,6 +216,35 @@ def test_refit_while_docked():
     run(t)
 
 
+def test_hardpoint_resends_the_saved_design():
+    """A hardpoint fitted mid-game changes the design: the client gets the
+    new one (TEMPLATES) so its shipyard shows the new slot."""
+    from expance_server import workshop as WS
+    from expance_server.ships import ItemId
+
+    async def t(server, port):
+        c = await Client.connect(port)
+        await c.play("Bay", PATROL)
+        sim = server.sim
+        clear_vex(sim)
+        s = next(x for x in sim.ships.values() if x.name == "Bay")
+        info, idx, station = sim.galaxy.nearest_station(s.sx, s.sy)
+        s.pos = V.add(station.pos, (station.radius + 100, 0, 0))
+        s.vel, s.set_speed = V.ZERO, 0.0
+        c.send(P.ActionMsg(Action.DOCK_ORBIT))
+        await c.until(lambda m: isinstance(m, P.Event) and m.kind == EventKind.DOCKED)
+        top = 4                                       # dorsal
+        rows = len(s.design.slots[top])
+        s.cargo[ItemId.HARDPOINT_KIT] = 1
+        s.cargo[SH.ALLOYS[s.design.hull_alloy].item] = SH.slot_plates(s.design.frame)
+        assert sim.systems(s.id, WS.OP_HARDPOINT, top).job == WS.HARDPOINT
+        sim.players[s.id].jobs[0].done = WS.HARDPOINT_S        # nearly finished
+        m, _ = await c.until(lambda m: isinstance(m, P.Templates) and m.current is not None)
+        assert len(m.current.slots[top]) == rows + 1 and m.current.slots[top][-1] == 0
+        assert len(server.store.get("Bay").slots[top]) == rows + 1
+    run(t)
+
+
 def test_saved_design_offered_on_rejoin(tmp_path):
     async def t(server, port):
         a = await Client.connect(port)

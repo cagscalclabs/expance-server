@@ -1745,3 +1745,41 @@ def test_unspawned_posts_still_count(world):
     info = world.galaxy.sector(*HOME)
     assert world.unspawned_vex(*HOME) == sum(min(1, g.count) for g in info.garrisons)
     assert world.players[pid].mission is not None   # patrol orders to a post not spawned yet
+
+
+def test_station_fits_a_torpedo_tube_that_fires_its_torpedoes(world):
+    clear_vex(world)
+    pid, s = pilot(world)
+    st = world.players[pid]
+    st.credits = 100_000
+    dock(world, s)
+    tube = SH.MODULE_ITEM | PartId.TORPEDO_TUBE
+    row = next(r for r in world.trade(pid, 0, 0).items if r.item == tube)
+    assert row.cat == SH.ItemCat.MODULES and row.max_buy == 0     # the Patrol is full
+    world.trade(pid, SH.MODULE_ITEM | PartId.ARMOR, -1)           # make room
+    m = world.trade(pid, tube, 1)
+    assert m.text.startswith("Fitted a torpedo tube"), m.text
+    s = world.ships[pid]
+    assert s.design.count(PartId.TORPEDO_TUBE) == 1 and st.design_dirty
+    w = next(w for w in s.weapons if w.part == PartId.TORPEDO_TUBE)
+    assert w.tech.family == SH.Family.TORPEDO
+    assert world.trade(pid, SH.ItemId.TORPEDO, 2).text.startswith("Bought 2")
+    run(world, 200)                                               # loads from the hold
+    assert w.mag == w.tech.mag
+    assert "Removed a torpedo tube" in world.trade(pid, tube, -1).text
+
+
+def test_market_in_space_lists_only_the_hold(world):
+    clear_vex(world)
+    pid, s = pilot(world)
+    s.cargo = {SH.ItemId.ROCKET: 3, SH.ItemId.STEEL: 2}
+    m = world.trade(pid, 0, 0)
+    assert m.station == 0xFF and m.text.startswith("Dock")
+    assert (m.hold_kg, m.cargo_kg) == (world.hold_capacity(s), SH.cargo_kg(s.cargo))
+    assert {(r.item, r.have) for r in m.items} == {(SH.ItemId.ROCKET, 3),
+                                                   (SH.ItemId.STEEL, 2)}
+    assert all(r.price == 0 and r.sell == 0 and r.max_buy == 0 for r in m.items)
+    assert [r.cat for r in m.items] == sorted(r.cat for r in m.items)
+    # buying in space still changes nothing
+    m = world.trade(pid, SH.ItemId.ROCKET, 1)
+    assert m.text.startswith("Dock") and s.cargo[SH.ItemId.ROCKET] == 3

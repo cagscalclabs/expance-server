@@ -216,9 +216,40 @@ def test_follow_keeps_after_the_target_within_the_turn_rate(space):
         assert V.angle_between(fwd, s.frame.fwd) <= rate * 1.001
     assert s.course is not None                # never "arrives"
     rel = sim.rel(s, v)
-    assert abs(V.length(rel) - S.FOLLOW_DIST) < 300
+    assert abs(V.length(rel) - sim.follow_dist(s)) < 300
     assert math.degrees(V.angle_between(s.frame.fwd, rel)) < 5   # nose on it
     assert sim.manual_turn(s) == 0.0           # no client turn prediction meanwhile
+
+
+def test_follow_distance_suits_the_selected_weapon(space):
+    """Follow keeps inside the weapon's full-damage range, so bolts land
+    before the target can jink: the pulse laser closer than the beam."""
+    sim, pid, s = space
+    pulse = SH.EMITTERS[PartId.LASER]
+    s.weapon_sel = next(i for i, w in enumerate(s.weapons) if w.part == PartId.LASER)
+    assert sim.follow_dist(s) == pytest.approx(pulse.full * S.FOLLOW_FULL_SHARE)
+    assert S.FOLLOW_DIST_MIN <= sim.follow_dist(s) < S.FOLLOW_DIST
+    s.weapon_sel = next(i for i, w in enumerate(s.weapons) if not w.tech.energy_weapon)
+    assert sim.follow_dist(s) == S.FOLLOW_DIST_LAUNCHER
+    v = crossing_vex(sim, s, d=3000.0, speed=60.0)
+    s.weapon_sel = next(i for i, w in enumerate(s.weapons) if w.part == PartId.LASER)
+    assert sim.set_target(pid, v.id, follow=True)
+    run(sim, 600)
+    assert abs(V.length(sim.rel(s, v)) - sim.follow_dist(s)) < 300
+
+
+def test_next_target_moves_follow_to_the_new_lock(space):
+    sim, pid, s = space
+    a = crossing_vex(sim, s, d=3000.0, speed=40.0)
+    b = sim.spawn_vex(s.sx, s.sy, ahead(s, 5000, right=2000))
+    b.awake = False
+    assert sim.set_target(pid, a.id, follow=True)
+    sim.drain(pid)
+    sim.action(pid, P.Action.NEXT_TARGET)
+    assert s.target == b.id and s.course is not None and s.course.follow
+    assert s.course.ship == b.id and "Following" in texts(sim.drain(pid))[-1]
+    sim.step()
+    assert s.course is not None and s.course.follow       # not "lock lost"
 
 
 def test_follow_needs_sensors_above_half(space):

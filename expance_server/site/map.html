@@ -50,7 +50,18 @@
       </section>
     </div>
   </div>
+  <section class="panel films" aria-labelledby="films-h">
+    <div class="panel-bar"><span id="films-h">Battle films</span><b id="films-n"></b></div>
+    <div class="player" id="player" hidden>
+      <video id="film" controls playsinline preload="metadata"></video>
+      <div class="player-cap"><span id="film-title"></span><span id="film-sub"></span></div>
+    </div>
+    <ul class="reel" id="reel"></ul>
+    <p class="none" id="films-none">No battles filmed yet. Every fight a pilot is in is filmed in third person and appears here a few minutes after it ends.</p>
+    <div class="foot"><span>Stock ships only, rendered on the server</span><span>Oldest films make room for new ones</span></div>
+  </section>
 </main>
 <script src="/map.js" defer></script>
+<script src="/films.js" defer></script>
 </body>
 </html>

@@ -258,7 +258,10 @@ RADAR_RANGE = 12000.0
 SHIP_DETECT = 20.0                # ships (drive signatures) show this many sensor ranges out
 FOE_MEMORY = 600                  # ticks a player who shot at you stays "hostile" in CONTACTS
 INTERCEPT_STOP = 2500.0           # m: an intercept course ends this close to the ship
-FOLLOW_DIST = 2000.0              # m: follow mode paces the locked ship this far back
+FOLLOW_DIST = 2000.0              # m: follow mode paces the locked ship at most this far back,
+FOLLOW_DIST_MIN = 800.0           # at least this far (no ramming), and in between at
+FOLLOW_FULL_SHARE = 0.8           # this share of the selected emitter's full-damage range
+FOLLOW_DIST_LAUNCHER = 1500.0     # m: with a launcher selected
 FOLLOW_K = 0.5                    # 1/s: m/s of closing speed per m off that distance
 FOLLOW_SENSORS = 0.5              # follow mode needs sensors above this effectiveness
 CONTACTS_EVERY = 5                # ticks
@@ -1291,7 +1294,12 @@ class Sim:
                     s.weapon_sel = j
                     break
         elif action == Action.NEXT_TARGET:
+            following = s.course is not None and s.course.follow
             self._cycle_target(s)
+            if following and s.target:        # follow moves to the new lock
+                self.set_target(s.id, s.target, follow=True)
+            elif following:
+                self._cancel_course(s, "Follow off: no contacts.")
         elif action == Action.TOGGLE_CAMERA:
             s.third_person = not s.third_person
         elif action == Action.ALL_STOP:
@@ -1540,7 +1548,7 @@ class Sim:
         if follow:
             if s.warp:
                 self._drop_warp(s, WarpDrop.AUTOPILOT)
-            s.course = Course(t.sx, t.sy, 0xFF, t.pos, FOLLOW_DIST, ship=t.id, follow=True)
+            s.course = Course(t.sx, t.sy, 0xFF, t.pos, self.follow_dist(s), ship=t.id, follow=True)
             s.ap_warp = None
             self.send(pid, P.Msg(Channel.SYSTEM, f"Following {t.name}."))
             return True
@@ -2318,11 +2326,22 @@ class Sim:
         w = group[0]
         return sec, (w.tech.speed if w.tech.energy_weapon else 0.0)
 
+    def follow_dist(self, s: Ship) -> float:
+        """How far back follow mode keeps the target: inside the selected
+        weapon's full-damage range (close enough that bolts land before the
+        target can jink), FOLLOW_DIST_MIN to FOLLOW_DIST."""
+        if not s.weapons:
+            return FOLLOW_DIST
+        tech = s.weapons[s.weapon_sel % len(s.weapons)].tech
+        if not tech.energy_weapon:
+            return FOLLOW_DIST_LAUNCHER
+        return max(FOLLOW_DIST_MIN, min(FOLLOW_DIST, tech.full * FOLLOW_FULL_SHARE))
+
     def _step_follow(self, s: Ship, t: Ship) -> None:
         """Follow mode: keep the locked ship in the selected weapon's arc
         (the facing of the section it is mounted in, on its lead point for
         an energy weapon) rather than on the nose, turning no faster than
-        the ship can, and pace it about FOLLOW_DIST off along that facing.
+        the ship can, and pace it follow_dist() off along that facing.
         Needs the lock and sensors above half strength."""
         if s.target != t.id:
             return self._cancel_course(s, "Follow off: lock lost.")
@@ -2340,10 +2359,11 @@ class Sim:
             else los
         s.frame.turn_axis_toward(A.SECTION_AXES[sec], aim, math.radians(self._turn_rate(s)) * TICK)
         # its speed along our heading, plus closing the gap to where it sits
-        # FOLLOW_DIST off the mount; ease off while the mount is still coming
-        # round so the turn stays tight
+        # follow_dist() off the mount (it changes with the selected weapon);
+        # ease off while the mount is still coming round so the turn stays tight
         fwd = s.frame.fwd
-        gap = V.sub(rel, V.mul(los, FOLLOW_DIST))
+        c.stop = self.follow_dist(s)
+        gap = V.sub(rel, V.mul(los, c.stop))
         want = V.dot(t.vel, fwd) + FOLLOW_K * V.dot(gap, fwd)
         facing = max(0.0, V.dot(A.mount_axis(s.frame, sec), los))
         s.ap_speed = max(0.0, min(self.sublight_cap(s), want * (0.3 + 0.7 * facing)))
@@ -2886,10 +2906,16 @@ class Sim:
         s = self.ships.get(pid)
         st = self.players.get(pid)
         credits = st.credits if st else 0
-        if s is None or s.docked is None:
+        if s is None:
             return P.Market(0xFF, credits, 0, 0, [], text or "Not docked.")
         cap = self.hold_capacity(s)
         used = cargo_kg(s.cargo)
+        if s.docked is None:                     # in space: just the hold (Systems [alpha])
+            held = [P.MarketItem(it.id, it.name, it.mass_kg, 0, 0,
+                                 min(0xFFFF, s.cargo[it.id]), 0, int(it.cat))
+                    for it in ITEMS.values() if s.cargo.get(it.id, 0) > 0]
+            held.sort(key=lambda r: r.cat)
+            return P.Market(0xFF, credits, cap, used, held[:24], text or "Not docked.")
         rows = []
         for it in ITEMS.values():
             room = (cap - used) // it.mass_kg
