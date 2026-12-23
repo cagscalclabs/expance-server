@@ -23,6 +23,7 @@ services:
               "--log-level", "${EXPANCE_LOG_LEVEL:-INFO}",
               "--battle-films", "${EXPANCE_BATTLE_FILMS:-auto}",
               "--battle-films-quota-mb", "${EXPANCE_BATTLE_FILMS_QUOTA_MB:-4096}",
+              "--web-chat", "${EXPANCE_WEB_CHAT:-on}",
               "--site-url", "${EXPANCE_SITE_URL:-}",
               "--site-operator", "${EXPANCE_SITE_OPERATOR:-CagsCalcLabs}",
               "--contact-email", "${EXPANCE_CONTACT_EMAIL:-}",

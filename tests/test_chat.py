@@ -1,0 +1,190 @@
+"""Chat (chat.py): in game (CHAT 0x1A / 0x9C) and from the website (web.py)."""
+import json
+import urllib.parse
+
+import pytest
+
+from expance_server import chat as CH
+from expance_server import protocol as P
+from expance_server import web as W
+
+from .test_session import Client, run
+
+
+# ---------------------------------------------------------------- the line
+def test_clean_keeps_what_a_calculator_shows():
+    assert CH.clean("  hello   there  ") == "hello there"
+    assert CH.clean("café “ok”\x07") == "caf ok"
+    assert CH.clean("\t\n ") == ""
+    assert CH.clean("x" * 100) == "x" * P.MAX_CHAT
+    assert CH.clean("a" * 63 + " b") == "a" * 63      # cut, no trailing space
+
+
+def test_wire_round_trip():
+    m = P.decode_frame(P.encode(P.ChatSend("hi all")))
+    assert m == P.ChatSend("hi all")
+    m = P.decode_frame(P.encode(P.Chat(P.CHAT_WEB, "WEB", "hello pilots")))
+    assert (m.flags, m.sender, m.text) == (P.CHAT_WEB, "WEB", "hello pilots")
+
+
+def test_bucket():
+    t = [0.0]
+    b = CH.Bucket(3, 0.5, clock=lambda: t[0])
+    assert [b.take() for _ in range(4)] == [True, True, True, False]
+    t[0] = 2.0
+    assert b.take() and not b.take()
+
+
+def test_feed_newer_than_and_recent_only():
+    t = [1000.0]
+    f = CH.ChatFeed(clock=lambda: t[0])
+    f.add("ACE", "one")
+    t[0] += 10
+    f.add("BOB", "two")
+    body = json.loads(f.body(1))
+    assert body["enabled"] and body["last"] == 2
+    assert [x["text"] for x in body["lines"]] == ["two"]
+    t[0] += CH.FEED_AGE - 5                    # ACE's line is too old now, BOB's is not
+    assert [x["from"] for x in json.loads(f.body(0))["lines"]] == ["BOB"]
+
+
+# ---------------------------------------------------------------- in game
+def test_a_pilots_line_reaches_everyone_and_the_feed():
+    async def t(server, port):
+        a, b = await Client.connect(port), await Client.connect(port)
+        await a.play("ACE")
+        await b.join("BOB")                       # in the shipyard: still hears it
+        a.send(P.ChatSend("  hello   all "))
+        mine, _ = await a.until(lambda m: isinstance(m, P.Chat))
+        theirs, _ = await b.until(lambda m: isinstance(m, P.Chat))
+        assert (mine.flags, mine.sender, mine.text) == (P.CHAT_OWN, "ACE", "hello all")
+        assert (theirs.flags, theirs.sender, theirs.text) == (0, "ACE", "hello all")
+        lines = json.loads(server.chat_json(0))["lines"]
+        assert [(x["from"], x["text"]) for x in lines] == [("ACE", "hello all")]
+    run(t)
+
+
+def test_a_pilot_sending_too_fast_is_told_to_slow_down():
+    async def t(server, port):
+        a = await Client.connect(port)
+        await a.play("ACE")
+        for i in range(CH.PILOT_BURST + 1):
+            a.send(P.ChatSend(f"line {i}"))
+        m, seen = await a.until(lambda m: isinstance(m, P.Msg) and "Chat" in m.text)
+        assert m.channel == P.Channel.SYSTEM
+        assert sum(isinstance(x, P.Chat) for x in seen) == CH.PILOT_BURST
+        assert len(json.loads(server.chat_json(0))["lines"]) == CH.PILOT_BURST
+    run(t)
+
+
+def test_an_empty_line_goes_nowhere():
+    async def t(server, port):
+        a = await Client.connect(port)
+        await a.play("ACE")
+        a.send(P.ChatSend("   "))
+        a.send(P.Ping(9))
+        _, seen = await a.until(lambda m: isinstance(m, P.Pong) and m.token == 9)
+        assert not any(isinstance(x, P.Chat) for x in seen)
+    run(t)
+
+
+def test_a_web_line_reaches_pilots_as_web_and_stays_off_the_feed():
+    async def t(server, port):
+        a = await Client.connect(port)
+        await a.play("ACE")
+        assert server.post_web_chat("Hi from the “web”", "1.2.3.4") == "Hi from the web"
+        m, _ = await a.until(lambda m: isinstance(m, P.Chat))
+        assert (m.flags, m.sender, m.text) == (P.CHAT_WEB, "WEB", "Hi from the web")
+        assert json.loads(server.chat_json(0))["lines"] == []
+    run(t)
+
+
+def test_web_chat_off():
+    async def t(server, port):
+        a = await Client.connect(port)
+        await a.play("ACE")
+        server.post_web_chat("anyone?", "1.2.3.4")
+        a.send(P.Ping(5))
+        _, seen = await a.until(lambda m: isinstance(m, P.Pong) and m.token == 5)
+        assert not any(isinstance(x, P.Chat) for x in seen)
+        assert json.loads(server.chat_json(0))["enabled"] is False
+    run(t, web_chat=False)
+
+
+# ---------------------------------------------------------------- website
+class Clock:
+    def __init__(self):
+        self.t = 0.0
+
+    def __call__(self):
+        return self.t
+
+
+def chat_site(clock=None):
+    posted = []
+
+    def post(text, ip):
+        text = CH.clean(text)
+        if text:
+            posted.append((text, ip))
+        return text
+    s = W.Site(W.SiteInfo(), None, lambda: {}, clock=clock or Clock(),
+               chat_post=post, chat_feed=lambda after: json.dumps({"after": after}).encode())
+    return s, posted
+
+
+def chat_post(s, text, ip="1.2.3.4", header=True):
+    headers = {"content-type": "application/x-www-form-urlencoded"}
+    if header:
+        headers[W.CHAT_HEADER] = "1"
+    body = urllib.parse.urlencode({"text": text}).encode()
+    return s.handle(W.Request("POST", "/chat", "", headers, body, ip))
+
+
+def test_web_post_sends_and_answers_with_the_line():
+    s, posted = chat_site()
+    r = chat_post(s, "  hello  pilots ")
+    assert r.status == 200 and r.ctype == "application/json"
+    assert json.loads(r.body) == {"ok": True, "text": "hello pilots"}
+    assert posted == [("hello pilots", "1.2.3.4")]
+
+
+def test_web_post_needs_the_page_header():
+    s, posted = chat_site()
+    assert chat_post(s, "spam", header=False).status == 403
+    assert posted == []
+
+
+def test_web_post_rate_limits_per_address_and_in_total():
+    clock = Clock()
+    s, posted = chat_site(clock)
+    assert chat_post(s, "one").status == 200
+    assert chat_post(s, "two").status == 429              # within 3 s
+    assert chat_post(s, "elsewhere", ip="5.6.7.8").status == 200
+    clock.t += 4
+    assert chat_post(s, "three").status == 200
+    for i in range(W.CHAT_ALL[0]):                        # many addresses at once
+        chat_post(s, "x", ip=f"10.0.{i // 250}.{i % 250}")
+    r = chat_post(s, "late", ip="9.9.9.9")
+    assert r.status == 429 and "busy" in json.loads(r.body)["error"]
+
+
+def test_web_post_refuses_empty_and_unprintable():
+    s, posted = chat_site()
+    assert chat_post(s, "   ").status == 400
+    assert chat_post(s, "☃☃", ip="2.2.2.2").status == 400
+    assert posted == []
+
+
+def test_web_chat_json_and_off():
+    s, _ = chat_site()
+    r = s.handle(W.Request("GET", "/chat.json", "after=7", {}, b"", "1.2.3.4"))
+    assert r.status == 200 and json.loads(r.body) == {"after": 7}
+    r = s.handle(W.Request("GET", "/chat.json", "after=x", {}, b"", "1.2.3.4"))
+    assert json.loads(r.body) == {"after": 0}
+    off = W.Site(W.SiteInfo(), None, lambda: {})
+    with pytest.raises(W.HttpError):
+        chat_post(off, "hi")
+    with pytest.raises(W.HttpError):
+        off.handle(W.Request("GET", "/chat.json", "", {}, b"", "1.2.3.4"))
+    assert s.handle(W.Request("POST", "/map", "", {}, b"", "1.2.3.4")).status == 405

@@ -92,6 +92,8 @@ VECTORS = [
            + struct.pack("<HIBIB", 0x0010, 123_456, 77, 15_000, 0x01))),
     (P.Event(4, (128 << 8) | 7, 0), bytes([0x06, 0x00, 0x93, 0x04, 0x07, 0x80, 0x00, 0x00])),
     (P.Msg(1, "Go"), bytes([0x05, 0x00, 0x94, 0x01, 0x02]) + b"Go"),
+    (P.ChatSend("hi"), bytes([0x04, 0x00, 0x1A, 0x02]) + b"hi"),
+    (P.Chat(3, "AB", "yo"), bytes([0x08, 0x00, 0x9C, 0x03, 0x02]) + b"AB" + bytes([0x02]) + b"yo"),
     (P.LongScan([P.ScanEntry(1, 2, 3, 0, 1), P.ScanEntry(255, 15, 0, 1, 0)]),
      bytes([0x0C, 0x00, 0x95, 0x02, 1, 2, 3, 0, 1, 255, 15, 0, 1, 0])),
     (P.LongScan([]), bytes([0x02, 0x00, 0x95, 0x00])),
@@ -154,14 +156,14 @@ def test_decode_exact(msg, frame):
 def test_type_codes_match_spec():
     expect = {"HELLO": 1, "PING": 2, "BYE": 3, "PROOF": 4, "INPUT": 0x10, "SCAN": 0x12,
               "ACTION": 0x13, "VIEW_ACK": 0x14, "POWER_SET": 0x15, "COURSE": 0x16,
-              "TRADE": 0x17, "TARGET": 0x18, "SYSTEMS_OP": 0x19,
+              "TRADE": 0x17, "TARGET": 0x18, "SYSTEMS_OP": 0x19, "CHAT_SEND": 0x1A,
               "DESIGN": 0x20, "ASSET": 0x21, "ASSET_MANIFEST": 0x22,
               "WELCOME": 0x81, "REJECT": 0x82, "PONG": 0x83, "LOGIN": 0x84, "TOKENS": 0x85,
               "CHALLENGE": 0x86,
               "SECTOR": 0x90,
               "STATUS": 0x92, "EVENT": 0x93, "MESSAGE": 0x94, "LONGSCAN": 0x95,
               "VIEW": 0x96, "CONTACTS": 0x97, "POWER": 0x98, "SPRITE": 0x99, "PALETTE": 0x9A,
-              "NOTICE": 0x9B, "PARTS": 0xA0,
+              "NOTICE": 0x9B, "CHAT": 0x9C, "PARTS": 0xA0,
               "DESIGN_RESULT": 0xA1, "FRAMES": 0xA2, "TEMPLATES": 0xA3,
               "ASSET_RESULT": 0xA4, "MARKET": 0xA5,
               "SYSTEMS": 0xA6, "PART": 0xA7}
@@ -349,7 +351,7 @@ def test_frame_too_long():
 # ---- 1.1+ specifics ---------------------------------------------------------
 
 def test_version_constants():
-    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 17)
+    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 18)
     assert (P.Hello(name="x").major, P.Hello(name="x").minor) == P.PROTO_VERSION
 
 

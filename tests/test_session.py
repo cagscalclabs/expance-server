@@ -670,6 +670,22 @@ def test_idle_timeout():
     run(t, idle_timeout=0.3)
 
 
+def test_idle_timeout_in_warp_says_what_went_quiet(caplog):
+    """A pilot dropped for silence mid-warp: the log line tells a dead peer
+    from a stalled uplink (views still going out, the ship's state)."""
+    async def t(server, port):
+        c = await Client.connect(port)
+        await c.play(design=COURIER)
+        c.send(P.ActionMsg(Action.WARP))
+        await c.until(lambda m: isinstance(m, P.Event) and m.kind == EventKind.WARP_ENGAGED)
+        c.auto_ack = False               # an uplink gone quiet: not even VIEW_ACKs
+        assert await c.closed(timeout=3)
+    with caplog.at_level("INFO", logger="expance.session"):
+        run(t, idle_timeout=1.0)
+    line = next(r.getMessage() for r in caplog.records if "idle timeout" in r.getMessage())
+    assert "in warp" in line and "unacked views" in line and "send backlog" in line
+
+
 def test_keepalive_prevents_idle_drop():
     async def t(server, port):
         c = await Client.connect(port)

@@ -225,6 +225,41 @@ stops are deleted too.
   Films need `--data-dir`. In Docker the GPU is passed in with
   `compose.gpu.yaml`, as for sprites.
 
+## Home page gallery
+
+The home page's gallery is built from `imgs.json` beside the screenshots on
+the media host (`https://cagscalclabs.net/projects/content/expance/demo/imgs.json`,
+or `--gallery-url` / `EXPANCE_GALLERY_URL`). The server fetches it every 5
+minutes, so a new image appears without a restart:
+
+```json
+{"images": [{"file": "00-combat-demo.png", "title": "Combat demo"},
+            {"file": "01-dogfight.png"}]}
+```
+
+A plain list of file names works too. `file` is relative to `imgs.json`; a
+missing title comes from the file name (`01-dogfight.png` is "Dogfight").
+Images must be on the media host (png, jpg, webp or gif), and at most 40
+are shown, in the list's order. If the list can't be fetched or read, the
+last good gallery stays (the log says why once); until one loads, the page
+shows its built-in combat demo.
+
+## Chat
+
+Pilots press [ln] to chat; a line goes to everyone on the server under
+their callsign. The World Map page shows pilots' lines as bubbles beside
+their markers (the map's two-minute delay applies to the markers, so a
+bubble never gives away where a pilot is now), and has a box for visitors
+to send a line to every pilot as `WEB`.
+
+- Lines are printable ASCII, at most 64 characters. A pilot may send one
+  every 2 s (after a burst of 3); the website takes one every 3 s and 20 in
+  10 minutes from each address, and 40 a minute in total.
+- Every line is logged at INFO: `chat CALLSIGN: text`, and
+  `chat WEB (web ADDRESS): text` for the website's.
+- `--web-chat on|off` (`EXPANCE_WEB_CHAT`, default on): off closes the
+  website's box (pilots' lines still show on the map).
+
 ## Combat report
 
 Every fight a pilot has ends with a `fight ...` line in the log (INFO).

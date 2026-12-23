@@ -24,11 +24,27 @@
   </div>
   <noscript><p>The live map needs JavaScript.</p></noscript>
   <div class="map-grid">
+    <div class="col">
     <section class="panel" aria-labelledby="sys-h">
       <div class="panel-bar"><span id="sys-h">System chart</span><b id="sys-sector"></b></div>
-      <svg id="sys" viewBox="0 0 1000 1000" role="img" aria-labelledby="sys-h"></svg>
+      <div class="chart">
+        <svg id="sys" viewBox="0 0 1000 1000" role="img" aria-labelledby="sys-h"></svg>
+        <div class="bubbles" id="bubbles" aria-live="polite" aria-label="Pilot chat"></div>
+      </div>
       <div class="foot"><div class="legend"><span><i class="k pilot"></i>Pilot</span><span><i class="k post"></i>Vex outpost: alive/posted, strength</span></div><span>Distances log-scaled</span></div>
     </section>
+    <section class="panel comms" aria-labelledby="chat-h" id="comms" hidden>
+      <div class="panel-bar"><span id="chat-h">Comms</span><b id="chat-state">Open channel</b></div>
+      <form class="chat-form" id="chat-form" autocomplete="off">
+        <span class="chat-prompt" aria-hidden="true">WEB&gt;</span>
+        <input id="chat-text" name="text" maxlength="64" spellcheck="false" placeholder="Hail every pilot in the system" aria-label="Message to every pilot">
+        <span class="chat-count" id="chat-count" aria-hidden="true">0/64</span>
+        <button class="chat-send" id="chat-send" type="submit">Send</button>
+      </form>
+      <p class="chat-sent" id="chat-sent" role="status" aria-live="polite"></p>
+      <div class="foot"><span>Pilots read it on their calculators as WEB</span><span>Their replies appear on the chart</span></div>
+    </section>
+    </div>
     <div class="col">
       <section class="panel" aria-labelledby="loc-h">
         <div class="panel-bar"><span id="loc-h">Local</span>

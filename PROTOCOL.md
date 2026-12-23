@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.17
+# ExpanCE wire protocol, version 1.18
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -31,6 +31,7 @@ here and lands in both repos together.
 | 1.15 | MARKET also answers TRADE in space: `station` 0xFF, the hold's capacity and mass, and one row per item in the hold (prices 0), for the client's hold view; station modules include the launchers (rocket pod, torpedo tube, dart rack) |
 | 1.16 | ACTION 11 asks for the film of the battle the pilot was just in: a battle over is offered to its pilots (a MESSAGE) for 30 s, and filmed only if one of them asks |
 | 1.17 | Engaging and combat modes: ACTION 2 engages (locks the next contact and follows it) or disengages; ACTIONs 12–14 pick the combat mode (ATK Z80, ATK eZ80, DEFENSE); steering and speed keys no longer end follow mode; STATUS `flags2` 0x04 engaged and bits 3–4 the mode; `weapon_sel` 0xFF while ATK eZ80 finds nothing bearing. Every weapon's arc is 45° (67.5° on a dorsal or ventral mount); each shield emitter's section is a facet covering the hits nearest it |
+| 1.18 | Chat: CHAT (0x1A) sends a line to everyone on the server; CHAT (0x9C) delivers one, with the sender's callsign or WEB (the website's World Map page) |
 
 ## Transport
 
@@ -81,7 +82,7 @@ Trailing bytes after a known message's fields are ignored.
 
 | type | name   | payload |
 |------|--------|---------|
-| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=16), `str name` (1–16 chars), `u8 n` (0 or 8), `n` bytes session ID: the saved sign-in this client holds for this server, or none (below) |
+| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=18), `str name` (1–16 chars), `u8 n` (0 or 8), `n` bytes session ID: the saved sign-in this client holds for this server, or none (below) |
 | 0x02 | PING   | `u16 token` |
 | 0x03 | BYE    | — |
 | 0x04 | PROOF  | `32 bytes mac`: the answer to CHALLENGE (below) |
@@ -94,6 +95,7 @@ Trailing bytes after a known message's fields are ignored.
 | 0x17 | TRADE | `u8 item`, `i16 count`: buy (> 0) or sell (< 0) at the station the ship is docked at; 0 asks for the MARKET. Answered with MARKET |
 | 0x18 | TARGET | `u16 id` (a CONTACTS ship id, 0 = clear the lock), `u8 flags` (`0x01` also set an intercept course, `0x02` follow it; other bits 0) |
 | 0x19 | SYSTEMS_OP | `u8 op` (0 query, 1 repair, 2 rebuild, 3 stop the current job, 4 part stats, 5 upgrade a stat, 6 load a munition, 7 fit a hardpoint), `u8 section` (0–5, 0xFF = the hull), `u8 slot`, `u8 alloy` (op 2: 0 steel, 1 titanium, 2 durasteel; op 5: the stat; op 6: the MARKET item; else 0). Ops 0–3 and 7 are answered with SYSTEMS, ops 4–6 with PART (below) |
+| 0x1A | CHAT | `str text` (1–64 chars): a chat line for everyone on the server (below) |
 | 0x20 | DESIGN | `u8 mode` (0 check, 1 commission), `design` (below) |
 | 0x21 | ASSET  | `u8 tag`, `u16 total`, `u16 at`, bytes: one chunk of an asset value (below) |
 | 0x22 | ASSET_MANIFEST | `u8 count` (≤ 32), `count` × `{u8 tag, u8 format}` |
@@ -247,6 +249,18 @@ arrives for 1 s the server sends one VIEW anyway, so a lost ack cannot stall
 the view. An ack for a tick that was not sent is ignored. (A client showing
 a full-screen menu may simply stop acking: it then gets 1 VIEW/s.)
 
+**Chat.** CHAT (0x1A) is accepted any time after WELCOME, in the shipyard
+too. The server keeps printable ASCII, turns each run of spaces into one,
+trims the ends and cuts the line to 64 characters; a line left empty is
+dropped. A pilot may send 3 lines at once, then one every 2 s; a line
+over that is dropped with a system MESSAGE. Every line goes to every
+player past WELCOME as CHAT (0x9C), the sender's own line included
+(flag 0x02), so the sender's log shows what was sent. `from` is the
+pilot's callsign. Lines typed on the website's World Map page come as
+`from` WEB with flag 0x01. The website shows pilots' lines as bubbles at
+their markers on its map (which runs two minutes behind the game). The
+server logs every line.
+
 ### design
 
 ```
@@ -361,6 +375,7 @@ ASSET_MANIFEST replaces the earlier one; an asset is kept until replaced.
 | 0x99 | SPRITE        | a chunk of sprite data for the client's sprite pool (below) |
 | 0x9A | PALETTE       | `u8 first` (≥ 20), `u8 count` (≥ 1, first + count ≤ 256), `count × {u8 r, u8 g, u8 b}`: art palette entries |
 | 0x9B | NOTICE        | `u8 flags` (0), `str title`, `u16 len` (≤ 600), `len × u8 text` (printable ASCII and `\n`): a message box the player dismisses |
+| 0x9C | CHAT          | `u8 flags`, `str from` (≤ 16 chars), `str text` (≤ 64 chars): a chat line (see **Chat** above) |
 | 0xA0 | PARTS         | shipyard parts catalog (below) |
 | 0xA1 | DESIGN_RESULT | answer to DESIGN (below) |
 | 0xA2 | FRAMES        | the pilot's credits and the hull frames (below) |

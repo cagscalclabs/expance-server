@@ -20,6 +20,7 @@ Commands (script items separated by ';', or one per stdin line):
   trade ITEM COUNT     TRADE while docked (1 = homing rocket; COUNT < 0 sells,
                        0 just asks for the MARKET)
   ping                 send PING
+  chat TEXT...         CHAT: a line for everyone on the server
   wait SECONDS         (script only) pause
   bye                  send BYE and exit
 
@@ -177,6 +178,8 @@ class Client:
             self.send(P.Scan())
         elif cmd == "trade" and len(parts) == 3:
             self.send(P.Trade(int(parts[1]), int(parts[2])))
+        elif cmd == "chat" and len(parts) > 1:
+            self.send(P.ChatSend(line.strip()[4:].strip()))
         elif cmd == "ping":
             self.send(P.Ping(0x1234))
         elif cmd == "wait" and len(parts) == 2:

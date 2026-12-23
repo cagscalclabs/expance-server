@@ -3,6 +3,8 @@
 //   system: the whole sector, distances from its star log-scaled, pilots on it;
 //   local:  to scale, centred on a selected ship (or the home station),
 //           with every ship and body around it.
+// Chat (server/chat.py): pilots' lines from /chat.json as bubbles at their
+// markers on the system chart, and the comms box posting to /chat as WEB.
 // No libraries; SVG built with DOM calls (the site's CSP allows no inline style).
 (() => {
   'use strict';
@@ -239,6 +241,8 @@
       g.addEventListener('click', pick);
       g.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
     }
+    pilotPts = new Map();                                  // where chat bubbles point
+    for (const k of clusters) for (const s of k.ships) pilotPts.set(s.name, [k.x, k.y]);
     // labels last, so they can dodge every marker
     for (const [b, x, y, sz, g, vex, t] of marks) {
       pl.put(g, x, y, sz + 2, [{ text: label(b).toUpperCase() + (b === homeHost ? ' · HOME' : ''), cls: 'lbl' + (b === homeHost ? ' home' : '') },
@@ -393,6 +397,94 @@
     }
   }
 
+  // ------------------------------------------------------------------ chat
+  const CHAT_FEED = '/chat.json', CHAT_POLL = 3000, CHAT_MAX = 64;
+  const bubbles = new Map();                 // pilot name -> { el, until }
+  let pilotPts = new Map(), chatLast = -1, chatTimer = 0, sentTimer = 0;
+  // a bubble sits over its pilot's marker (two minutes late, like the marker);
+  // a pilot not on the chart (another sector, just launched) gets one in the corner
+  function placeBubbles() {
+    const now = performance.now();
+    let loose = 0;
+    for (const [name, b] of bubbles) {
+      if (now > b.until + 600) { b.el.remove(); bubbles.delete(name); continue; }
+      b.el.classList.toggle('out', now > b.until);
+      const p = pilotPts.get(name);
+      b.el.classList.toggle('loose', !p);
+      if (p) {
+        const x = p[0] / 10, y = p[1] / 10;
+        b.el.style.left = `${x}%`; b.el.style.top = `${y}%`;
+        b.el.style.setProperty('--tail', `${x < 24 ? 14 : x > 76 ? 86 : 50}%`);
+      } else b.el.style.bottom = `${3 + 11 * loose++}%`;
+    }
+  }
+  function bubble(line) {
+    const old = bubbles.get(line.from);
+    if (old) old.el.remove();
+    const e = html('div', 'bubble', $('bubbles'));
+    html('b', '', e, line.from);
+    e.append(document.createTextNode(line.text));
+    bubbles.set(line.from, { el: e, until: performance.now() + Math.min(14000, 6000 + 90 * line.text.length) });
+    placeBubbles();
+  }
+  const input = $('chat-text'), count = $('chat-count'), sent = $('chat-sent'), send = $('chat-send');
+  function chatOpen(on) {
+    input.disabled = !on;
+    send.disabled = !on;
+    $('chat-state').textContent = on ? 'Open channel' : 'Receive only';
+    input.placeholder = on ? 'Hail every pilot in the system' : 'Web chat is off on this server';
+  }
+  async function loadChat() {
+    clearTimeout(chatTimer);
+    if (!document.hidden) {
+      try {
+        const r = await fetch(`${CHAT_FEED}?after=${Math.max(0, chatLast)}`, { cache: 'no-store' });
+        if (r.ok) {
+          const j = await r.json();
+          $('comms').hidden = false;
+          chatOpen(!!j.enabled);
+          if (j.last < chatLast) chatLast = j.last;          // the server restarted
+          else if (chatLast >= 0) j.lines.forEach(bubble);   // (not what was said before we came)
+          chatLast = j.last;
+        }
+      } catch { /* next poll */ }
+    }
+    chatTimer = setTimeout(loadChat, CHAT_POLL);
+  }
+  // what a calculator can show: printable ASCII (curly quotes and dashes straightened)
+  const STRAIGHT = { '‘': "'", '’': "'", '“': '"', '”': '"', '–': '-', '—': '-', '…': '...' };
+  const tidy = t => t.replace(/[‘’“”–—…]/g, c => STRAIGHT[c]).replace(/[^\x20-\x7e]/g, '');
+  function counted() {
+    count.textContent = `${input.value.length}/${CHAT_MAX}`;
+    count.classList.toggle('full', input.value.length >= CHAT_MAX);
+  }
+  function say(msg, err, text) {
+    sent.replaceChildren(msg);
+    if (text) { sent.append(' '); html('q', '', sent, text); }
+    sent.className = 'chat-sent on' + (err ? ' err' : '');
+    clearTimeout(sentTimer);
+    sentTimer = setTimeout(() => sent.classList.remove('on'), err ? 5000 : 3500);
+  }
+  input.addEventListener('input', () => {
+    const t = tidy(input.value).slice(0, CHAT_MAX);
+    if (t !== input.value) input.value = t;
+    counted();
+  });
+  $('chat-form').addEventListener('submit', async e => {
+    e.preventDefault();
+    const text = tidy(input.value).trim();
+    if (!text || send.disabled) { input.focus(); return; }
+    send.disabled = true;
+    try {
+      const r = await fetch('/chat', { method: 'POST', headers: { 'X-Expance-Chat': '1' },
+                                       body: new URLSearchParams({ text }) });
+      const j = await r.json().catch(() => ({}));
+      if (r.ok && j.ok) { say('Sent to every pilot:', false, j.text); input.value = ''; counted(); }
+      else say(j.error || "Couldn't send that. Try again.", true);
+    } catch { say("Can't reach the server.", true); }
+    setTimeout(() => { send.disabled = input.disabled; }, 1500);
+  });
+
   // --------------------------------------------------------------- driving
   function draw() {
     if (!data) return;
@@ -402,7 +494,7 @@
     $('title').textContent = data.world === 'alpha' ? 'The Sol system' : `Sector ${sector.sx}.${sector.sy}`;
     $('kicker').textContent = `World map // ${data.world} // live`;
     $('sys-sector').textContent = `Sector ${sector.sx}.${sector.sy}`;
-    drawSystem(); drawLocal(); drawRoster(); drawPosts();
+    drawSystem(); drawLocal(); drawRoster(); drawPosts(); placeBubbles();
   }
   function animate() {
     draw();
@@ -468,9 +560,11 @@
   addEventListener('hashchange', () => { fromHash(); if (data) choose(sel); });
   phone.addEventListener('change', draw);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') load();
+    if (document.visibilityState === 'visible') { load(); loadChat(); }
   });
   setInterval(status, 1000);
+  setInterval(placeBubbles, 400);
+  loadChat();
   window.expanceMap = { choose, reload: () => load(), zoomTo: i => { zoom = i; manualZoom = true; draw(); } };   // for tools/cdp-shoot.mjs
   load();
 })();

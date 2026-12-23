@@ -16,7 +16,7 @@ from typing import ClassVar
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 17
+PROTO_MINOR = 18
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = 10
@@ -54,6 +54,9 @@ SPRITE_COLORS = 16        # a sprite's colour table (4 bits per pixel)
 ART_BASE = 20             # palette 20..255: the art palette (PALETTE)
 ART_COLORS = 256 - ART_BASE
 MAX_NOTICE = 600          # NOTICE body text
+MAX_CHAT = 64             # CHAT text
+CHAT_WEB = 0x01           # CHAT flags: from the website
+CHAT_OWN = 0x02           #   your own message, echoed back
 ASSET_MAGIC = b"ExpanCEASSETS"
 MAX_PRIMS = 120           # VIEW primitive count
 VIEW_W, VIEW_H = 320, 192
@@ -87,6 +90,7 @@ class MsgType(IntEnum):
     TRADE = 0x17
     TARGET = 0x18
     SYSTEMS_OP = 0x19
+    CHAT_SEND = 0x1A
     DESIGN = 0x20
     ASSET = 0x21
     ASSET_MANIFEST = 0x22
@@ -107,6 +111,7 @@ class MsgType(IntEnum):
     SPRITE = 0x99
     PALETTE = 0x9A
     NOTICE = 0x9B
+    CHAT = 0x9C
     PARTS = 0xA0
     DESIGN_RESULT = 0xA1
     FRAMES = 0xA2
@@ -1098,6 +1103,36 @@ class Msg(Message):
     @classmethod
     def read(cls, r):
         return cls(r.u8(), r.str())
+
+
+@dataclass
+class ChatSend(Message):
+    """CHAT (0x1A), client to server: a line for everyone on the server."""
+    TYPE: ClassVar[int] = MsgType.CHAT_SEND
+    text: str = ""
+
+    def write(self, w):
+        w.str(self.text)
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.str())
+
+
+@dataclass
+class Chat(Message):
+    """CHAT (0x9C), server to client: `sender` is a callsign, or WEB."""
+    TYPE: ClassVar[int] = MsgType.CHAT
+    flags: int = 0
+    sender: str = ""
+    text: str = ""
+
+    def write(self, w):
+        w.u8(self.flags).str(self.sender).str(self.text)
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.u8(), r.str(), r.str())
 
 
 @dataclass(frozen=True)

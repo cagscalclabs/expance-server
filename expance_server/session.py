@@ -7,6 +7,7 @@ import logging
 import secrets
 import time
 
+from . import chat as CH
 from . import protocol as P
 from . import ships as SH
 from .battles import (BUSY_SHARE as FILM_BUSY, DEFAULT_QUOTA, FilmLibrary, FilmMaker, Recorder,
@@ -108,6 +109,7 @@ class Session:
         # run the world faster than real time)
         speedup = max(1.0, 1.0 / (P.TICK_RATE * server.tick_interval))
         self.bucket = TokenBucket(RATE_BURST, RATE_PER_SEC * speedup)
+        self.chat_bucket = CH.Bucket(CH.PILOT_BURST, CH.PILOT_RATE)
         self.pid: int | None = None
         self.name = ""
         self.key = ""                    # pilot record: account key, or the callsign
@@ -199,6 +201,23 @@ class Session:
             deadline = min(deadline, self.login_deadline)
         return deadline
 
+    def _idle_detail(self) -> str:
+        """What the idle-timeout log line adds for a pilot in flight, to tell
+        a peer that died from one whose uplink stalled: a partial frame
+        still buffered, how much we are still sending, the ship's state."""
+        if self.state != self.PLAYING:
+            return ""
+        transport = self.writer.transport
+        backlog = transport.get_write_buffer_size() if transport is not None else 0
+        part = f"; {len(self.decoder.buf)} B of a frame" if self.decoder.buf else ""
+        ship = self.server.sim.ships.get(self.pid) if self.pid is not None else None
+        flight = ""
+        if ship is not None:
+            flight = "; docked" if ship.docked is not None else \
+                     ("; in warp" if ship.warp else "; flying")
+        return (f" (unacked views {len(self.views_unacked)}, skipped {self.views_skipped},"
+                f" send backlog {backlog} B{part}{flight})")
+
     # -------------------------------------------------------------- input
     async def run(self) -> None:
         log.debug("%s: connected", self.peer)
@@ -207,10 +226,10 @@ class Session:
             while self.state != self.CLOSED:
                 remaining = self._deadline(last_frame) - time.monotonic()
                 if remaining <= 0:
-                    log.info("%s: %s timeout", self.peer,
+                    log.info("%s: %s timeout%s", self.peer,
                              {self.HANDSHAKE: "handshake", self.LOGIN: "sign-in",
                               self.CHALLENGE: "sign-in"}
-                             .get(self.state, "idle"))
+                             .get(self.state, "idle"), self._idle_detail())
                     break
                 try:
                     data = await asyncio.wait_for(self.reader.read(4096), remaining)
@@ -249,6 +268,17 @@ class Session:
                 pass
             (log.info if self.name else log.debug)("%s: disconnected (%s)", self.peer, self.name or "no name")
 
+    def handle_chat(self, text: str) -> None:
+        """CHAT from this pilot: to everyone, under their callsign."""
+        text = CH.clean(text)
+        if not text or self.pid is None:
+            return
+        if not self.chat_bucket.take():
+            self.send(P.Msg(P.Channel.SYSTEM, "Chat: one line every 2 seconds, please."))
+            return
+        log.info("chat %s: %s", self.name, text)
+        self.server.chat(self.name, text, origin=self.pid)
+
     def handle_frame(self, msg_type: int, payload: bytes) -> bool:
         """Process one frame. Returns False if the connection must close."""
         if msg_type >= 0x80:
@@ -284,6 +314,9 @@ class Session:
         if self.state == self.LOGIN:
             return True                      # waiting for sign-in: only PING/BYE count
         sim = self.server.sim
+        if isinstance(msg, P.ChatSend):
+            self.handle_chat(msg.text)
+            return True
         if isinstance(msg, P.DesignMsg):
             self.handle_design(msg)
             return True
@@ -703,7 +736,7 @@ class GameServer:
                  fresh_pilots: bool = False, oidc: OidcClient | None = None,
                  max_logins: int = MAX_LOGINS, render_workers: int = 0,
                  raster: str = "numpy", battle_films: str = "off",
-                 battle_quota: int = DEFAULT_QUOTA) -> None:
+                 battle_quota: int = DEFAULT_QUOTA, web_chat: bool = True) -> None:
         # MOTD goes into every WELCOME; an invalid one would make every join
         # fail at encode time, so refuse it up front.
         if not P.is_valid_text(motd) or len(motd) > P.MAX_STR:
@@ -753,6 +786,8 @@ class GameServer:
         self.handshake_timeout = handshake_timeout
         self.max_pending = max_pending
         self.motd = motd
+        self.web_chat = web_chat               # the website may post to the game's chat
+        self.chat_feed = CH.ChatFeed()         # pilots' lines, for the website
         self.sessions: set[Session] = set()
         self.server: asyncio.base_events.Server | None = None
         self._tick_task: asyncio.Task | None = None
@@ -849,6 +884,31 @@ class GameServer:
         """Battle films hold off while the container is short of CPU or
         memory (FilmMaker's thread asks)."""
         return any(x is not None and x >= FILM_BUSY for x in (self.load.cpu, self.load.memory))
+
+    # ---- chat (chat.py)
+    def chat(self, sender: str, text: str, origin: int | None = None,
+             web: bool = False) -> None:
+        """A cleaned line to every player past WELCOME (echoed to its
+        sender, `origin`), and a pilot's to the website's feed too."""
+        base = P.CHAT_WEB if web else 0
+        for s in list(self.sessions):
+            if s.state == Session.PLAYING:
+                s.send(P.Chat(base | (P.CHAT_OWN if s.pid == origin and not web else 0),
+                              sender, text))
+        if not web:
+            self.chat_feed.add(sender, text)
+
+    def post_web_chat(self, text: str, ip: str) -> str:
+        """POST /chat (after the website's rate limits): the cleaned line,
+        or "" if nothing was left to send."""
+        text = CH.clean(text)
+        if text and self.web_chat:
+            log.info("chat %s (web %s): %s", CH.WEB_NAME, ip, text)
+            self.chat(CH.WEB_NAME, text, web=True)
+        return text
+
+    def chat_json(self, after: int) -> bytes:
+        return self.chat_feed.body(after, self.web_chat)
 
     def web_status(self) -> dict:
         return {"players": self.player_count(), "max_players": self.max_players}

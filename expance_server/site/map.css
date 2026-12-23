@@ -57,6 +57,27 @@ tbody th{font-weight:500;color:#e2edf6}td{color:var(--ice)}td:nth-child(2),thead
 .pip{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:9px;vertical-align:1px}.pip.t1{background:#7fe3b0}.pip.t2{background:#f2d35c}.pip.t3{background:#ff9964}.pip.t4{background:#ff5f5f}
 .cleared td,.cleared th{color:#6f8ea4}
 noscript p{padding:20px;border:1px solid var(--line);background:rgba(5,11,19,.9)}
+/* chat: bubbles over the system chart, the comms panel under it */
+.chart{position:relative}
+.bubbles{position:absolute;inset:0;pointer-events:none;overflow:hidden}
+.bubble{position:absolute;max-width:min(240px,46%);padding:7px 11px 8px;border:1px solid rgba(101,232,239,.55);border-radius:12px;background:rgba(6,17,29,.985);box-shadow:0 0 0 1px rgba(0,0,0,.5),0 8px 26px rgba(0,0,0,.55),0 0 18px rgba(101,232,239,.16);font:12.5px/1.35 var(--mono);color:var(--fg);overflow-wrap:anywhere;transform:translate(calc(-1 * var(--tail,50%)),calc(-100% - 16px));animation:bub-in .28s cubic-bezier(.2,.9,.3,1.25) both;transition:left 1.2s ease,top 1.2s ease,opacity .5s ease}
+.bubble::after{content:"";position:absolute;left:var(--tail,50%);bottom:-7px;width:12px;height:12px;margin-left:-6px;border:solid rgba(101,232,239,.55);border-width:0 1px 1px 0;background:rgba(6,17,29,.985);transform:rotate(45deg)}
+.bubble b{display:block;margin-bottom:2px;font-size:10px;font-weight:600;letter-spacing:.14em;color:var(--cyan)}
+.bubble.loose{transform:none;left:3%!important;top:auto!important;bottom:3%}.bubble.loose::after{display:none}
+.bubble.out{opacity:0}
+@keyframes bub-in{from{opacity:0;scale:.85}to{opacity:1;scale:1}}
+@media(prefers-reduced-motion:reduce){.bubble{animation:none;transition:opacity .5s ease}}
+.chat-form{display:flex;align-items:center;gap:10px;margin:14px 16px 6px;padding:6px 6px 6px 12px;border:1px solid rgba(114,187,223,.3);background:rgba(2,7,13,.85);transition:border-color .2s,box-shadow .2s}
+.chat-form:focus-within{border-color:var(--cyan);box-shadow:0 0 0 3px rgba(101,232,239,.12)}
+.chat-prompt{font:12px var(--mono);letter-spacing:.1em;color:#58f0a8}
+.chat-form input{flex:1;min-width:0;padding:8px 0;border:0;outline:0;background:none;font:14px var(--mono);color:var(--fg);caret-color:var(--cyan)}
+.chat-form input::placeholder{color:#5f7488}
+.chat-count{font:10px var(--mono);color:#6f8599;letter-spacing:.06em}.chat-count.full{color:var(--orange)}
+.chat-send{height:34px;padding:0 16px;border:1px solid rgba(101,232,239,.6);background:linear-gradient(rgba(101,232,239,.22),rgba(101,232,239,.08));font:11px var(--mono);letter-spacing:.16em;text-transform:uppercase;color:#eaffff;cursor:pointer;transition:background .15s,opacity .15s}
+.chat-send:hover{background:rgba(101,232,239,.3)}.chat-send:disabled{opacity:.4;cursor:default}
+.chat-sent{min-height:22px;margin:0 16px 10px;font:12px var(--mono);color:#58f0a8;opacity:0;transition:opacity .4s ease}
+.chat-sent.on{opacity:1}.chat-sent.err{color:var(--orange)}
+.chat-sent q{color:var(--fg);quotes:"\201C" "\201D"}
 @media(max-width:1000px){.map-grid{grid-template-columns:1fr}}
 @media(max-width:750px){.shell{width:min(100% - 28px,var(--max))}.nav{height:auto;min-height:75px;flex-wrap:wrap;row-gap:4px;padding:14px 0 10px}.brand-name{font-size:19px}.brand-sub{font-size:8px}.navlinks{gap:16px}.navlinks a{font-size:10px;letter-spacing:.1em}.page{padding-top:26px}.page-head{display:block}.live{margin-top:16px}th,td{padding:8px 10px}table{font-size:11px}td{white-space:nowrap}#sys .sub{display:none}#sys .lbl{font-size:24px}#sys .ship .nm{font-size:22px}#sys .ring-l{font-size:19px}#sys .cnt{font-size:16px}}
 .films{margin-top:24px}

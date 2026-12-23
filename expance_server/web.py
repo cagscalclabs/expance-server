@@ -13,7 +13,7 @@ and ``{{table:name}}`` with a stat table built from the game data
 A deliberately small HTTP/1.1 server on asyncio streams (stdlib only, no new
 dependencies). It is exposed to the internet, so it is strict:
 
-* GET/HEAD for pages, POST only to /contact; one request per connection
+* GET/HEAD for pages, POST only to /contact and /chat; one request per connection
   (``Connection: close``), no keep-alive, no chunked bodies.
 * Request line + headers at most MAX_HEAD bytes; a POST needs a
   Content-Length of at most MAX_BODY; the whole request must arrive within
@@ -22,6 +22,10 @@ dependencies). It is exposed to the internet, so it is strict:
   a strict Content-Security-Policy (scripts, styles and fetches from this
   site only, no inline code) and no cookies.
 * Form posts are rate limited per IP, and the notices file is capped.
+* Chat posts (the World Map page's chat box, see chat.py) need the
+  X-Expance-Chat header, which a page on another site cannot send without
+  a CORS preflight this server never answers; they are rate limited per IP
+  and in total.
 
 Submissions are appended to ``{data_dir}/notices.jsonl`` for the operator to
 review (and act on with ``python -m expance_server.policy``).
@@ -57,8 +61,14 @@ MAX_TRACKED_IPS = 4096
 MAX_NOTICES_BYTES = 8 * 1024 * 1024
 MAX_FIELD = 4000
 MAX_SHORT = 200
+CHAT_FAST = (1, 3.0)          # chat posts per IP: one every 3 s ...
+CHAT_SLOW = (20, 600.0)       # ... and 20 in 10 minutes
+CHAT_ALL = (40, 60.0)         # all chat posts together: 40 a minute
+CHAT_HEADER = "x-expance-chat"
 
 MEDIA = "https://cagscalclabs.net"   # gameplay recordings shown on the home page
+GALLERY_URL = MEDIA + "/projects/content/expance/demo/imgs.json"   # the home page's gallery
+GALLERY_START, GALLERY_END = "<!--gallery:", "<!--/gallery-->"
 SECURITY_HEADERS = (
     ("Content-Security-Policy",
      "default-src 'none'; script-src 'self'; style-src 'self'; "
@@ -71,7 +81,8 @@ SECURITY_HEADERS = (
 SITE_DIR = Path(__file__).resolve().parent / "site"
 DEFAULT_CONTACT = "info@cagscalclabs.net"
 STATIC_CACHE = "public, max-age=3600"
-TYPES = {".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
+PAGES_TYPE = "text/html; charset=utf-8"
+TYPES = {".html": PAGES_TYPE, ".css": "text/css; charset=utf-8",
          ".js": "text/javascript; charset=utf-8", ".webp": "image/webp"}
 # URL -> file in SITE_DIR
 PAGES = {"/": "index.html", "/map": "map.html", "/help": "help.html", "/legal": "legal.html"}
@@ -306,36 +317,64 @@ class Site:
                  status: Callable[[], dict] | None = None,
                  clock: Callable[[], float] = time.monotonic,
                  world_map: Callable[[], bytes] | None = None,
-                 films=None) -> None:
+                 films=None,
+                 chat_post: Callable[[str, str], str] | None = None,
+                 chat_feed: Callable[[int], bytes] | None = None,
+                 gallery: Callable[[], list[tuple[str, str]]] | None = None) -> None:
         self.info = info
         self.films = films            # battles.FilmLibrary, or None
         self.notices_path = Path(data_dir) / "notices.jsonl" if data_dir else None
         self.status = status or (lambda: {})
         self.world_map = world_map
         self.limiter = RateLimiter(POSTS_PER_WINDOW, POST_WINDOW, clock)
+        self.chat_post, self.chat_feed = chat_post, chat_feed
+        self.gallery = gallery        # -> [(image URL, title)] from imgs.json (gallery.py)
+        self._home: tuple[list, bytes] | None = None     # the last home page built from it
+        self.chat_limits = [RateLimiter(*CHAT_FAST, clock), RateLimiter(*CHAT_SLOW, clock)]
+        self.chat_total = RateLimiter(*CHAT_ALL, clock)
         self.memory_notices: list[dict] = []          # without a data dir (tests, dev)
         self.files = load_site(info)
 
     # ---- routing
     def handle(self, req: Request) -> Response:
         path = req.path.rstrip("/") or "/"
-        if req.method == "POST" and path != "/contact":
+        if req.method == "POST" and path not in ("/contact", "/chat"):
             return Response(405, b"", "text/plain", (("Allow", "GET, HEAD"),))
         if path in MOVED:
             return Response(301, b"", "text/plain", (("Location", MOVED[path]),))
         if path in self.files:
-            body, ctype = self.files[path]
+            body, ctype = self.files[path] if path != "/" else (self.home(), PAGES_TYPE)
             return Response(200, body, ctype,
                             cache="no-cache" if path in PAGES else STATIC_CACHE)
         if path.startswith("/battles/"):
             return self.film_file(req, path[len("/battles/"):])
         page = {"/contact": self.contact, "/map.json": self.map_json,
                 "/status.json": self.status_json, "/robots.txt": self.robots,
-                "/battles.json": self.battles_json}.get(path)
+                "/battles.json": self.battles_json, "/chat": self.chat,
+                "/chat.json": self.chat_json}.get(path)
         if page is None:
             return self.page(404, "Not found", "<h2>Not found</h2><p>No such page. "
                              "<a href=\"/\">Back to the home page</a>.</p>")
         return page(req)
+
+    def home(self) -> bytes:
+        """index.html with the gallery's reel built from imgs.json (until it
+        has loaded, the page's own default image)."""
+        body = self.files["/"][0]
+        images = self.gallery() if self.gallery is not None else []
+        if not images:
+            return body
+        if self._home is None or self._home[0] != images:
+            text = body.decode("utf-8")
+            a, b = text.find(GALLERY_START), text.find(GALLERY_END)
+            if a < 0 or b < a:
+                return body
+            items = "".join(
+                f'<button type="button" class="reel-item" data-img="{esc(u)}" data-title="{esc(t)}">'
+                f'<img src="{esc(u)}" width="320" height="240" alt="{esc(t)}" loading="lazy">'
+                f'<span class="reel-cap">{esc(t)}</span></button>\n      ' for u, t in images)
+            self._home = (list(images), (text[:a] + items + text[b + len(GALLERY_END):]).encode())
+        return self._home[1]
 
     # ---- layout (server-rendered pages share the legal page's look)
     def page(self, status: int, title: str, body: str, nav: str = "") -> Response:
@@ -357,12 +396,50 @@ Not affiliated with Texas Instruments.</small></p></section></div></main></body>
 
     def robots(self, req: Request) -> Response:
         return Response(200, b"User-agent: *\nDisallow: /contact\nDisallow: /map.json\n"
-                        b"Disallow: /battles\n", "text/plain; charset=utf-8")
+                        b"Disallow: /battles\nDisallow: /chat\n", "text/plain; charset=utf-8")
 
     def map_json(self, req: Request) -> Response:
         if self.world_map is None:
             raise HttpError(404, "no world map on this server")
         return Response(200, self.world_map(), "application/json")
+
+    # ---- chat (chat.py)
+    def chat_json(self, req: Request) -> Response:
+        """The pilots' latest lines: ?after=<the last id seen>."""
+        if self.chat_feed is None:
+            raise HttpError(404, "no chat on this server")
+        after = urllib.parse.parse_qs(req.query).get("after", ["0"])[0]
+        after = int(after) if after.isdigit() and len(after) < 10 else 0
+        return Response(200, self.chat_feed(after), "application/json")
+
+    def chat(self, req: Request) -> Response:
+        """POST text=...: a line from the website to every pilot, as WEB."""
+        def answer(status: int, **body) -> Response:
+            return Response(status, json.dumps(body).encode(), "application/json")
+        if self.chat_post is None:
+            raise HttpError(404, "no chat on this server")
+        if req.method != "POST":
+            return Response(405, b"", "text/plain", (("Allow", "POST"),))
+        if req.headers.get(CHAT_HEADER) != "1":
+            return answer(403, ok=False, error="Send it from the World Map page.")
+        ctype = req.headers.get("content-type", "").split(";")[0].strip().lower()
+        if ctype != "application/x-www-form-urlencoded":
+            raise HttpError(415)
+        try:
+            form = urllib.parse.parse_qs(req.body.decode("utf-8"), max_num_fields=4)
+        except (UnicodeDecodeError, ValueError):
+            raise HttpError(400, "bad form")
+        text = form.get("text", [""])[0][:MAX_SHORT]
+        if not text.strip():
+            return answer(400, ok=False, error="Type a message first.")
+        if not all([lim.allow(req.ip) for lim in self.chat_limits]):
+            return answer(429, ok=False, error="Easy there: one message every few seconds.")
+        if not self.chat_total.allow("*"):
+            return answer(429, ok=False, error="Chat is busy. Try again in a minute.")
+        sent = self.chat_post(text, req.ip)
+        if not sent:
+            return answer(400, ok=False, error="Plain letters, digits and punctuation only.")
+        return answer(200, ok=True, text=sent)
 
     # ---- battle films (battles.py)
     def battles_json(self, req: Request) -> Response:

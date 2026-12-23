@@ -18,6 +18,7 @@ from .raster import BACKENDS
 from .render_pool import MAX_WORKERS, cpu_limit, default_workers, memory_limit
 from .session import DEFAULT_MOTD, GameServer
 from .webmap import DELAY as MAP_DELAY, MapFeed
+from .gallery import Gallery
 
 
 # Every flag but --host/--port/--http-port can also come from the environment
@@ -74,6 +75,12 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
     w.add_argument("--http-port", type=int, default=8080,
                    help="HTTP port for the website (default 8080; compose maps 80 to it)")
     w.add_argument("--no-http", action="store_true", help="do not serve the website")
+    w.add_argument("--web-chat", choices=("on", "off"), default=dflt("WEB_CHAT", "on"),
+                   help="let World Map visitors post to the game's chat as WEB (default on; "
+                        "pilots' lines still show on the map when off)")
+    w.add_argument("--gallery-url", default=dflt("GALLERY_URL", W.GALLERY_URL),
+                   help="imgs.json listing the home page's gallery images (they must be on "
+                        f"{W.MEDIA}); empty: keep the page's built-in image")
     w.add_argument("--site-url", default=dflt("SITE_URL", ""),
                    help="public URL of the website, quoted in the in-game asset notice")
     w.add_argument("--game-host", default=dflt("GAME_HOST", ""),
@@ -121,7 +128,7 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
         args.oidc = None
     for flag, ok in (("world", WORLDS), ("oidc_token_auth_method", AUTH_METHODS), ("log_level", ("DEBUG", "INFO", "WARNING", "ERROR")),
                      ("training_drones", (0, 1)), ("fresh_pilots", (0, 1)),
-                     ("raster", BACKENDS)):
+                     ("raster", BACKENDS), ("web_chat", ("on", "off"))):
         if getattr(args, flag) not in ok:
             p.error(f"--{flag.replace('_', '-')} (or EXPANCE_{flag.upper()}) must be one of "
                     + ", ".join(map(str, ok)))
@@ -134,7 +141,10 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
         p.error("--battle-films-quota-mb must be 16-1048576")
     if not 0 <= args.game_port <= 65535:
         p.error("--game-port must be 0-65535")
-    for flag in ("site_url", "game_host", "site_operator", "contact_email", "dmca_agent"):
+    if args.gallery_url and not args.gallery_url.startswith(W.MEDIA + "/"):
+        p.error(f"--gallery-url must be on {W.MEDIA}")
+    for flag in ("site_url", "game_host", "site_operator", "contact_email", "dmca_agent",
+                 "gallery_url"):
         if len(getattr(args, flag)) > 400:
             p.error(f"--{flag.replace('_', '-')} is too long")
     if not is_valid_text(args.motd) or len(args.motd) > MAX_STR:
@@ -155,7 +165,8 @@ async def amain(args: argparse.Namespace) -> None:
                         stock_only=args.stock_only, site_url=args.site_url,
                         oidc=args.oidc, render_workers=args.render_workers,
                         raster=args.raster, battle_films=args.battle_films,
-                        battle_quota=args.battle_films_quota_mb << 20)
+                        battle_quota=args.battle_films_quota_mb << 20,
+                        web_chat=args.web_chat == "on" and not args.no_http)
     port = await server.start(args.host, args.port)
     log.info("ExpanCE server %s listening on %s:%d (%s world, seed %d, max %d players%s)",
              __version__, args.host, port, args.world, args.seed, args.max_players,
@@ -165,7 +176,7 @@ async def amain(args: argparse.Namespace) -> None:
     else:
         log.warning("sign-in is OFF (no EXPANCE_OIDC_ISSUER): anyone can play as any "
                     "callsign. Use this only for local development.")
-    web = map_task = None
+    web = map_task = gallery_task = None
     if not args.no_http:
         info = W.SiteInfo(operator=args.site_operator, contact_email=args.contact_email,
                           dmca_agent=args.dmca_agent, game_port=args.game_port or port,
@@ -173,8 +184,15 @@ async def amain(args: argparse.Namespace) -> None:
                                      or urllib.parse.urlsplit(args.site_url).hostname or ""))
         feed = MapFeed(server.sim, args.world)
         map_task = asyncio.create_task(feed.run())
+        gallery = None
+        if args.gallery_url:
+            gallery = Gallery(args.gallery_url, urllib.parse.urlsplit(W.MEDIA).hostname)
+            gallery_task = asyncio.create_task(gallery.run())
         web = W.WebServer(W.Site(info, args.data_dir, server.web_status,
-                                 world_map=feed.body, films=server.film_library))
+                                 world_map=feed.body, films=server.film_library,
+                                 chat_post=server.post_web_chat if server.web_chat else None,
+                                 chat_feed=server.chat_json,
+                                 gallery=(lambda: gallery.images) if gallery else None))
         hport = await web.start(args.host, args.http_port)
         log.info("website on %s:%d (world map %d s behind the game)", args.host, hport,
                  MAP_DELAY)
@@ -189,6 +207,8 @@ async def amain(args: argparse.Namespace) -> None:
     log.info("shutting down")
     if map_task is not None:
         map_task.cancel()
+    if gallery_task is not None:
+        gallery_task.cancel()
     if web is not None:
         await web.stop()
     await server.stop()
