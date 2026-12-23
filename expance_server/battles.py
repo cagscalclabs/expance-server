@@ -52,7 +52,7 @@ from .sim import body_name
 
 log = logging.getLogger("expance.battles")
 
-FORMAT = 1                    # recording format version (the compositor checks it)
+FORMAT = 2                    # recording format version (the compositor reads 1 and 2)
 BATTLE_QUIET = 100            # ticks (10 s) without a shot or a hit: the battle is over
 BATTLE_TAIL = 30              # ticks kept after the last action (the wreck burning out)
 BATTLE_MIN_TICKS = 30         # shorter scraps (3 s) are not filmed
@@ -175,6 +175,7 @@ class Recorder:
         for e in sim.effects:
             if e.age == 0:
                 self._action(sim, e.sx, e.sy, e.pos, (e.on,), hit=True)
+        self._merge()
         for b in list(self.battles):
             if sim.ticks - b.last >= BATTLE_QUIET or sim.ticks - b.start >= BATTLE_MAX_TICKS:
                 self._finish(b, sim)
@@ -190,13 +191,18 @@ class Recorder:
 
     def _action(self, sim, sx: int, sy: int, pos: V.Vec, ids, shot: bool = False,
                 hit: bool = False) -> None:
-        best, bd = None, BATTLE_JOIN
+        # the battle one of these ships is already in, wherever the shot is
+        # (reinforcements open fire from far off; a chase drifts), else the
+        # nearest within BATTLE_JOIN
+        best, bd, shared = None, BATTLE_JOIN, False
+        who = {i for i in ids if i}
         for b in self.battles:
             if abs(sx - b.anchor.sx) > 1 or abs(sy - b.anchor.sy) > 1:
                 continue
             d = V.dist(sim.rel_to(b.anchor, sx, sy, pos), b.centre)
-            if d <= bd:
-                best, bd = b, d
+            mine = bool(who & b.participants)
+            if (mine and (not shared or d < bd)) or (not shared and not mine and d <= bd):
+                best, bd, shared = b, d, mine or shared
         if best is None:
             if not shot or not self._filmable(sim, ids) or len(self.battles) >= MAX_BATTLES:
                 return
@@ -210,6 +216,33 @@ class Recorder:
             s = sim.ships.get(i) if i else None
             if s is not None and not s.destroyed:
                 best.participants.add(i)
+
+    def _merge(self) -> None:
+        """Two battles under way with a ship in common are one battle: the
+        one recorded longer carries on with everything the other knew (its
+        ships are recorded wherever they are, being participants now)."""
+        i = 0
+        while i < len(self.battles):
+            a = self.battles[i]
+            for b in self.battles[i + 1:]:
+                if (a.participants & b.participants and abs(a.anchor.sx - b.anchor.sx) <= 1
+                        and abs(a.anchor.sy - b.anchor.sy) <= 1):
+                    keep, drop = (a, b) if a.ticks >= b.ticks else (b, a)
+                    keep.participants |= drop.participants
+                    keep.players.update(drop.players)
+                    keep.foes |= drop.foes
+                    keep.gone |= drop.gone
+                    keep.start, keep.last = min(keep.start, drop.start), max(keep.last, drop.last)
+                    keep.shots += drop.shots
+                    keep.hits += drop.hits
+                    keep.kills += drop.kills
+                    keep.losses += drop.losses
+                    self.battles.remove(drop)
+                    self._abandon(drop)
+                    log.info("battle %s: joined into %s", drop.id, keep.id)
+                    i = -1
+                    break
+            i += 1
 
     # ---- one battle
     def _open(self, sim, sx: int, sy: int, pos: V.Vec) -> Battle:
@@ -343,12 +376,12 @@ class Recorder:
             if V.dist(r, b.centre) > BATTLE_FIELD:
                 continue
             effects.append([e.id, e.on, *_vec(r), *_vec(e.vel), e.kind, _r(e.size),
-                            int(e.shield)])
+                            int(e.shield), e.victim, e.by])
         # rows (battlefilm.py reads them by position):
         #  s: id model team x y z fwd(3) up(3) alive thrust dead_mask hot_mask part jump shield
         #  b: id owner x y z dir(3) speed streak team style
         #  r: id owner x y z vel(3) burning style
-        #  e: id on x y z vel(3) kind size shield
+        #  e: id on x y z vel(3) kind size shield victim by (DEATH: who died, who killed)
         line = {"t": sim.ticks, "s": rows, "b": bolts, "r": rockets, "e": effects,
                 "c": _vec(b.centre, 0)}
         b.fh.write(json.dumps(line, separators=(",", ":")) + "\n")

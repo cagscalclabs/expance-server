@@ -199,11 +199,16 @@ World Map page ("Battle films", under the map; `/battles.json`,
 if nobody does, the recording is deleted. Offers left open when the server
 stops are deleted too.
 
-- A virtual camera director follows the pilot who did the most fighting:
-  over their shoulder toward the foe, a wide shot of both, a reverse shot
-  from behind the foe, and the explosion when a ship is destroyed. The
-  camera flies between framings (smoothed, speed-capped); it never cuts.
-  The hero stays in frame throughout, and the foe too wherever both fit.
+- A virtual camera director frames each shot as close as it can with
+  everything in it in the picture. Every kill is filmed from just before
+  the killing round is fired, over the killer's shoulder (the shot, the
+  tracer, the impact), then in on the explosion. Between kills it follows
+  the pilot who did the most fighting: over their shoulder toward the foe,
+  from behind the foe, and from the side. The camera flies between
+  framings (smoothed, speed-capped); it never cuts.
+- Action involving a ship already in a battle is part of that battle,
+  however far off (reinforcements, chases); battles that come to share a
+  ship are merged.
 - Hits on shields flare blue across the struck ship's shield bubble
   (hexagonal cells lit around the impact, a ripple running over it).
 - The compositor (`python -m expance_server.battlefilm`) runs as a child

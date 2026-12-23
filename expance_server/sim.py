@@ -535,6 +535,8 @@ class Effect:
     vel: V.Vec = V.ZERO     # drifts with what was hit
     on: int = 0             # the ship it hit (not drawn from that ship's cockpit)
     age: int = 0
+    victim: int = 0         # DEATH: the ship destroyed, and who destroyed it (battle films)
+    by: int = 0
 
 
 @dataclass
@@ -3260,9 +3262,11 @@ class Sim:
                 del self.bolts[b.id]
 
     def _effect(self, sx: int, sy: int, pos: V.Vec, kind: int, size: float,
-                rep: HitReport | None = None, vel: V.Vec = V.ZERO, on: int = 0) -> None:
+                rep: HitReport | None = None, vel: V.Vec = V.ZERO, on: int = 0,
+                victim: int = 0, by: int = 0) -> None:
         shield = rep is not None and bool(rep.flags & DK_SHIELDED)
-        self.effects.append(Effect(self._alloc_id(), sx, sy, pos, kind, size, shield, vel, on))
+        self.effects.append(Effect(self._alloc_id(), sx, sy, pos, kind, size, shield, vel, on,
+                                   victim=victim, by=by))
 
     def _launch_rocket(self, s: Ship, spec: Munition = _POD, section: int = SEC_FORE,
                        arc: float | None = None) -> Rocket:
@@ -3396,7 +3400,7 @@ class Sim:
 
     def _destroy(self, target: Ship, killer: int) -> None:
         self._effect(target.sx, target.sy, target.pos, FX.DEATH,
-                     target.radius * DEATH_SCALE, vel=target.vel)
+                     target.radius * DEATH_SCALE, vel=target.vel, victim=target.id, by=killer)
         self.broadcast_near(target, P.Event(EventKind.DESTROYED, target.id, killer & 0xFFFF))
         if killer in self.players and killer != target.id:
             self.players[killer].combat["kills"] += 1

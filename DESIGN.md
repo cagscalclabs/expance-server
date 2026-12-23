@@ -418,11 +418,15 @@ wireframes.)
 ## Battle films
 
 Fights are filmed for the website, never shown in game, and only when a
-pilot asks. A shot fired by or at a pilot starts a battle at that spot; action
-within 15 km of its centre joins it, and other ships within 20 km are filmed
-too. Ten times a second the recorder (`battles.py`) writes the ships
+pilot asks. A shot fired by or at a pilot starts a battle at that spot.
+Action involving a ship already in a battle joins that battle wherever it
+is (a reinforcement opening fire from 30 km, a chase drifting off), other
+action within 15 km of its centre joins it too, and two battles that come
+to share a ship are merged into the one recorded longer. Other ships within
+20 km are filmed too. Ten times a second the recorder (`battles.py`) writes the ships
 (stock model number, position, orientation, thrust, wrecked and overheated
-sections), bolts, rockets and new explosions to a temporary gzip file.
+sections), bolts, rockets and new explosions to a temporary gzip file
+(format 2: a ship's destruction names the ship and its killer).
 Ten seconds without a shot or a hit ends the battle; the film keeps 3 s
 after the last action. Battles over 5 minutes are cut into separate films.
 Not filmed: fights with a practice drone, and battles under 3 s or with no
@@ -434,16 +438,27 @@ stops or restarts). Nothing is filmed that nobody in it asked for.
 
 The compositor (`battlefilm.py`) runs later, in a low-priority child
 process, one film at a time and only while the server has CPU and memory to
-spare. Its camera director picks a hero (the pilot who fought most) and
-alternates 9 s shots: over the hero's shoulder at the foe they are fighting,
-a wide shot of both (pulled back until both fit, at most 1400 m), and a
-reverse shot from behind the foe. A ship destroyed takes the camera to the
-explosion for 3.5 s. The camera's framing is smoothed relative to the ship
+spare. Its camera director builds every shot the same way: a direction to
+look from, the things that must be in the picture (ships, a round in
+flight, an explosion) and the ship the camera rides with; the camera then
+goes as close as it can with all of them inside 72% of the frame and at
+least 20 m + 3.5 radii from the nearest ship. Kills come first: every ship
+destroyed is filmed from just before the killing round leaves the killer,
+over the killer's shoulder at the victim (source, tracer, impact), then in
+on the explosion for 3 s. If the camera could not reach the killer before
+the round lands it films from the victim's side instead, the round coming
+at it; a kill far from the camera is flown to early enough; kills under
+way together are framed together. Between kills the director follows the
+hero (the pilot who fought most; whoever is busiest while it is out of the
+fight): over its shoulder at its foe, from behind the foe (within 2.5 km),
+and from the side (within 1.2 km). The over-the-shoulder offset is a few
+ship lengths whatever the range, so the near ship stays large. The camera's framing is smoothed relative to the ship
 each shot is built on (smoothing in world space drifts off ships moving
-hundreds of m/s), and a change of ship is a speed-capped glide on a
-critically damped spring, so the camera flies there and never jumps. It
-then turns just enough to keep the hero in frame (always) and the foe too
-wherever both fit. A hit on a shield flares across the struck ship's shield
+hundreds of m/s; direction and distance apart, so it swings round a ship
+rather than through it), and a change of ship is a glide on a critically
+damped spring (near the camera speed; a long way in at most 2.5 s), so the
+camera flies there and never jumps. It then turns just enough to keep the
+hero (or the kill) in frame and the foe too wherever both fit. A hit on a shield flares across the struck ship's shield
 bubble: a lattice of blue hexagonal cells lit around the impact, and a
 ripple running out over it, under the explosion. Films are 1280x720, 30 fps, H.264, with the default art
 only, callsigns over the ships and a title card (sector, nearest body,

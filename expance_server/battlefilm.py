@@ -49,7 +49,8 @@ from . import fx as FX
 from . import raster as R
 from .protocol import BodyKind, Color
 
-FORMAT = 1
+FORMATS = (1, 2)              # recording formats read (battles.FORMAT); 2 adds who died
+EFF_COLS = 14                 # tick index + an e row: id on xyz vel kind size shield victim by
 TICK_S = 0.1
 SIZE = (1280, 720)
 SOFT_SIZE = (854, 480)
@@ -67,7 +68,9 @@ KILL_SHOT_S = 3.5             # s on an explosion
 WIDE_MAX = 1400.0             # m: a wide shot pulls back at most this far (ships stay visible)
 IN_FRAME = 0.7               # the subject is kept within this share of the half-frame
 ANCHOR_S = 0.6               # s, easing the camera over to the next shot's ship
+GLIDE_MAX_S = 2.5            # s: the longest such glide (farther ships are flown to faster)
 IN_FRAME_HARD = 0.85         # ... and never outside this one (after smoothing)
+EASE_S = 0.25                 # s, a last light smoothing after the speed cap
 SMOOTH_S = 0.4                # s, the camera's smoothing time constant
 CAM_SPEED = 900.0             # m/s the eye may move beyond the hero's own speed
 TITLE_S = 4.5
@@ -106,7 +109,7 @@ class Recording:
     tracks: dict[int, Track]
     bolts: list[np.ndarray]                   # per tick, (k, 12)
     rockets: list[np.ndarray]                 # per tick, (k, 10)
-    effects: np.ndarray                       # (m, 12): tick index + the e row
+    effects: np.ndarray                       # (m, EFF_COLS): tick index + the e row
     names: dict[int, str]                     # ship id -> callsign
     centres: np.ndarray                       # (n, 3): the action's centre each tick
 
@@ -126,7 +129,7 @@ def load(path: str) -> Recording:
                 frames.append(rec)
             else:
                 trailer = rec
-    if header is None or header.get("format") != FORMAT:
+    if header is None or header.get("format") not in FORMATS:
         raise ValueError("not a battle recording (or a different format)")
     if trailer is None:
         raise ValueError("recording has no end (cut off)")
@@ -164,8 +167,9 @@ def load(path: str) -> Recording:
         bolts.append(np.array(fr["b"], np.float64).reshape(-1, 12))
         rockets.append(np.array(fr["r"], np.float64).reshape(-1, 10))
         for row in fr["e"]:
-            effects.append([k, *row])
-    eff = np.array(effects, np.float64).reshape(-1, 12)
+            row = [k, *row][:EFF_COLS]
+            effects.append(row + [0] * (EFF_COLS - len(row)))      # (format 1: no victim)
+    eff = np.array(effects, np.float64).reshape(-1, EFF_COLS)
     # activity: shots fired and hits taken, decaying over ~3 s
     for t in tracks.values():
         act = np.zeros(n)
@@ -232,9 +236,36 @@ def _velocity(t: Track, k: int) -> np.ndarray:
 
 
 # ------------------------------------------------------------------- director
-CHASE, WIDE, REVERSE, KILL = range(4)
-SHOTS = (CHASE, WIDE, CHASE, REVERSE)
+#
+# Every frame the director picks a *shot*: a direction to look from, the
+# things that must be in the picture (ships with their size, a round in
+# flight, an explosion), and the ship the camera rides with (its anchor).
+# The camera then goes as close as it can while every one of those things
+# stays inside the frame (`_fit`). Kills take over the film: from just
+# before the killing round leaves the killer, over the killer's shoulder at
+# the victim (source, tracer, impact), then in on the explosion. Between
+# kills it cuts between over-the-shoulder views of the focus ship and its
+# foe both ways and a side view of both. Then the eye and look point are
+# smoothed relative to their anchors and kept in frame (`plan`).
+CHASE, WIDE, REVERSE, KILL, SOLO = range(5)
+SHOTS = ((CHASE, 8.0), (REVERSE, 6.0), (CHASE, 8.0), (WIDE, 5.0))   # (shot, s), in turn
 UP = np.array((0.0, 0.0, 1.0))
+SHOULDER = (0.06, 0.45)       # over-the-shoulder: the view is off the line of fire by (tan) ...
+SHOULDER_M = (5.0, 40.0)      # ... what puts the near ship this many radii + metres off it
+LIFT = (0.03, 0.12)           # ... and looks down on it by (tan) ...
+LIFT_M = (2.5, 20.0)          # ... what puts the far ship this many radii + metres below
+WIDE_RANGE = 1200.0           # m: a side view of both only when they are this close ...
+REVERSE_RANGE = 2500.0        # ... and the view from behind the foe (else the chase view)
+FRAME_RANGE = 6000.0          # m: a foe farther than this from the focus is not framed with it
+NEAR_GAP = 20.0               # m (+ 3.5 radii): the camera keeps this far from the nearest ship
+FIT_SHARE = 0.72              # the share of the half-frame the fitted things fill
+KILL_LEAD = 10                # ticks before the killing round is fired that the kill shot starts
+KILL_PRE_MIN, KILL_PRE_MAX = 15, 90    # ticks of kill shot before the death, at least / at most
+KILL_POST = 30                # ticks on the explosion
+BLAST_FIT = 2.2               # the explosion framed as a sphere this many times its size
+FAR_KILL = 2000.0             # m: a kill this far from the camera is flown to early ...
+FAR_EARLY = int(GLIDE_MAX_S / TICK_S) + 5   # ... by this many ticks
+KILL_NEAR = 3000.0            # m: another kill this close is framed with the one in view
 
 
 def pick_hero(rec: Recording) -> Track | None:
@@ -249,17 +280,19 @@ FOE_STICK = 1.6               # another foe must score this much better to take 
 
 def _foe_of(rec: Recording, hero: Track, k: int, hp: np.ndarray,
             current: Track | None = None) -> Track | None:
-    """The ship the hero is fighting at tick k: busy and close scores high.
-    The current foe keeps the shot unless another clearly beats it (the
-    camera would swing between two Vex otherwise)."""
+    """The ship the hero is fighting at tick k (the other side, within
+    FRAME_RANGE): busy and close scores high. The current foe keeps the shot
+    unless another clearly beats it (the camera would swing between two Vex
+    otherwise)."""
     best, bs = None, -1.0
     keep = -1.0
     for t in rec.tracks.values():
-        if t is hero or not t.alive[k] or not t.part[k] or np.isnan(t.pos[k, 0]):
-            continue
-        if t.team == hero.team and t.team == 0 and not t.activity[k]:
+        if t is hero or t.team == hero.team or not t.alive[k] or not t.part[k] \
+                or np.isnan(t.pos[k, 0]):
             continue
         d = float(np.linalg.norm(t.pos[k] - hp))
+        if d > FRAME_RANGE:
+            continue
         score = (1.0 + t.activity[k]) / (1.0 + d / 800.0)
         if t is current:
             keep = score
@@ -280,118 +313,347 @@ def _side(a: np.ndarray, prev: np.ndarray | None) -> np.ndarray:
     return s
 
 
+@dataclass
+class Kill:
+    """A ship destroyed, and the shot that did it."""
+    death: int                 # tick index
+    victim: Track | None
+    killer: Track | None
+    pos: np.ndarray            # the explosion, at `death`
+    vel: np.ndarray
+    size: float
+    fire: int                  # tick the killing round left the killer (= death if unknown)
+    path: dict = field(default_factory=dict)   # tick -> the killing round's position
+    start: int = 0             # the kill shot: [start, end)
+    end: int = 0
+    view: np.ndarray | None = None             # the kill shot's direction (set once)
+    from_victim: bool = False  # filmed from the victim's side (the killer was too far off)
+    checked: bool = False      # its distance from the camera has been looked at
+
+
+def _killing_round(rec: Recording, killer: int, victim_pos: np.ndarray, death: int
+                   ) -> tuple[int, dict]:
+    """The killer's last round to end near the victim by its death: (the
+    tick it was fired, its position by tick); (death, {}) if none is found."""
+    best = None
+    for k in range(min(rec.n - 1, death), max(-1, death - KILL_PRE_MAX - 1), -1):
+        nxt = set()
+        if k + 1 < rec.n:
+            nxt = {int(x[0]) for x in rec.bolts[k + 1]} | {int(x[0]) for x in rec.rockets[k + 1]}
+        for tab in (rec.bolts[k], rec.rockets[k]):
+            for row in tab:
+                if int(row[1]) != killer or int(row[0]) in nxt:
+                    continue
+                d = float(np.linalg.norm(row[2:5] - victim_pos))
+                if d < 600.0 and (best is None or d < best[2]):
+                    best = (int(row[0]), k, d)
+        if best is not None:
+            break
+    if best is None:
+        return death, {}
+    rid, last, _ = best
+    path = {}
+    for k in range(last, max(-1, last - KILL_PRE_MAX * 2), -1):
+        row = next((r for tab in (rec.bolts[k], rec.rockets[k]) for r in tab if int(r[0]) == rid),
+                   None)
+        if row is None:
+            break
+        path[k] = row[2:5].copy()
+    return min(path), path
+
+
+def find_kills(rec: Recording) -> list[Kill]:
+    """Every ship destroyed in the recording, with its killer and the
+    killing round where the recording says (format 2), and the span of the
+    film each kill shot takes."""
+    kills = []
+    for row in rec.effects:
+        if int(row[9]) != FX.DEATH:
+            continue
+        k = int(row[0])
+        victim = rec.tracks.get(int(row[12])) if row[12] else None
+        if victim is None:                    # (format 1) the ship nearest the blast
+            best, bd = None, 300.0
+            for t in rec.tracks.values():
+                j = max(0, k - 1)
+                if np.isnan(t.pos[j, 0]):
+                    continue
+                d = float(np.linalg.norm(t.pos[j] - row[3:6]))
+                if d < bd:
+                    best, bd = t, d
+            victim = best
+        killer = rec.tracks.get(int(row[13])) if row[13] else None
+        if killer is victim:
+            killer = None
+        fire, path = (_killing_round(rec, killer.id, row[3:6], k) if killer is not None
+                      else (k, {}))
+        kills.append(Kill(k, victim, killer, row[3:6].copy(), row[6:9].copy(), float(row[10]),
+                          fire, path))
+    kills.sort(key=lambda x: x.death)
+    for x in kills:
+        x.start = max(0, min(x.fire - KILL_LEAD, x.death - KILL_PRE_MIN), x.death - KILL_PRE_MAX)
+        x.end = x.death + KILL_POST
+    return kills
+
+
+def _lead_kill(active: list[Kill], tau: float) -> Kill:
+    """Of the kills under way, the one the shot is built on: the next to
+    happen (its round may be in flight), else the latest explosion."""
+    coming = [x for x in active if tau < x.death]
+    if coming:
+        return min(coming, key=lambda x: x.death)
+    return max(active, key=lambda x: x.death)
+
+
+def _fit(view: np.ndarray, things: list[tuple[np.ndarray, float]], near: list[tuple[np.ndarray, float]]
+         ) -> tuple[np.ndarray, np.ndarray]:
+    """(eye, look): looking along `view`, as close as the camera can be with
+    every (point, radius) in `things` inside FIT_SHARE of the frame and the
+    ships in `near` at least NEAR_GAP + 3.5 radii in front of it."""
+    f = view / max(float(np.linalg.norm(view)), 1e-9)
+    r = np.cross(f, UP)
+    if np.linalg.norm(r) < 1e-6:
+        r = np.cross(f, (1.0, 0.0, 0.0))
+    r /= np.linalg.norm(r)
+    u = np.cross(r, f)
+    xs = np.array([np.dot(p, r) for p, _ in things])
+    ys = np.array([np.dot(p, u) for p, _ in things])
+    zs = np.array([np.dot(p, f) for p, _ in things])
+    rad = np.array([q for _, q in things])
+    cx = (float((xs + rad).max()) + float((xs - rad).min())) / 2
+    cy = (float((ys + rad).max()) + float((ys - rad).min())) / 2
+    ez = float(np.min(zs - np.maximum((np.abs(xs - cx) + rad) / (TAN_HALF_X * FIT_SHARE),
+                                       (np.abs(ys - cy) + rad) / (TAN_HALF_Y * FIT_SHARE))))
+    for p, q in near:
+        ez = min(ez, float(np.dot(p, f)) - (NEAR_GAP + 3.5 * q))
+    eye = cx * r + cy * u + ez * f
+    reach = max(float(zs.max()) - ez, 1.0)
+    look = eye + f * min(reach, 0.5 * (float(zs.min()) + float(zs.max())) - ez + 1.0)
+    return eye, look
+
+
+def _shoulder(a: np.ndarray, side: np.ndarray, dist: float = 1000.0, radius: float = 15.0
+              ) -> np.ndarray:
+    """Looking along a (the line of fire, `dist` long), a little off it and
+    from above: the far ship SHOULDER_M off the near one sideways, so the
+    camera can stay close behind the near one at any range."""
+    tilt = (SHOULDER_M[0] * radius + SHOULDER_M[1]) / max(dist, 1.0)
+    lift = (LIFT_M[0] * radius + LIFT_M[1]) / max(dist, 1.0)
+    return (a + side * min(SHOULDER[1], max(SHOULDER[0], tilt))
+            - UP * min(LIFT[1], max(LIFT[0], lift)))
+
+
 def plan(rec: Recording, fps: int = FPS) -> tuple[np.ndarray, np.ndarray, list[int]]:
     """The camera: (eye, look) for every film frame, and the shot of each."""
     nframes = int((rec.n - 1) * TICK_S * fps) + 1
     per_tick = 1.0 / (TICK_S * fps)
     hero = pick_hero(rec)
+    kills = find_kills(rec)
+    for t in rec.tracks.values():             # a respawn or a jump starts a new track segment
+        t.seg = np.cumsum(t.jump)
     eye = np.zeros((nframes, 3))
     look = np.zeros((nframes, 3))
     subject = np.full((nframes, 3), np.nan)       # what must stay in frame
-    second = np.full((nframes, 3), np.nan)        # and what should too, if it fits (the foe)
-    target = np.zeros((nframes, 3))               # the ship (or blast) the shot is built on
-    tkey = []                                     # ... which one
+    second = np.full((nframes, 3), np.nan)        # and what should too, if it fits
+    target = np.zeros((nframes, 3))               # the anchor: the camera rides with it
+    tkey: list = []
     shots = []
     side_prev = None
-    last_hero = None
+    focus = hero
     foe = None
-    # explosions of ships: kill shots
-    kills = []
-    if len(rec.effects):
-        for row in rec.effects:
-            if int(row[9]) == FX.DEATH:
-                kills.append((row[0], row[3:6].copy()))
+    last = (rec.centres[0], np.array((1.0, 0.0, 0.0)), "start")
+    cycle = sum(s for _, s in SHOTS)
     for i in range(nframes):
         tau = i * per_tick
         k = min(rec.n - 1, int(tau))
         sec = i / fps
-        shot = SHOTS[int(sec // SHOT_S) % len(SHOTS)]
-        kill = next((p for kt, p in kills if 0 <= tau - kt < KILL_SHOT_S / TICK_S), None)
-        hs = sample_track(hero, tau) if hero is not None else None
-        if hs is not None:
-            last_hero = hs
-        if hs is None:
-            hs = last_hero if last_hero is not None else (rec.centres[k], np.array((1.0, 0, 0)), UP)
-        hp, hf, _ = hs
-        hr = _radius(hero)
-        foe = _foe_of(rec, hero, k, hp, foe) if hero is not None else None
-        fp = None
-        if foe is not None:
-            fs = sample_track(foe, tau)
-            fp = fs[0] if fs is not None else None
+        for x in kills:                       # far from the camera: begin a glide's length sooner
+            if not x.checked and tau >= x.start - FAR_EARLY and i:
+                x.checked = True
+                who = x.killer if x.killer is not None else x.victim
+                s_ = sample_track(who, float(x.start)) if who is not None else None
+                if s_ is not None and float(np.linalg.norm(s_[0] - target[i - 1])) > FAR_KILL:
+                    x.start = max(0, x.start - FAR_EARLY)
+        active = [x for x in kills if x.start <= tau < x.end]
+        kill = _lead_kill(active, tau) if active else None
         if kill is not None:
-            shot = KILL
-        if shot == KILL:
-            centre = kill
-            a = _norm(centre - hp) if np.linalg.norm(centre - hp) > 1 else hf
-            side_prev = _side(a, side_prev)
-            dist = 320.0
-            e = centre - a * dist * 0.55 + side_prev * dist * 0.75 + UP * dist * 0.3
-            lk = centre
-            tgt, key = centre, ("kill", float(centre[0]))
-        elif fp is None:                         # nobody to face: circle the hero slowly
-            ang = sec * math.radians(8.0)
-            back = -hf * math.cos(ang) + _side(hf, side_prev) * math.sin(ang)
-            side_prev = _side(hf, side_prev)
-            e = hp + back * (6.0 * hr + 40.0) + UP * (2.0 * hr + 10.0)
-            lk = hp + hf * 60.0
-            tgt, key = hp, "hero"
+            shot, things, near, key, anchor_p, subj, sec2 = _kill_shot(
+                kill, tau, side_prev, target[i - 1] if i else None)
+            for other in active:              # the others under way, if close: in the picture too
+                if other is not kill:
+                    o_things = _kill_things(other, tau)
+                    if all(float(np.linalg.norm(p_ - things[0][0])) < KILL_NEAR
+                           for p_, _ in o_things):
+                        things += o_things
+            side_prev = _side(kill.view, side_prev)
         else:
-            a = fp - hp
-            d = float(np.linalg.norm(a))
-            a = a / max(d, 1e-6)
-            side_prev = _side(a, side_prev)
-            sway = math.sin(sec * 2 * math.pi / 23.0) * 0.35
-            if shot == CHASE:
-                back = 4.0 * hr + 40.0
-                e = hp - a * back + side_prev * back * (0.3 + 0.5 * sway) + UP * back * 0.22
-                lk = hp + a * min(d, 300.0) * 0.4
-                tgt, key = hp, "hero"
-            elif shot == REVERSE and foe is not None:
-                fr = _radius(foe)
-                back = 4.0 * fr + 40.0
-                e = fp + a * back + side_prev * back * (0.3 + 0.5 * sway) + UP * back * 0.22
-                lk = fp - a * min(d, 300.0) * 0.4
-                tgt, key = fp, ("foe", foe.id)
-            else:                                 # wide: both in frame, from the side
-                # far enough to the side that both fit across the frame
-                span = d / 2 + max(hr, 20.0) * 2
-                dist = span / (TAN_HALF_X * IN_FRAME * 0.92) + 30.0
-                share = 0.5
-                if dist > WIDE_MAX:                # too far apart: favour the hero
-                    share = 0.5 * WIDE_MAX / dist
-                    dist = WIDE_MAX
-                mid = hp + (fp - hp) * share
-                e = mid + side_prev * dist * (0.92 + 0.2 * sway) + UP * dist * 0.28 - a * dist * 0.2
-                lk = mid
-                tgt, key = hp, "hero"
-        eye[i], look[i], target[i] = e, lk, tgt
+            # the focus: the hero while it is in the fight, else whoever is busiest
+            hs_ = sample_track(hero, tau) if hero is not None else None
+            if hs_ is not None and hero.part[k]:
+                focus, fs_ = hero, hs_
+            else:
+                fs_ = sample_track(focus, tau) if focus is not None else None
+                if fs_ is None or not focus.part[k]:
+                    focus = _busiest(rec, k, tau) or focus
+                    fs_ = sample_track(focus, tau) if focus is not None else None
+            if fs_ is None:
+                p, fw, key = last
+            else:
+                p, fw = fs_[0], fs_[1]
+                key = ("ship", focus.id, int(focus.seg[k]))
+            last = (p, fw, key)
+            fr = _radius(focus)
+            foe = _foe_of(rec, focus, k, p, foe) if focus is not None else None
+            fo = sample_track(foe, tau) if foe is not None else None
+            t_in = sec % cycle
+            shot = SHOTS[-1][0]
+            for s_, d_ in SHOTS:
+                if t_in < d_:
+                    shot = s_
+                    break
+                t_in -= d_
+            subj, sec2 = p, None
+            if fo is None:
+                shot = SOLO
+                ang = sec * math.radians(8.0)
+                side_prev = _side(fw, side_prev)
+                view = fw * math.cos(ang) + side_prev * math.sin(ang) - UP * 0.35   # (solo)
+                things = [(p, fr * 1.6)]
+                near = [(p, fr)]
+                anchor_p = p
+            else:
+                q = fo[0]
+                qr = _radius(foe)
+                a = _norm(q - p)
+                side_prev = _side(a, side_prev)
+                sec2 = q
+                dpq = float(np.linalg.norm(q - p))
+                if (shot == WIDE and dpq > WIDE_RANGE) or (shot == REVERSE and dpq > REVERSE_RANGE):
+                    shot = CHASE                  # (the ships would be specks)
+                if shot == CHASE:
+                    view, anchor_p = _shoulder(a, side_prev, dpq, fr), p
+                    near = [(p, fr)]
+                elif shot == REVERSE:
+                    view, anchor_p = _shoulder(-a, side_prev, dpq, qr), q
+                    key = ("ship", foe.id, int(foe.seg[k]))
+                    near = [(q, qr)]          # (the focus stays the subject: the far ship here)
+                else:
+                    view, anchor_p = -side_prev + a * 0.2 - UP * 0.3, p
+                    near = [(p, fr), (q, qr)]
+                things = [(p, fr * 1.3), (q, qr * 1.3)]
+        e, lk = _fit(view if kill is None else kill.view, things, near)
+        eye[i], look[i], target[i] = e, lk, anchor_p
         tkey.append(key)
-        if shot == KILL:
-            subject[i] = kill
-        else:
-            subject[i] = hp
-            if fp is not None:
-                second[i] = fp
+        subject[i] = subj
+        if sec2 is not None:
+            second[i] = sec2
         shots.append(shot)
     # Smooth and speed-cap the camera relative to what the shot is built on,
     # not in the world: the ships move hundreds of m/s, and a world-space
-    # average over a second or two drifts off them (at the start of a film,
-    # past the hero looking back). Relative to it only the framing changes
-    # are smoothed. When the shot moves to another ship the anchor glides
-    # over to it (speed-capped), so the camera flies there, never jumps.
+    # average over a second or two drifts off them. Relative to it only the
+    # framing changes are smoothed. When the shot moves to another ship (or
+    # an explosion) the anchor glides over to it (speed-capped), so the
+    # camera flies there, never jumps.
     alpha = 1.0 - math.exp(-1.0 / (SMOOTH_S * fps))
     anchor = _anchors(target, tkey, fps)
     eye -= target
     look -= target
     for arr in (eye, look):
-        _zero_phase(arr, alpha)
+        _zero_phase_polar(arr, alpha)
     _cap_speed(eye, np.full(nframes, CAM_SPEED / fps))
     _cap_speed(look, np.full(nframes, CAM_SPEED * 2.5 / fps))
+    ease = 1.0 - math.exp(-1.0 / (EASE_S * fps))    # (round off where the cap let go)
+    for arr in (eye, look):
+        _zero_phase_polar(arr, ease)
     eye += anchor
     look += anchor
     _keep_in_frame(eye, look, subject, second, alpha)
     return eye, look, shots
+
+
+def _busiest(rec: Recording, k: int, tau: float) -> Track | None:
+    best, bs = None, -1.0
+    for t in rec.tracks.values():
+        if not t.part[k] or sample_track(t, tau) is None:
+            continue
+        s = float(t.activity[k]) + (0.5 if t.team == 0 else 0.0)
+        if s > bs:
+            best, bs = t, s
+    return best
+
+
+def _kill_shot(kill: Kill, tau: float, side_prev, cam: np.ndarray | None):
+    """The kill shot at tau: (shot, things, near, anchor key, anchor point,
+    subject, second subject). Before the death, over the killer's shoulder
+    at the victim with the round in flight; after it, the explosion (and any
+    other close by)."""
+    k = int(tau)
+    vs = sample_track(kill.victim, tau) if kill.victim is not None else None
+    ks = sample_track(kill.killer, tau) if kill.killer is not None else None
+    if kill.view is None:                  # fixed for the whole kill shot: no swing
+        src = None
+        if kill.killer is not None:
+            s0 = sample_track(kill.killer, min(float(kill.death), max(tau, float(kill.fire))))
+            src = s0[0] if s0 is not None else None
+        if src is not None:
+            span = float(np.linalg.norm(kill.pos - src))
+            a = _norm(kill.pos - src)
+            # can the camera reach the killer's shoulder before the round
+            # lands? If not, and the victim is nearer, film it from the
+            # victim's side, the round coming at it
+            if cam is not None and ks is not None and vs is not None:
+                lead = max(0.0, (kill.death - tau) * TICK_S)
+                far = float(np.linalg.norm(ks[0] - cam))
+                if far > CAM_SPEED * 0.5 * lead and float(np.linalg.norm(vs[0] - cam)) < far:
+                    kill.from_victim = True
+                    a = -a
+        elif vs is not None:
+            a = vs[1]
+        else:
+            a = np.array((1.0, 0.0, 0.0))
+        near_ship = kill.victim if kill.from_victim else kill.killer
+        kill.view = _shoulder(a, _side(a, side_prev), span if src is not None else 1000.0,
+                              _radius(near_ship))
+    if tau < kill.death:
+        vr = _radius(kill.victim)
+        vp = vs[0] if vs is not None else kill.pos
+        things = [(vp, vr * 1.3)]
+        near = []
+        if ks is not None:
+            kr = _radius(kill.killer)
+            things.append((ks[0], kr * 1.3))
+        if ks is not None and not kill.from_victim:
+            near.append((ks[0], kr))
+            key = ("ship", kill.killer.id, int(kill.killer.seg[min(k, len(kill.killer.seg) - 1)]))
+            anchor_p = ks[0]
+        else:
+            near.append((vp, vr))
+            key = (("ship", kill.victim.id, int(kill.victim.seg[min(k, len(kill.victim.seg) - 1)]))
+                   if kill.victim is not None else ("kill", kill.death, float(kill.pos[0])))
+            anchor_p = vp
+        rp = kill.path.get(k)
+        if rp is not None:
+            things.append((rp, 10.0))
+        return KILL, things, near, key, anchor_p, vp, (ks[0] if ks is not None else None)
+    centre = kill.pos + kill.vel * (tau - kill.death) * TICK_S
+    things = [(centre, kill.size * BLAST_FIT)]
+    return KILL, things, [], ("kill", kill.death, float(kill.pos[0])), centre, centre, None
+
+
+def _kill_things(kill: Kill, tau: float) -> list[tuple[np.ndarray, float]]:
+    """What of a kill must be in the picture at tau: before the death the
+    killer, the victim and the round; after it the explosion."""
+    if tau >= kill.death:
+        return [(kill.pos + kill.vel * (tau - kill.death) * TICK_S, kill.size * BLAST_FIT)]
+    out = []
+    for t in (kill.victim, kill.killer):
+        s = sample_track(t, tau) if t is not None else None
+        if s is not None:
+            out.append((s[0], _radius(t) * 1.3))
+    rp = kill.path.get(int(tau))
+    if rp is not None:
+        out.append((rp, 10.0))
+    return out
 
 
 def _anchors(target: np.ndarray, keys: list, fps: int) -> np.ndarray:
@@ -410,11 +672,13 @@ def _anchors(target: np.ndarray, keys: list, fps: int) -> np.ndarray:
             # difference in position and in velocity between the two ships
             v_was = (out[i - 1] - out[i - 2]) / dt if i >= 2 else np.zeros(3)
             v_new = (target[i + 1] - target[i]) / dt if i + 1 < len(target) else np.zeros(3)
-            off = out[i - 1] + v_was * dt - target[i]
             vel = v_was - v_new
+            off = out[i - 1] - target[i] + v_new * dt   # (+ vel * dt below: v_was * dt on)
             n = float(np.linalg.norm(off))
-            # peak speed of a critically damped glide is n * w / e
-            w = min(1.0 / ANCHOR_S, math.e * CAM_SPEED / max(n, 1.0))
+            # peak speed of a critically damped glide is n * w / e: near CAM_SPEED,
+            # but a long way (a kill across the battle) is flown faster, so the
+            # camera is there within GLIDE_MAX_S (a fly-over, still no cut)
+            w = max(min(1.0 / ANCHOR_S, math.e * CAM_SPEED / max(n, 1.0)), 4.7 / GLIDE_MAX_S)
         if off.any() or vel.any():
             acc = -w * w * off - 2.0 * w * vel
             vel = vel + acc * dt
@@ -517,6 +781,19 @@ def _keep_in_frame(eye: np.ndarray, look: np.ndarray, subject: np.ndarray,
     for i in range(len(eye)):
         if not np.isnan(subject[i, 0]):
             look[i] = _frame_one(eye[i], look[i], subject[i], hard)
+
+
+def _zero_phase_polar(a: np.ndarray, alpha: float) -> None:
+    """_zero_phase on offsets from the anchor, smoothing their direction and
+    length apart: when the framing flips to the other side of the ship (two
+    ships passing), the camera swings round it at its distance rather than
+    cutting through it."""
+    n = np.linalg.norm(a, axis=1)
+    u = a / np.maximum(n, 1e-6)[:, None]
+    _zero_phase(u, alpha)
+    nn = n[:, None].copy()
+    _zero_phase(nn, alpha)
+    a[:] = u / np.maximum(np.linalg.norm(u, axis=1), 1e-6)[:, None] * nn
 
 
 def _zero_phase(a: np.ndarray, alpha: float) -> None:
