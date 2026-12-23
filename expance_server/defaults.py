@@ -375,6 +375,12 @@ WINDOW = Material((255, 220, 140), 0.0, 0.9)
 VEX_SHELL = Material((78, 34, 60), 0.8)
 VEX_DARK = Material((40, 20, 34), 0.5)
 VEX_EYE = Material((255, 196, 70), 0.0, 1.0)
+CHAMPION_SHELL = Material((150, 112, 40), 0.85)     # Pluto's champion: dark gold ...
+CHAMPION_DARK = Material((34, 26, 18), 0.5)
+CHAMPION_EYE = Material((255, 60, 40), 0.0, 1.0)     # ... with a red eye
+CORONA_SHELL = Material((235, 220, 190), 0.9)       # the Sun's corona: white-hot ...
+CORONA_DARK = Material((150, 70, 30), 0.5)
+CORONA_EYE = Material((150, 210, 255), 0.0, 1.0)     # ... with a blue-white eye
 ACCENT = 0
 
 
@@ -604,6 +610,22 @@ def corvette() -> dict:
 def vex_raider() -> dict:
     """Vex raider: a glossy seed-shaped body clasped by two crescent
     blades that sweep forward past its single amber eye."""
+    return _vex(VEX_SHELL, VEX_DARK, VEX_EYE)
+
+
+@lru_cache(maxsize=None)
+def vex_champion() -> dict:
+    """Pluto's champion: the raider's shape in dark gold, a red eye."""
+    return _vex(CHAMPION_SHELL, CHAMPION_DARK, CHAMPION_EYE)
+
+
+@lru_cache(maxsize=None)
+def vex_corona() -> dict:
+    """The Sun's corona: the raider's shape, white-hot, a blue-white eye."""
+    return _vex(CORONA_SHELL, CORONA_DARK, CORONA_EYE)
+
+
+def _vex(VEX_SHELL, VEX_DARK, VEX_EYE) -> dict:
     b = Builder()
     st = [(4.5, 0, 0, 0.0), (3.4, 2.4, 2.0, 0.0), (0.0, 4.2, 3.3, 0.0), (-4.0, 3.9, 3.0, 0.0),
           (-7.0, 2.4, 1.8, 0.0), (-8.5, 0, 0, 0.0)]
@@ -669,7 +691,7 @@ def station() -> dict:
     return b.finish(40.0)
 
 
-SHIP_MODELS = {1: skiff, 2: corvette, 3: vex_raider}
+SHIP_MODELS = {1: skiff, 2: corvette, 3: vex_raider, 4: vex_champion, 5: vex_corona}
 
 
 def ship_model(model_id: int) -> dict | None:

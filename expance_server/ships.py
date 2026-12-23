@@ -444,6 +444,8 @@ class FrameId(IntEnum):
     SKIFF = 1
     CORVETTE = 2
     VEX_RAIDER = 100
+    VEX_CHAMPION = 101   # boss: Pluto's champion
+    VEX_CORONA = 102     # boss: in orbit around the Sun
 
 
 FRAMES: dict[int, HullFrame] = {f.id: f for f in (
@@ -452,6 +454,11 @@ FRAMES: dict[int, HullFrame] = {f.id: f for f in (
               60.0),
     HullFrame(FrameId.VEX_RAIDER, "Vex raider", (2, 2, 1, 1, 1, 1), 45, 60, 70, 0, 5, 3,
               40.0, player=False),
+    # the bosses (easter eggs): a corvette-sized champion and a heavy ship
+    HullFrame(FrameId.VEX_CHAMPION, "Vex champion", (4, 3, 2, 2, 2, 2), 60, 110, 150, 0, 8, 4,
+              80.0, player=False),
+    HullFrame(FrameId.VEX_CORONA, "Vex corona", (4, 3, 3, 3, 2, 2), 90, 180, 280, 0, 10, 5,
+              120.0, player=False),
 )}
 
 MAX_SLOTS = 4                 # per section, wire limit (hardpoint kits stop there)
@@ -652,6 +659,18 @@ DEFAULT_TEMPLATE = 0
 
 VEX_DESIGN = _d(FrameId.VEX_RAIDER, (P.LASER, P.ROCKET_POD), (P.FUSION_DRIVE, P.RADIATOR),
                 (P.ARMOR,), (P.RCS,), (P.BRIDGE,), (P.FISSION,))
+# Pluto's champion: the Corvette Warden's guns, more armour, no shield
+VEX_CHAMPION_DESIGN = _d(FrameId.VEX_CHAMPION, (P.LASER, P.ROCKET_POD, P.ROCKET_POD, P.ARMOR),
+                         (P.FUSION_DRIVE, P.FUSION_DRIVE, P.RADIATOR),
+                         (P.ARMOR, P.ARMOR), (P.ARMOR, P.ARMOR), (P.BRIDGE, P.RCS),
+                         (P.FUSION_REACTOR, P.RCS))
+# the Sun's corona: heavy shields both sides, laser and plasma, a titanium hull
+VEX_CORONA_DESIGN = dataclasses.replace(
+    _d(FrameId.VEX_CORONA, (P.LASER, P.PLASMA_CANNON, P.ROCKET_POD, P.ROCKET_POD),
+       (P.FUSION_DRIVE, P.FUSION_DRIVE, P.RADIATOR),
+       (P.HEAVY_SHIELD, P.ARMOR, P.RADIATOR), (P.HEAVY_SHIELD, P.ARMOR, P.RADIATOR),
+       (P.BRIDGE, P.RCS), (P.FUSION_REACTOR, P.FUSION_REACTOR)),
+    hull_alloy=Alloy.TITANIUM)
 del P
 
 

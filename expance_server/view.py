@@ -84,6 +84,13 @@ MODELS: dict[int, dict] = {
         "engines": [(-8.5, 0, 0)],
     },
 }
+# the Vex bosses: the raider's shape, bigger (Pluto's champion, the Sun's corona)
+for _m, _r in ((4, 18.0), (5, 30.0)):
+    _k = _r / MODELS[3]["radius"]
+    MODELS[_m] = {"radius": _r, "verts": [(x * _k, y * _k, z * _k) for x, y, z in MODELS[3]["verts"]],
+                  "edges": MODELS[3]["edges"],
+                  "engines": [(x * _k, y * _k, z * _k) for x, y, z in MODELS[3]["engines"]]}
+del _m, _r, _k
 
 
 def model_radius(model: int) -> float:

@@ -55,6 +55,7 @@ from .ships import (ALLOYS, AMMO, EMITTERS, LASERS, LAUNCHERS, MUNITIONS, SHIELD
                     C, ENGINES, FRAMES, GENERATORS, ITEMS, PARTS, POD_RELOAD_TICKS,
                     POD_ROCKETS, REFUND_RATE, SECTION_NAMES, SELL_RATE, SENSOR_BASE,
                     SENSOR_PER_ARRAY, START_CREDITS, VEX_DESIGN, WARP_DRAW_FACTOR, Design,
+                    VEX_CHAMPION_DESIGN, VEX_CORONA_DESIGN, ItemId,
                     MODULE_ITEM, PRACTICE_ITEM, STATION_MODULES, DesignError, ItemCat, PartId,
                     Section, cargo_kg,
                     Alloy, build_plates, carry_alloys, fit_module, remove_module,
@@ -440,6 +441,7 @@ class Ship:
     training: bool = False
     practice: bool = False  # a practice drone (booked at a station; see Practice)
     level: float = 1.0      # Vex: strength of its garrison (galaxy.Garrison.level)
+    boss: Boss | None = None  # a Vex boss (BOSSES)
     awake: bool = True      # Vex: a pilot is in wake range (else not stepped; see VEX_WAKE_MARGIN)
     owner: int = 0          # training/practice drones: the pilot it was spawned for
     post: tuple[int, int, V.Vec] | None = None    # Vex: garrison sector + position
@@ -568,6 +570,35 @@ class Bolt:
 
 AI_PATROL, AI_ATTACK, AI_CIRCLE, AI_EVADE, AI_EXTEND, AI_INSPECT, AI_WITHDRAW = range(7)
 AI_NAMES = ("patrol", "attack", "circle", "evade", "extend", "inspect", "withdraw")
+
+
+# ---- the Vex bosses (easter eggs, the solar system only)
+@dataclass(frozen=True)
+class Boss:
+    key: str
+    name: str
+    body: str                  # the body it is found at (by name)
+    design: Design
+    toughness: float           # its hull (structure, keel, armor, modules) times this
+    rockets: int               # spare rounds aboard (its pods reload from them)
+    rocket_cd: int             # ticks between a pod's rounds (a raider: VEX_ROCKET_COOLDOWN)
+    bounty: int                # credits to the pilot who destroys it
+    salvage: tuple             # (alloy, plates) into the killer's hold, as far as it has room
+
+
+BOSSES = (
+    # Pluto's champion: a corvette-sized Vex with the Corvette Warden's guns
+    # (and a second laser); about an even fight for one Warden
+    Boss("champion", "Vex Champion", "Pluto", VEX_CHAMPION_DESIGN, 2.5, 0, 60, 6000,
+         ((Alloy.STEEL, 10), (Alloy.TITANIUM, 4), (Alloy.DURASTEEL, 2))),
+    # in orbit around the Sun: heavy shields, beam and plasma, a titanium
+    # hull; two Wardens are a comfortable match for it, one is not
+    Boss("corona", "Vex Corona", "Sun", VEX_CORONA_DESIGN, 5.0, 8, 100, 20000,
+         ((Alloy.TITANIUM, 10), (Alloy.DURASTEEL, 6))),
+)
+BOSS_RESPAWN_TICKS = 18_000       # 30 min after it is destroyed (and only out of sight)
+BOSS_SPAWN_OFF = 30_000.0         # m from the pilot it wakes for (the Sun), out of sight
+BOSS_SUN_ZONE = AP_STAR_STOP + 2.0  # star radii: pilots this close to the Sun wake its boss
 AI_COMBAT = (AI_ATTACK, AI_CIRCLE, AI_EVADE, AI_EXTEND)
 
 
@@ -705,6 +736,8 @@ class Sim:
         self.active: set[tuple[int, int]] = set()      # sectors a pilot has been near
         self.posts: set[tuple[int, int, int]] = set()  # (sx, sy, body): garrisons spawned
         self.vex_timers: dict[tuple[int, int], int] = {}
+        self.bosses: dict[str, int] = {}          # boss key -> its ship id while it lives
+        self.boss_back: dict[str, int] = {}       # boss key -> tick it may come back
         # (sx, sy, body) -> tick its next reinforcement roll is due (absent: chain over)
         self.reinforce: dict[tuple[int, int, int], int] = {}
         self.training_timers: dict[int, int] = {}      # player id -> ticks
@@ -837,6 +870,75 @@ class Sim:
         self.ships[v.id] = v
         return v
 
+    def spawn_boss(self, boss: Boss, sx: int, sy: int, pos: V.Vec) -> Ship:
+        """A Vex boss at pos: its own design, spare rockets aboard, and no
+        second thoughts (it attacks whatever pilot it finds)."""
+        v = self._make_ship(self._alloc_id(), HOSTILE, boss.name, sx, sy, pos, boss.design)
+        v.boss = boss
+        v.level = boss.toughness
+        v.hull.scale(boss.toughness)
+        v.cargo = {ItemId.ROCKET: boss.rockets} if boss.rockets else {}
+        v.post = (sx, sy, pos)
+        v.frame = V.Frame((self.rng.uniform(-1, 1), self.rng.uniform(-1, 1), 0.0))
+        self.ships[v.id] = v
+        self.bosses[boss.key] = v.id
+        log.info("boss %s spawned in %d,%d", boss.name, sx, sy)
+        return v
+
+    def _boss_body(self, boss: Boss) -> tuple[int, int, SBody] | None:
+        for sx, sy in self.active:
+            for b in self.galaxy.sector(sx, sy).bodies:
+                if b.name == boss.body:
+                    return sx, sy, b
+        return None
+
+    def _step_bosses(self, pilots: list[tuple[Ship, float]]) -> None:
+        """Each boss comes when a pilot does: Pluto's at Pluto's high orbit
+        once a pilot is within wake range of it; the Sun's out of sight of
+        the first pilot within BOSS_SUN_ZONE star radii of the Sun (moved,
+        unseen, to another pilot there while it is idle). A destroyed boss
+        is back BOSS_RESPAWN_TICKS later."""
+        for boss in BOSSES:
+            found = self._boss_body(boss)
+            if found is None:
+                continue
+            sx, sy, b = found
+            sun = b.kind == BodyKind.STAR
+            v = self.ships.get(self.bosses.get(boss.key, 0))
+            if v is not None and (v.destroyed or v.boss is not boss):
+                v = None
+            if sun:
+                near = [p for p, w in pilots if self.near(p, sx, sy)
+                        and V.length(self.rel_to(p, sx, sy, b.pos)) <= b.radius * BOSS_SUN_ZONE]
+            else:
+                near = [p for p, w in pilots if self.near(p, sx, sy)
+                        and V.length(self.rel_to(p, sx, sy, b.arrival)) <= w]
+            if not near:
+                continue
+            if v is None:
+                if self.ticks < self.boss_back.get(boss.key, 0):
+                    continue
+                self.spawn_boss(boss, sx, sy, self._boss_place(boss, sx, sy, b, near[0]))
+            elif sun and not v.awake and not v.hostile:
+                p = near[0]
+                pos = self._boss_place(boss, sx, sy, b, p)
+                v.sx, v.sy, v.pos, v.vel = sx, sy, pos, V.ZERO
+                v.post, v.waypoint = (sx, sy, pos), None
+
+    def _boss_place(self, boss: Boss, sx: int, sy: int, b: SBody, p: Ship) -> V.Vec:
+        """Where a boss appears (sector (sx, sy) coordinates): at the
+        planet's high orbit, or (the Sun) in orbit on the pilot's side of
+        it, at the pilot's height (at least the autopilot's stopping
+        distance), BOSS_SPAWN_OFF along the orbit from them."""
+        if b.kind != BodyKind.STAR:
+            return b.arrival
+        here = V.sub(b.pos, self.rel_to(p, sx, sy, b.pos))      # the pilot, in (sx, sy)
+        out = V.sub(here, b.pos)
+        r = max(V.length(out), b.radius * AP_STAR_STOP)
+        out = V.norm(out, (1.0, 0.0, 0.0))
+        along = V.norm(V.cross(out, (0.0, 0.0, 1.0)), (0.0, 1.0, 0.0))
+        return V.add(V.add(b.pos, V.mul(out, r)), V.mul(along, BOSS_SPAWN_OFF))
+
     def _garrison_spawn(self, info: SectorInfo, gi: int, k: int) -> Ship:
         g = info.garrisons[gi]
         r = random.Random(info.seed16 * 977 + gi * 31 + k)
@@ -918,6 +1020,7 @@ class Sim:
         pilots = self._pilots_in_space()
         self._spawn_posts(pilots)
         self._step_reinforce(pilots)
+        self._step_bosses(pilots)
         for v in self.ships.values():
             if v.is_player or v.training or v.destroyed:
                 continue
@@ -2697,6 +2800,9 @@ class Sim:
                 return
         if not v.training:
             fresh = next((p for d, p in seen if d <= VEX_DETECT and p.id not in v.wary), None)
+            if fresh is not None and v.boss is not None:
+                self._vex_turn_hostile(v, fresh)      # a boss does not stop to look
+                return
             if fresh is not None:
                 v.ai, v.focus, v.ai_t, v.ai_age = AI_INSPECT, fresh.id, -1, 0
                 self._vex_inspect(v, fresh)
@@ -2872,7 +2978,8 @@ class Sim:
                   and VEX_ROCKET_MIN <= dist <= VEX_ROCKET_MAX
                   and aim <= ROCKET_LOCK_CONE_DEG):
                 if self._fire(v, w):
-                    w.cooldown = max(w.cooldown, VEX_ROCKET_COOLDOWN)
+                    w.cooldown = max(w.cooldown, VEX_ROCKET_COOLDOWN if v.boss is None
+                                     else v.boss.rocket_cd)
 
     def _vex_mode(self, v: Ship, mode: int, ticks: int) -> None:
         v.ai, v.ai_t = mode, ticks
@@ -3586,6 +3693,9 @@ class Sim:
                 self.send(owner, P.Msg(Channel.HAIL, "Waypoint control: drone down. "
                                        "Next one in 20 s."))
             return
+        if target.boss is not None:
+            self._boss_down(target, killer)
+            return
         key = (target.sx, target.sy)
         if target.garrison is not None:
             key = (target.garrison[0], target.garrison[1])
@@ -3598,6 +3708,36 @@ class Sim:
             self.pay(killer, amount, CreditReason.BOUNTY,
                      f"Vex destroyed: {amount} cr{got}.")
             self._credit_kill(killer, target)
+
+    def _boss_down(self, v: Ship, killer: int) -> None:
+        """A boss destroyed: back in BOSS_RESPAWN_TICKS; its bounty and its
+        plates to the pilot who did it, and word to every pilot."""
+        boss = v.boss
+        self.bosses.pop(boss.key, None)
+        self.boss_back[boss.key] = self.ticks + BOSS_RESPAWN_TICKS
+        st = self.players.get(killer)
+        if st is None:
+            return
+        s = self.ships.get(killer)
+        got = []
+        if s is not None:
+            for alloy, n in boss.salvage:
+                item = ALLOYS[alloy].item
+                fit = max(0, min(n, (self.hold_capacity(s) - cargo_kg(s.cargo))
+                                 // ITEMS[item].mass_kg))
+                if fit:
+                    s.cargo[item] = s.cargo.get(item, 0) + fit
+                    got.append(f"{fit} {ALLOYS[alloy].name.lower()}")
+            if got:
+                self._cargo_changed(s)
+        self.pay(killer, boss.bounty, CreditReason.BOUNTY,
+                 f"{boss.name} destroyed: {boss.bounty} cr"
+                 + (", salvaged " + " and ".join(got) + " plates" if got else "") + ".")
+        self._credit_kill(killer, v)
+        for pid in self.players:
+            if pid != killer:
+                self.send(pid, P.Msg(Channel.SYSTEM, f"{st.name} destroyed the {boss.name}."))
+        log.info("boss %s destroyed by %s", boss.name, st.name)
 
     def _salvage(self, pid: int, level: float = 1.0) -> str:
         """Alloy plates from a Vex wreck into the killer's hold, as far as it

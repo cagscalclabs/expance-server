@@ -22,6 +22,7 @@ except ImportError:
 def make_arena(seed=11):
     """A pilot parked in empty space with one Vex 2.5 km off its nose."""
     sim = S.Sim(Galaxy(11, "alpha"), seed=seed)
+    sim._step_bosses = lambda pilots: None   # (the arena is close enough to the Sun for its boss)
     clear_vex(sim)
     pid, s = pilot(sim)
     s.docked = None

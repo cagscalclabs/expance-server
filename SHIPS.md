@@ -471,10 +471,31 @@ Reading it:
   Vex circling the pilot 400–1200°. Against a training drone the bot wins
   in 43–55 s.
 
+**Vex bosses** (the solar system only; `sim.py BOSSES`). Two one-off Vex,
+each with its own frame (not in the shipyard) and the raider's shape,
+bigger and recoloured:
+
+| Boss | Where | Frame | Guns | Defence | Toughness | Bounty |
+|---|---|---|---|---|---|---|
+| Vex Champion | Pluto's high orbit (wakes as a pilot nears it) | Vex champion, 36 m, gold | pulse laser, 2 rocket pods (the Corvette Warden's), 8 rounds | armour 2 plates each side + fore | hull × 2.5 | 6,000 cr + steel/titanium/durasteel plates |
+| Vex Corona | in orbit around the Sun, out of sight of the first pilot within 5 solar radii | Vex corona, 60 m, white-hot | pulse laser, plasma cannon, 2 rocket pods, 16 rounds | 2 heavy shields (port and starboard facets), titanium hull | hull × 5 | 20,000 cr + titanium/durasteel plates |
+
+Bosses never stop to look: they attack the first pilot they see, and never
+withdraw. A boss fires its pods every 6 s (Champion) or 10 s (Corona; a
+raider: 10 s). It comes back 30 min after it is destroyed, and every pilot
+hears who did it. Headless fights against bot pilots flying Corvette
+Wardens (laggy screen, laser plus fire at will, 300 s limit):
+
+- Champion vs 1 Warden, 12 seeds: pilot 4, boss 3, unresolved 5. An even fight.
+- Corona vs 1 Warden: boss 6 of 6, in about 20 s.
+- Corona vs 2 Wardens, 12 seeds: pilots 9, boss 1, unresolved 2, losing about
+  0.75 Wardens a fight. Pilots who keep a fresh shield facet toward it
+  (DEFENSE mode) should do better than the bots.
+
 Tuning knobs, all in one place each: part table (`ships.py PARTS`), engines
 (`ENGINES`), frames (`FRAMES`), economy (`START_CREDITS`, `REFUND_RATE`,
 `sim.py BOUNTY`, `MISSION_PAY`), power draw (`sim.py *_DRAW`, `GEN_FLOOR`),
-weapon constants (`sim.py LASER_*`, `ROCKET_*`, `VEX_*`), damage constants
+weapon constants (`sim.py LASER_*`, `ROCKET_*`, `VEX_*`), bosses (`sim.py BOSSES`), damage constants
 (`combat.py` top).
 
 ## 5. Open questions for review
