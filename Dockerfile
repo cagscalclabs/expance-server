@@ -26,6 +26,8 @@ COPY --chown=expance:expance tools/ ./tools/
 COPY --chown=expance:expance PROTOCOL.md pyproject.toml README.md ./
 
 USER expance
+# Fail the build if the packaged server cannot load its startup imports.
+RUN python -m expance_server --help > /dev/null
 EXPOSE 7470 8080
 
 # A bare TCP connect; the server drops it silently (no HELLO).
