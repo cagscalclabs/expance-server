@@ -429,3 +429,132 @@ def test_the_autopilot_slows_for_the_field_it_is_going_to():
         if s.course is None:
             break
     assert s.course is None and 0 < fastest <= safe * 1.05
+
+
+# ---- gravity on the sensors (STATUS grav, 1.22) ------------------------------------------
+
+def near(sim, s, name, r):
+    """s at rest r metres from body `name`, on the +x side."""
+    info, i = idx(sim, name)
+    at = sim.body_pos(info, i)
+    place(s, (at[0] + r, at[1], at[2]))
+    s.ref = sim.frame_at(s.sx, s.sy, s.pos)
+    return at
+
+
+def warnings(sim, pid):
+    return [t for t in texts(sim.drain(pid)) if t.startswith("Gravity:")]
+
+
+def test_no_line_where_gravity_is_not_meaningful():
+    sim, pid, s = sol()
+    info, i = idx(sim, "Sun")
+    at = sim.body_pos(info, i)
+    place(s, (at[0] + 40 * AU, at[1] + 3 * AU, at[2]))      # out past Neptune
+    s.ref = sim.frame_at(s.sx, s.sy, s.pos)
+    run(sim, 2)
+    assert sim.status_msg(pid).grav == 0
+
+
+def test_the_line_points_at_the_pull_and_is_green_within_tolerance():
+    sim, pid, s = sol()
+    at = near(sim, s, "Earth", 12_000e3)
+    run(sim, 2)
+    st = sim.status_msg(pid)
+    assert 0 < st.grav < 66                                 # a Warden holds Earth's pull easily
+    want = S.u8_angle(at[0] - s.pos[0], at[1] - s.pos[1])
+    assert abs((st.grav_dir - want + 128) % 256 - 128) <= 2
+    assert st.grav_flat >= 95                               # Earth is beside it, in the plane
+    assert warnings(sim, pid) == []
+
+
+def test_ninety_percent_is_red_and_warns_once_then_every_15_s():
+    sim, pid, s = sol()
+    near(sim, s, "Earth", 12_000e3)
+    sim.step()
+    hold = V.length(s.g) / 0.92                             # the drive at 92 % of what it holds
+    real = sim._accel
+    sim._accel = lambda ship: hold if ship is s else real(ship)
+    sim.drain(pid)
+    sim.step()
+    assert sim.status_msg(pid).grav >= 90
+    (w,) = warnings(sim, pid)
+    assert "Earth" in w and "[graph]" in w and len(w) <= 40
+    run(sim, ticks(5))
+    assert warnings(sim, pid) == []                         # not every tick
+    run(sim, ticks(11))
+    assert len(warnings(sim, pid)) == 1                     # again while it lasts
+    del sim._accel                                          # eased off: the alarm resets
+    sim.step()
+    assert not s.g_alarm and sim.status_msg(pid).grav < 66
+
+
+def test_no_drive_to_hold_it_is_255_and_the_pilot_is_told():
+    sim, pid, s = sol()
+    near(sim, s, "Earth", 12_000e3)
+    for m in s.hull.modules:
+        if m.part in SH.GENERATORS:
+            m.hp = 0.0
+    s.capacitor = 0.0
+    sim.drain(pid)
+    run(sim, 3)
+    assert s.blackout and sim.status_msg(pid).grav == 255
+    assert any("pulls you in" in t for t in warnings(sim, pid))
+
+
+def test_no_line_in_orbit():
+    sim, pid, s = sol()
+    near(sim, s, "Earth", 12_000e3)
+    sim.step()
+    assert sim.status_msg(pid).grav > 0
+    sim.action(pid, Action.DOCK_ORBIT)                      # within 6 radii: orbit
+    sim.step()
+    assert s.orbit is not None and sim.status_msg(pid).grav == 0
+
+
+# ---- the autopilot braking out of warp (a Courier flew through Earth) ---------------------
+
+def test_leaving_warp_keeps_no_more_than_sublight_speed():
+    sim, pid, s = sol(design=COURIER)
+    info, i = idx(sim, "Sun")
+    place(s, V.add(sim.body_pos(info, i), (300 * LS, 200 * LS, 0.0)), (1.0, 0.0, 0.0))
+    s.ref = sim.frame_at(s.sx, s.sy, s.pos)
+    sim.action(pid, Action.WARP)
+    run(sim, ticks(3))
+    assert s.warp and s.speed > 10 * S.C
+    sim.action(pid, Action.WARP)                            # dropped at speed: not 10c on
+    sim.step()
+    assert not s.warp and V.length(s.vel) <= sim.sublight_rating(s) * 1.01
+
+
+def upgraded_warden():
+    """A Corvette Warden with its drives upgraded all the way (warp 6)."""
+    d = SH.TEMPLATES[3].design
+    for sec, i, part in list(d.parts()):
+        if part.cat == SH.Cat.ENGINE:
+            for stat in part.tech.upgrades:
+                d = d.with_level(sec, i, stat, 3)
+    return d
+
+
+@pytest.mark.parametrize("start,dest,off,warden", [
+    ("Sun", "Waypoint", (50315e6, 8114e6, 1266e6), False),  # warp 6 into Earth's well
+    ("Venus", "Neptune", (31e6, 0.0, 0.0), False),
+    ("Earth", "Jupiter", None, True),                       # out of warp 6 into Jupiter
+])
+def test_the_autopilot_brakes_in_time_out_of_warp(start, dest, off, warden):
+    sim, pid, s = sol(design=upgraded_warden() if warden else COURIER)
+    info, i = idx(sim, start)
+    _, j = idx(sim, dest)
+    if off is None:
+        off = (info.wells[i] * 1.3, 0.0, 0.0)
+    place(s, V.add(sim.body_pos(info, i), off))
+    s.ref = sim.frame_at(s.sx, s.sy, s.pos)
+    sim.set_course(pid, s.sx, s.sy, j)
+    for _ in range(ticks(900)):
+        sim.step()
+        assert not s.hull.dead, s.hull.cause
+        if s.course is None:
+            break
+    assert s.course is None
+    assert V.dist(s.pos, sim.body_arrival(info, j)) < 50_000.0

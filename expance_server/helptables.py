@@ -46,8 +46,6 @@ def num(x: float) -> str:
 def where(mask: int) -> str:
     if mask == SH.ALL:
         return "any"
-    if mask == SH.NOT_AFT:
-        return "not aft"
     return ", ".join(n for i, n in enumerate(SECTION_NAMES) if mask >> i & 1)
 
 
@@ -88,7 +86,7 @@ def parts() -> str:
         power = f"+{num(p.power)}" if p.power > 0 else (num(p.power) if p.power else "0")
         shop = "station only" if p.id == SH.PartId.LIGHT_SHIELD else cr(p.cost)
         rows.append([f"<strong>{escape(p.name)}</strong> <code>{p.abbr}</code>", shop,
-                     f"{p.mass} t", power, where(p.sections), str(p.hp) if p.hp else "—",
+                     f"{p.mass} t", power, where(p.sections) + (" (1 aft)" if p.id in SH.WEAPON_PARTS else ""), str(p.hp) if p.hp else "—",
                      effect(p)])
     return _table(["Part", "Price", "Mass", "Power (PU/s)", "Sections", "HP", "What it does"], rows,
                   wrap=(6,))

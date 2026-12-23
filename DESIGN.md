@@ -139,6 +139,10 @@ and luminosity, densities).
   where a ship can idle: outside its safe sphere, where the drive holds
   against the pull (10 m/s²) and clear of its tides (1.5 × where they would
   strain a 200 m hull), at least 3 radii out. For the Sun that is 166 ls.
+  It brakes in warp toward a stop (not toward the lowest factor's 2c, which
+  left a fast ship far above its braking curve: a Courier at warp 6 once
+  dropped out at 11c and coasted through Earth) and drops out once down to
+  sublight speed.
 
 ### Hazards
 
@@ -178,6 +182,8 @@ and luminosity, densities).
   jump. You can cruise for days at sublight, or warp and get there sooner.
   Warp is refused while docked, without a warp-capable engine, within 1 s
   of firing, or in a gravity well (see *Gravity*). Weapons are locked while in warp, and Vex ignore ships in warp.
+  Leaving warp (by hand, the autopilot, a well, power) the bubble's speed
+  goes with it: the ship carries on at no more than its sublight rating.
 - **Autopilot**: pick a body (or a sector centre) on the map and press
   [enter]. The ship turns, accelerates, engages warp on long legs (if fitted),
   and brakes on a stopping-distance profile. It parks 5 km short of a planet's
@@ -224,6 +230,15 @@ capacitor per shot. A capacitor buffers the difference.
   neutral. [alpha] locks the selected ship (TARGET); [enter] sets an
   **intercept**: the autopilot chases it and stops 2.5 km off, matching its
   speed; [X,T,θ,n] locks it and **engages** it (below);
+- the **gravity line** (both charts): from the ship toward the pull on it,
+  shorter as less of it lies in the chart's plane, coloured by the pull as
+  a share of what the drive holds against (its acceleration at the
+  engines' power level): green under 66 %, yellow 66–89 %, red from 90 %.
+  None below 0.05 m/s² or 5 % (no meaningful gravity), nor in warp, docked
+  or in orbit. At 90 % the HUD status reads "Gravity!" and the pilot gets
+  an ALERT to check the sensors ("Gravity: Earth at 93%. [graph]"; past
+  100 %, "pulls you in!"), again every 15 s while it lasts and once more
+  only after it eases below 80 % (`Sim.grav_share`, STATUS `grav`);
 - the sensor power level, and [2nd] for a LONGSCAN. Its radius is 1 sector,
   2 with sensors at ≥ 50 % power, and 3 with a sensor array fitted.
 

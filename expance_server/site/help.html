@@ -227,14 +227,14 @@
           <tr><td>Row 1</td><td>Your weapon groups. The selected one is boxed, with a ready bar under it.</td></tr>
           <tr><td>Row 2</td><td><strong>Speed</strong> now (in warp, the warp factor and speed in c) and the <strong>Set</strong> speed you are heading for.</td></tr>
           <tr><td>Row 3</td><td><strong>Energy</strong> (the capacitor) and <strong>Shields</strong>.</td></tr>
-          <tr><td>Row 4</td><td><strong>Ammo</strong> ready in the selected launcher type, "+N" rounds in the hold, and the most urgent status: NO POWER, Fire at will, Low power, Overheat, Docked, Orbit, Autopilot.</td></tr>
+          <tr><td>Row 4</td><td><strong>Ammo</strong> ready in the selected launcher type, "+N" rounds in the hold, and the most urgent status: NO POWER, Gravity!, Fire at will, Low power, Overheat, Docked, Orbit, Autopilot.</td></tr>
           <tr><td>Right</td><td>Radar, forward up.</td></tr>
         </tbody></table></div>
         <p>Hits on you scroll in red ("Laser hit, fore"), hits you land in light blue, alerts in orange. The crosshair turns red while the selected weapon has a firing solution. When a fight goes quiet for 10 seconds you get a summary: time, shots, hits, accuracy, damage each way and kills.</p>
 
         <h3 id="flying-speed">Speed and warp</h3>
         <p><kbd>+</kbd> and <kbd>−</kbd> step the set speed up a ladder (10, 25, 50, 100 m/s … 1, 10, 100, 1000 km/s …) up to your engine's rating. The ship accelerates toward it along its nose.</p>
-        <p><kbd>×</kbd> engages <strong>warp</strong>. Warp factor N moves you at 2<sup>N</sup> times the speed of light through the same space; it is not a jump. You need a warp-capable engine. More than one adds up, but not fully: your best engine's factor plus 0.6 times each other one's (two warp-2 engines give warp 3.2). Upgrading an engine's <strong>Max warp</strong> adds +0.25, then +0.5, then +1. Warp is refused while docked, for 1 second after you fire, and inside a <a href="#flying-space">gravity well</a>; no weapon fires while you are in warp.</p>
+        <p><kbd>×</kbd> engages <strong>warp</strong>. Warp factor N moves you at 2<sup>N</sup> times the speed of light through the same space; it is not a jump. You need a warp-capable engine. More than one adds up, but not fully: your best engine's factor plus 0.6 times each other one's (two warp-2 engines give warp 3.2). Upgrading an engine's <strong>Max warp</strong> adds +0.25, then +0.5, then +1. Warp is refused while docked, for 1 second after you fire, and inside a <a href="#flying-space">gravity well</a>; no weapon fires while you are in warp. When you leave warp you slow straight down to your engine's sublight top speed.</p>
         <p>The <strong>autopilot</strong> flies you to a body or sector you pick on the map. It turns, accelerates, warps on long legs if it can, goes around gravity wells and planets in the way, slows down near surfaces and in asteroid fields, and brakes to stop short of the target. Next to a star it stops where a ship can idle safely: out of the star's heat and tides, where the drive holds against the pull (about 166 light-seconds from the Sun). Steering, the speed keys or <kbd>÷</kbd> give you back control.</p>
 
         <h3 id="flying-dock">Docking and orbit</h3>
@@ -252,7 +252,7 @@
         <p>The planets go round the Sun and the moons round their planets, at their real speeds. When the server restarts each night they are a day further on. A ship near a planet travels with it, so a ship parked by Earth stays by Earth and speeds there are measured against Earth. Stations stay put beside their planet.</p>
         <ul>
           <li><strong>Gravity.</strong> Every body pulls, harder the heavier it is and the closer you are. Your drive holds the ship against the pull, which leaves less thrust to manoeuvre with. If the pull is stronger than your drive, or the power fails, you fall. Hitting a planet or a star destroys the ship.</li>
-          <li><strong>Gravity wells.</strong> Warp needs nearly flat space. Close to a heavy body (36,000 km around Earth, 70 light-seconds around the Sun) warp won't engage, and a ship that warps into a well drops out at its edge, slowed down. Fly out of the well before you warp, and plan warp legs around planets and stars. Warping to a star drops you out further out, clear of its heat (158 light-seconds from the Sun), so you can wait there safely.</li>
+          <li><strong>Gravity wells.</strong> Warp needs nearly flat space. Close to a heavy body (36,000 km around Earth, 70 light-seconds around the Sun) warp won't engage, and a ship that warps into a well drops out at its edge, slowed down. Fly out of the well before you warp, and plan warp legs around planets and stars. The map's <a href="#map-chart">gravity line</a> shows the pull and how close it is to beating your drive. Warping to a star drops you out further out, clear of its heat (158 light-seconds from the Sun), so you can wait there safely.</li>
           <li><strong>Starlight.</strong> Close to a star its light overloads the shields on the side facing it, then heats the hull there until it burns. The console warns you. Mercury is safe, and so is where the autopilot stops or warp drops you.</li>
           <li><strong>Black holes.</strong> A few sectors have a black hole where the star should be. It gives no light, but its pull is enormous and its tides tear apart a ship that gets too close, hundreds of thousands of kilometres out.</li>
           <li><strong>Rocks.</strong> At dogfight speeds an asteroid field is harmless. Racing through one is not: a rock hits with its speed squared, and many times the field's safe speed it wrecks a ship. The console tells you the safe speed when you enter too fast.</li>
@@ -267,6 +267,7 @@
 
         <h3 id="map-chart">Sector chart</h3>
         <p>Space is divided into sectors, each 65,536 light-seconds across. The chart shows the bodies in your sector (stars, planets, moons, stations, asteroid fields, nebulae), your position and heading, and the other ships your sensors see. Zoom runs from 60 km to 40,000 light-seconds. Pick a body with <kbd>▲</kbd> <kbd>▼</kbd> and press <kbd>enter</kbd> to set the autopilot on it.</p>
+        <p>A <strong>gravity line</strong> runs from your ship toward the pull on it, on the chart and in Tactical. Its colour is how hard the pull is against what your drive can hold: <span class="tag green">green</span> is comfortable, <span class="tag yellow">yellow</span> is from 66 %, and <span class="tag red">red</span> from 90 %. At red the HUD says <strong>Gravity!</strong> and you are warned to check the map: climb away or give the engines more power, because past 100 % you fall. There is no line where gravity is too weak to matter, nor in warp, docked or in orbit. A short line means the pull is mostly above or below you.</p>
 
         <h3 id="map-tactical">Tactical</h3>
         <p><kbd>◀</kbd> or <kbd>▶</kbd> on the chart switches to Tactical: every ship in sensor range, with its range and hull. They are marked <span class="tag red">Enemy</span> (a hostile Vex, or a player who shot at you in the last minute), <span class="tag">Neutral</span> or <span class="tag green">Ally</span>.</p>
@@ -301,7 +302,7 @@
         <h3 id="ships-rules">Building rules</h3>
         <ul>
           <li>Exactly one bridge, at least one generator and at least one engine.</li>
-          <li>Engines go aft only. Weapons go anywhere except aft.</li>
+          <li>Engines go aft only. Weapons go in any section, but only one weapon aft (a tail gun, of any type).</li>
           <li>You start with 15,000 credits. Commissioning charges the difference from your saved ship: added parts and a new frame at full price, removed parts and the old frame refunded at half. Relaunching the same design is free, and so is being rebuilt after you are destroyed.</li>
           <li>A design that draws more than its generators make is allowed. Flying it means managing power.</li>
           <li>When you sign off, your ship waits where you left it, damage and all.</li>
@@ -340,6 +341,7 @@
         <h3 id="weapons-energy">Energy weapons</h3>
         <p>Energy weapons need no ammunition: each shot takes a charge from the capacitor and adds heat to the weapon's own section. Damage is full out to the first range and falls off linearly to the second. The volley is how many shots fire at will fires.</p>
         {{table:energy}}
+        <p>You can tell the weapon by its bolt, whoever fires it: lasers (pulse, burst and beam) fire <span class="tag red">red</span>, the plasma cannon a <span class="tag yellow">gold</span> slug, and the disruptor a <span class="tag green">green</span> bolt of plasma. Rockets glow orange, torpedoes blue-white and darts white-yellow.</p>
 
         <h3 id="weapons-launchers">Launchers</h3>
         <p>A launcher fires from its magazine, then reloads one round at a time from the cargo hold for as long as the hold has its rounds. Each launcher fires one family of rounds; pick which round it loads on its part screen.</p>

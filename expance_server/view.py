@@ -858,7 +858,12 @@ def draw_rocks(dl: DrawList, cam: Camera, origin: V.Vec, seed: int) -> None:
 # weapons fire and explosions (fx.py makes the pictures)
 # --------------------------------------------------------------------------
 BOLT_MAX_PX = 64.0
-_BOLT_LINE = {FX.TEAM_PLAYER: Color.YELLOW, FX.TEAM_VEX: Color.RED}
+_BOLT_LINE = {3: Color.YELLOW, FX.DISRUPTOR_STYLE: Color.GREEN}   # else a laser: red
+
+
+def _bolt_line(team: int, style: int) -> int:
+    """The plain line for a bolt (no sprite): its weapon's colour, as fx.BOLT_RGB."""
+    return _BOLT_LINE.get(style, Color.RED)
 
 
 def _clip_near(a: V.Vec, b: V.Vec) -> tuple[V.Vec, V.Vec] | None:
@@ -886,7 +891,7 @@ def draw_bolt(dl: DrawList, cam: Camera, tail: V.Vec, head: V.Vec, team: int, ob
     if pt is None or ph is None:
         return
     if dl.sprites is None:
-        dl.add(line3(ct, ch, _BOLT_LINE[team]))
+        dl.add(line3(ct, ch, _bolt_line(team, style)))
         return
     dx, dy = ph[0] - pt[0], ph[1] - pt[1]
     n = math.hypot(dx, dy)
@@ -900,10 +905,11 @@ def draw_bolt(dl: DrawList, cam: Camera, tail: V.Vec, head: V.Vec, team: int, ob
     if not _on_view(mx, my, n / 2 + 4):
         return
     ax, ay = int(round(mx)), int(round(my))
-    pl = dl.place(obj or ("bolt", ax, ay), ("bolt", team, ang, lq, style), (ax, ay),
-                  lambda: FX.bolt(team, ang, lq, style).at(ax, ay))
+    # the look is the weapon's, not the shooter's: one sprite whoever fires it
+    pl = dl.place(obj or ("bolt", ax, ay), ("bolt", ang, lq, style), (ax, ay),
+                  lambda: FX.bolt(0, ang, lq, style).at(ax, ay))
     if pl is None:
-        dl.add(line3(ct, ch, _BOLT_LINE[team]))
+        dl.add(line3(ct, ch, _bolt_line(team, style)))
     else:
         dl.sprite(pl)
 

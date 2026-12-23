@@ -73,7 +73,6 @@ def mask(*secs: Section) -> int:
     return m
 
 
-NOT_AFT = ALL & ~mask(Section.AFT)
 
 # ---- parts ------------------------------------------------------------------
 
@@ -167,34 +166,34 @@ PARTS: dict[int, Part] = {p.id: p for p in (
          "Faster turning.", Rcs(6000.0)),
     # energy weapons: (family, arc, fire), then cooldown (ticks), energy, damage,
     # damage far, full, range, heat, bolt speed, streak, look, volley, hit
-    Part(P_.LASER, "Pulse laser", "LASR", Cat.WEAPON, 1400, 6, -0.5, NOT_AFT, 20,
+    Part(P_.LASER, "Pulse laser", "LASR", Cat.WEAPON, 1400, 6, -0.5, ALL, 20,
          "20 dmg, 4 km. 4 PU a shot.",
          Emitter(L, ARC, A.fire_emitter, fticks(0.5), 4.0, 20.0, 8.0, 1200.0, 4000.0, 3.0, 2000.0,
                  600.0, 0, 3, A.hit_laser)),
-    Part(P_.BURST_LASER, "Burst laser", "BRST", Cat.WEAPON, 1100, 5, -0.4, NOT_AFT, 18,
+    Part(P_.BURST_LASER, "Burst laser", "BRST", Cat.WEAPON, 1100, 5, -0.4, ALL, 18,
          "Rapid 8 dmg, 3 km. 1.5 PU.",
          Emitter(L, ARC, A.fire_emitter, fticks(0.2), 1.5, 8.0, 3.0, 900.0, 3000.0, 1.5, 2400.0,
                  440.0, 1, 6, A.hit_laser)),
-    Part(P_.BEAM_LASER, "Beam laser", "BEAM", Cat.WEAPON, 2600, 11, -1.0, NOT_AFT, 24,
+    Part(P_.BEAM_LASER, "Beam laser", "BEAM", Cat.WEAPON, 2600, 11, -1.0, ALL, 24,
          "60 dmg, 6 km. 12 PU a shot.",
          Emitter(L, ARC, A.fire_emitter, fticks(1.2), 12.0, 60.0, 30.0, 2500.0, 6000.0, 8.0, 3500.0,
                  1200.0, 2, 1, A.hit_laser)),
-    Part(P_.PLASMA_CANNON, "Plasma cannon", "PLSM", Cat.WEAPON, 2200, 12, -1.0, NOT_AFT, 22,
+    Part(P_.PLASMA_CANNON, "Plasma cannon", "PLSM", Cat.WEAPON, 2200, 12, -1.0, ALL, 22,
          "48 dmg, 3.5 km, hot. 9 PU.",
          Emitter(PL, ARC, A.fire_emitter, fticks(1), 9.0, 48.0, 24.0, 1500.0, 3500.0, 6.0, 1400.0,
                  500.0, 3, 2, A.hit_plasma)),
-    Part(P_.DISRUPTOR, "Disruptor bank", "DSRP", Cat.WEAPON, 2000, 9, -0.8, NOT_AFT, 20,
+    Part(P_.DISRUPTOR, "Disruptor bank", "DSRP", Cat.WEAPON, 2000, 9, -0.8, ALL, 20,
          "22 dmg 3.5 km, 1/2 pierce 7 PU",
          Emitter(DS, ARC, A.fire_emitter, fticks(0.8), 7.0, 22.0, 12.0, 1500.0, 3500.0, 4.0, 2600.0,
                  700.0, 4, 3, A.hit_disruptor)),
     # launchers: (family, arc, fire), then magazine, reload, cooldown (ticks)
-    Part(P_.ROCKET_POD, "Rocket pod", "RCKT", Cat.WEAPON, 1000, 8, -0.5, NOT_AFT, 20,
+    Part(P_.ROCKET_POD, "Rocket pod", "RCKT", Cat.WEAPON, 1000, 8, -0.5, ALL, 20,
          "4 rounds, 1 reload per 3s.",
          Launcher(Family.ROCKET, ARC, A.fire_launcher, 4, ticks(3), fticks(1.5))),
-    Part(P_.TORPEDO_TUBE, "Torpedo tube", "TORP", Cat.WEAPON, 2400, 14, -0.5, NOT_AFT, 24,
+    Part(P_.TORPEDO_TUBE, "Torpedo tube", "TORP", Cat.WEAPON, 2400, 14, -0.5, ALL, 24,
          "Slow, heavy, 1 per 10s.",
          Launcher(Family.TORPEDO, ARC, A.fire_launcher, 1, ticks(10), fticks(3))),
-    Part(P_.DART_RACK, "Dart rack", "DART", Cat.WEAPON, 1200, 6, -0.5, NOT_AFT, 18,
+    Part(P_.DART_RACK, "Dart rack", "DART", Cat.WEAPON, 1200, 6, -0.5, ALL, 18,
          "8 fast darts, 1 per s.",
          Launcher(Family.DART, ARC, A.fire_launcher, 8, ticks(1), fticks(0.3))),
     Part(P_.ARMOR, "Armor plate", "ARMR", Cat.ARMOR, 300, 15, 0.0, ALL, 0,
@@ -265,12 +264,20 @@ STATION_MODULES = (PartId.LIGHT_SHIELD, PartId.RADIATOR, PartId.SENSOR, PartId.C
                    PartId.ROCKET_POD, PartId.TORPEDO_TUBE, PartId.DART_RACK)
 
 
+AFT_WEAPONS = 1           # a single tail gun, of any type
+
+
+def aft_full(row: tuple[int, ...], part: int) -> bool:
+    """A weapon can't join the aft row: it holds AFT_WEAPONS already."""
+    return part in WEAPON_PARTS and sum(p in WEAPON_PARTS for p in row) >= AFT_WEAPONS
+
+
 def fit_module(d: Design, part: int) -> Design | None:
     """The design with `part` in its first free slot that takes it, or None.
     (Alloys and upgrades follow the parts that stay: carry_alloys.)"""
     p = PARTS[part]
     for s, row in enumerate(d.slots):
-        if not (p.sections >> s) & 1:
+        if not (p.sections >> s) & 1 or (s == Section.AFT and aft_full(row, part)):
             continue
         for i, cur in enumerate(row):
             if cur == 0:
@@ -460,10 +467,12 @@ FRAMES: dict[int, HullFrame] = {f.id: f for f in (
     HullFrame(FrameId.VEX_RAIDER, "Vex raider", (2, 2, 1, 1, 1, 1), 45, 60, 70, 0, 5, 3,
               40.0, player=False),
     # the bosses (easter eggs): a corvette-sized champion and a heavy ship
+    # (a boss's command is spread through its hull: shooting out the bridge
+    # does not end it, only its keel does)
     HullFrame(FrameId.VEX_CHAMPION, "Vex champion", (4, 3, 2, 2, 2, 2), 60, 110, 150, 0, 8, 4,
-              80.0, player=False),
+              80.0, player=False, bridge_fatal=False),
     HullFrame(FrameId.VEX_CORONA, "Vex corona", (4, 3, 3, 3, 2, 2), 90, 180, 280, 0, 10, 5,
-              120.0, player=False),
+              120.0, player=False, bridge_fatal=False),
     # a player station: a control hub and up to 12 modules round six sections;
     # 2,500 t of prefabricated modules (the founding price) skinned in the
     # steel plates its owner brings (stations.py). Built to take a siege:
@@ -673,18 +682,34 @@ DEFAULT_TEMPLATE = 0
 
 VEX_DESIGN = _d(FrameId.VEX_RAIDER, (P.LASER, P.ROCKET_POD), (P.FUSION_DRIVE, P.RADIATOR),
                 (P.ARMOR,), (P.RCS,), (P.BRIDGE,), (P.FISSION,))
-# Pluto's champion: the Corvette Warden's guns, more armour, no shield
-VEX_CHAMPION_DESIGN = _d(FrameId.VEX_CHAMPION, (P.LASER, P.ROCKET_POD, P.ROCKET_POD, P.ARMOR),
-                         (P.FUSION_DRIVE, P.FUSION_DRIVE, P.RADIATOR),
-                         (P.ARMOR, P.ARMOR), (P.ARMOR, P.ARMOR), (P.BRIDGE, P.RCS),
-                         (P.FUSION_REACTOR, P.RCS))
-# the Sun's corona: heavy shields both sides, laser and plasma, a titanium hull
-VEX_CORONA_DESIGN = dataclasses.replace(
-    _d(FrameId.VEX_CORONA, (P.LASER, P.PLASMA_CANNON, P.ROCKET_POD, P.ROCKET_POD),
-       (P.FUSION_DRIVE, P.FUSION_DRIVE, P.RADIATOR),
-       (P.HEAVY_SHIELD, P.ARMOR, P.RADIATOR), (P.HEAVY_SHIELD, P.ARMOR, P.RADIATOR),
-       (P.BRIDGE, P.RCS), (P.FUSION_REACTOR, P.FUSION_REACTOR)),
-    hull_alloy=Alloy.TITANIUM)
+
+
+def _armed(d: Design, level: int) -> Design:
+    """d with every weapon's upgradeable stats at `level` (a boss's guns)."""
+    mods = []
+    for sec, i, part in d.parts():
+        if part.cat == Cat.WEAPON and part.tech is not None:
+            mods += [(int(sec), i, int(stat), level) for stat in part.tech.upgrades]
+    return dataclasses.replace(d, mods=tuple(sorted(mods)) or None)
+
+
+# Pluto's champion: twin lasers and the Corvette Warden's rocket pods fore,
+# burst lasers on the flanks and a tail gun (no blind side to sit in),
+# guns upgraded to the top level, armour, no shield
+VEX_CHAMPION_DESIGN = _armed(_d(
+    FrameId.VEX_CHAMPION, (P.LASER, P.LASER, P.ROCKET_POD, P.ROCKET_POD),
+    (P.FUSION_DRIVE, P.FUSION_DRIVE, P.LASER),  # a tail gun
+    (P.BURST_LASER, P.ARMOR), (P.BURST_LASER, P.ARMOR), (P.BRIDGE, P.RADIATOR),
+    (P.FUSION_REACTOR, P.FISSION)), 3)
+# the Sun's corona: heavy shields both sides, beam laser and plasma fore,
+# burst lasers on the flanks, a laser dorsal and one aft, guns upgraded to
+# the top level, a titanium hull
+VEX_CORONA_DESIGN = _armed(dataclasses.replace(
+    _d(FrameId.VEX_CORONA, (P.BEAM_LASER, P.PLASMA_CANNON, P.ROCKET_POD, P.ROCKET_POD),
+       (P.FUSION_DRIVE, P.FUSION_DRIVE, P.LASER),  # a tail gun
+       (P.HEAVY_SHIELD, P.BURST_LASER, P.RADIATOR), (P.HEAVY_SHIELD, P.BURST_LASER, P.RADIATOR),
+       (P.BRIDGE, P.LASER), (P.FUSION_REACTOR, P.FUSION_REACTOR)),
+    hull_alloy=Alloy.TITANIUM), 3)
 del P
 
 
@@ -788,6 +813,8 @@ def validate(d: Design, allow_ai: bool = False) -> Stats:
                 raise DesignError("Unknown part.")
             if not (p.sections >> s) & 1:
                 raise DesignError(f"{p.name} can't go {SECTION_NAMES[s]}.")
+        if s == Section.AFT and sum(pid in WEAPON_PARTS for pid in row) > AFT_WEAPONS:
+            raise DesignError("One weapon aft at most.")
     if d.count(PartId.BRIDGE) != 1:
         raise DesignError("Needs exactly one bridge.")
     if not any(d.count(g) for g in GENERATORS):

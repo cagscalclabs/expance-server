@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.21
+# ExpanCE wire protocol, version 1.22
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -35,6 +35,7 @@ here and lands in both repos together.
 | 1.19 | One clock: the server ticks **16 times a second** (was 10) and draws every VIEW on a tick (no more views looking ahead between ticks); WELCOME `tick_rate` = 16. No message changes |
 | 1.20 | Moving bodies and gravity: bodies orbit, so SECTOR is also resent every 30 s with their current positions (the list and its order do not change); body kind 6 black hole; EVENT 8 (dropped out of warp) reason 5, a gravity well |
 | 1.21 | Station screens the server lays out: PANEL (0xA8) and PANEL_OP (0x1B), replacing MARKET / TRADE on the client (both stay on the server); player stations: CONTACTS kind 8, and finished ones listed in SECTOR after the bodies (the list can change); EVENT 8 reason 6, star heat; the tick rate may drop under load (WELCOME `tick_rate` is the current rate) |
+| 1.22 | Gravity on the sensors: STATUS `grav`, `grav_dir`, `grav_flat` after `flags2`; one weapon may go aft |
 
 ## Transport
 
@@ -85,7 +86,7 @@ Trailing bytes after a known message's fields are ignored.
 
 | type | name   | payload |
 |------|--------|---------|
-| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=21), `str name` (1–16 chars), `u8 n` (0 or 8), `n` bytes session ID: the saved sign-in this client holds for this server, or none (below) |
+| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=22), `str name` (1–16 chars), `u8 n` (0 or 8), `n` bytes session ID: the saved sign-in this client holds for this server, or none (below) |
 | 0x02 | PING   | `u16 token` |
 | 0x03 | BYE    | — |
 | 0x04 | PROOF  | `32 bytes mac`: the answer to CHALLENGE (below) |
@@ -526,7 +527,23 @@ u32   credits
 u8    flags2        // 0x01 power failure (everything down, below), 0x02 a fire-at-will
                     // volley is under way, 0x04 engaged (ACTION 2), bits 3-4 the
                     // combat mode (0 ATK Z80, 1 ATK eZ80, 2 DEFENSE)
+u8    grav          // the pull on the ship as a % of what its drive can hold
+                    // against (1.22): 0 = no meaningful gravity (also in warp,
+                    // docked or in orbit), 255 = 255 % or more (or no drive)
+u8    grav_dir      // its chart angle, as `heading`
+u8    grav_flat     // 0..100: how much of the pull lies in the chart's plane
 ```
+
+**Gravity** (1.22). The client draws a line on the chart from the ship
+toward the pull (`grav_dir`; shorter as less of it lies in the chart's
+plane, `grav_flat`), none when `grav` is 0: green under 66, yellow from 66
+to 89, red at 90 or more. A drive holds the ship against a pull up to its
+tolerance (its acceleration at the engines' power level; the rest of it
+is left to manoeuvre with); past 100 the ship falls. The server sends no
+`grav` below 0.05 m/s² or 5 % of the tolerance. At 90 or more it also
+sends an ALERT ("Gravity: Earth at 93%. [graph]", "Gravity: Earth pulls
+you in! [graph]"), again every 15 s while it stays there, and once more
+only after it has dropped below 80.
 
 Selecting a weapon group selects every weapon with the same `part_id`. Fire
 fires all of them (rocket pods take turns). A launcher fires from its own
@@ -914,7 +931,7 @@ pays back `sell`. For a module `mass_kg` is the part's mass, `have` the
 number fitted and `max_buy` 1 if there is a free slot and the credits, else
 0. Modules do not use the cargo hold. The modules are the light shield,
 radiator, sensor, capacitor, RCS thrusters, armor plate and the launchers:
-rocket pod, torpedo tube and dart rack (not aft). A launcher fitted here
+rocket pod, torpedo tube and dart rack (aft only if no weapon is there). A launcher fitted here
 starts empty and loads its rounds from the hold.
 
 Item **0xF0** is a **practice drone**: free (`price`, `sell` and `mass_kg`

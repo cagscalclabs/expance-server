@@ -18,7 +18,7 @@ from . import clock
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 21
+PROTO_MINOR = 22
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = clock.TICK_RATE   # ticks (and VIEWs) a second
@@ -1048,6 +1048,9 @@ class Status(Message):
     target_hull: int = 0
     credits: int = 0
     flags2: int = 0         # StatusFlags2 (1.13)
+    grav: int = 0           # the pull, % of what the drive holds (0: none; 255: >= 255) (1.22)
+    grav_dir: int = 0       # its chart angle (as heading)
+    grav_flat: int = 0      # 0..100: how much of it lies in the chart's plane
 
     def write(self, w):
         if len(self.sections) != NSECT or len(self.weapons) > MAX_WEAPONS:
@@ -1065,6 +1068,7 @@ class Status(Message):
             w.u16(wp.reserve)
         w.u16(self.target_id).u32(self.target_range).u8(self.target_hull)
         w.u32(self.credits).u8(int(self.flags2))
+        w.u8(self.grav).u8(self.grav_dir).u8(min(100, self.grav_flat))
 
     @classmethod
     def read(cls, r):
@@ -1080,6 +1084,7 @@ class Status(Message):
         m.target_id, m.target_range, m.target_hull = r.u16(), r.u32(), r.u8()
         m.credits = r.u32()
         m.flags2 = r.u8()
+        m.grav, m.grav_dir, m.grav_flat = r.u8(), r.u8(), r.u8()
         return m
 
 

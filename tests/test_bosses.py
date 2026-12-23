@@ -1,5 +1,7 @@
 """The Vex bosses (easter eggs in the solar system): Pluto's champion and
 the Sun's corona, where and when they come, how they fight, what they pay."""
+import dataclasses
+
 import pytest
 
 from expance_server import protocol as P
@@ -41,9 +43,16 @@ def test_the_boss_designs():
     assert corona.design.hull_alloy == SH.Alloy.TITANIUM
     assert SH.validate(corona.design, allow_ai=True).shields > 0
     champ = next(b for b in S.BOSSES if b.key == "champion")
-    # the Corvette Warden's guns
-    guns = lambda d: sorted(p.id for _, _, p in d.parts() if p.id in SH.WEAPON_PARTS)  # noqa: E731
-    assert guns(champ.design) == guns(WARDEN)
+    # out-gunning the Corvette Warden, with guns on the beams as well as the nose
+    guns = lambda d: [(s, p.id) for s, _, p in d.parts() if p.id in SH.WEAPON_PARTS]  # noqa: E731
+    for b in (champ, corona):
+        assert len(guns(b.design)) > len(guns(WARDEN))
+        assert SH.Section.AFT in {s for s, _ in guns(b.design)}  # a tail gun: no blind side
+        assert b.design.mods                                  # upgraded weapons
+    # any ship may carry a tail gun
+    aft = list(map(list, WARDEN.slots))
+    aft[SH.Section.AFT][-1] = SH.PartId.LASER
+    SH.validate(dataclasses.replace(WARDEN, slots=tuple(map(tuple, aft))))
 
 
 def test_plutos_champion_waits_at_pluto_and_attacks_at_once(sol):
@@ -110,3 +119,29 @@ def test_no_bosses_in_the_galaxy_world():
     pid, s = pilot(sim)
     run(sim, 50)
     assert not sim.bosses
+
+
+def test_a_tail_gun_covers_what_is_behind_you():
+    from expance_server import actions as A
+    from tests.test_sim import ahead, clear_vex
+    sim = S.Sim(Galaxy(7470))
+    slots = list(map(list, WARDEN.slots))
+    slots[SH.Section.AFT][-1] = SH.PartId.LASER
+    pid, s = pilot(sim, dataclasses.replace(WARDEN, slots=tuple(map(tuple, slots)), mods=None))
+    clear_vex(sim)
+    v = sim.spawn_vex(s.sx, s.sy, ahead(s, -600))           # dead astern
+    sim.drain(pid)
+    ws = sim.bearing(s, v)
+    assert ws and {w.section for w in ws} == {SH.Section.AFT}
+    assert A.fire_emitter(sim, s, ws[0])
+
+    # ...but only one: a station won't fit a launcher beside it
+    gap = list(map(list, s.design.slots))
+    gap[SH.Section.AFT][1] = 0                               # a free slot beside it
+    fitted = SH.fit_module(dataclasses.replace(s.design, slots=tuple(map(tuple, gap))),
+                           SH.PartId.ROCKET_POD)
+    assert fitted is None or fitted.slots[SH.Section.AFT] == tuple(gap[SH.Section.AFT])
+    two = list(map(list, s.design.slots))
+    two[SH.Section.AFT][0] = SH.PartId.ROCKET_POD
+    with pytest.raises(SH.DesignError, match="One weapon aft"):
+        SH.validate(dataclasses.replace(s.design, slots=tuple(map(tuple, two)), mods=None))

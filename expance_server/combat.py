@@ -163,6 +163,7 @@ class Hull:
         self.dead = False
         self.cause = ""
         self.volatile = False      # the hold carries explosives (set by the sim)
+        self.heat_soak = 1.0       # heat it takes per point is divided by this (a boss's hull)
 
     # ---- queries
     def module_at(self, s: int, slot: int) -> Module | None:
@@ -301,7 +302,7 @@ class Hull:
 
     def add_heat(self, s: int, amount: float) -> None:
         st = self.sections[s]
-        st.heat = min(HEAT_MAX, st.heat + amount)
+        st.heat = min(HEAT_MAX, st.heat + amount / self.heat_soak)
 
     def _structure(self, s: int, amount: float, rep: HitReport, kind: str = "thermal") -> None:
         if amount <= 0 or self.dead:

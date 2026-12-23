@@ -84,12 +84,12 @@ VECTORS = [
     (P.Status(0x0203, 4, 5, 65536, -32768, 7, 64, 0x2D, 300, 250, 89_937_737, 23, 60, 19,
               70, 255, 99, SECS, 0,
               [P.WeaponStatus(5, 0, 1, 255, 100), P.WeaponStatus(6, 2, 0, 3, 40, 20)],
-              0x0010, 123_456, 77, 15_000, 0x01),
+              0x0010, 123_456, 77, 15_000, 0x01, 92, 160, 75),
      frame(0x92, struct.pack("<HBBiiiBBIIIBBBBBB", 0x0203, 4, 5, 65536, -32768, 7, 64, 0x2D,
                              300, 250, 89_937_737, 23, 60, 19, 70, 255, 99)
            + bytes([100, 80, 5, 90, 0, 120] + [0] * 12
                    + [0, 2, 5, 0, 1, 255, 100, 0xFF, 0xFF, 6, 2, 0, 3, 40, 20, 0])
-           + struct.pack("<HIBIB", 0x0010, 123_456, 77, 15_000, 0x01))),
+           + struct.pack("<HIBIB", 0x0010, 123_456, 77, 15_000, 0x01) + bytes([92, 160, 75]))),
     (P.Event(4, (128 << 8) | 7, 0), bytes([0x06, 0x00, 0x93, 0x04, 0x07, 0x80, 0x00, 0x00])),
     (P.Msg(1, "Go"), bytes([0x05, 0x00, 0x94, 0x01, 0x02]) + b"Go"),
     (P.ChatSend("hi"), bytes([0x04, 0x00, 0x1A, 0x02]) + b"hi"),
@@ -362,7 +362,7 @@ def test_frame_too_long():
 # ---- 1.1+ specifics ---------------------------------------------------------
 
 def test_version_constants():
-    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 21)
+    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 22)
     assert (P.Hello(name="x").major, P.Hello(name="x").minor) == P.PROTO_VERSION
 
 

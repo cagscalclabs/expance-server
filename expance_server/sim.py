@@ -345,6 +345,15 @@ def pct(v: float, vmax: float) -> int:
     return int(round(max(0.0, min(100.0, v * 100.0 / vmax))))
 
 
+# the gravity indicator (STATUS grav): the pull as a share of what the drive
+# holds against; below both floors there is no meaningful gravity (no line)
+GRAV_MIN_G = 0.05                 # m/s^2
+GRAV_SHOW = 0.05                  # of the drive's tolerance
+GRAV_WARN = 0.90                  # this share or more: red, and a warning
+GRAV_REARM = 0.80                 # back under this: the warning may come again
+GRAV_WARN_S = 15.0                # s between warnings while it stays above
+
+
 def u8_angle(x: float, y: float) -> int:
     """Chart angle (0 = +x, 64 = +y) of a vector's x/y components."""
     if x == 0 and y == 0:
@@ -471,6 +480,10 @@ class Ship:
     orbit: Orbit | None = None
     ref: int = -2           # the body it moves with (Sim.frame_at; -1: the sector, -2: not placed yet)
     fall: V.Vec = V.ZERO    # m/s it has been pulled off its course (a pull the drive cannot hold)
+    g: V.Vec = V.ZERO       # the pull on it last step (m/s^2; zero in warp)
+    g_hold: float = 0.0     # m/s^2 its drive could hold against then (its tolerance)
+    g_alarm: bool = False   # the gravity warning is on (until the pull eases, GRAV_REARM)
+    g_warned: int = -10_000         # tick of its last gravity warning
     heat_warned: int = -10_000      # tick of its last starlight warning
     heat_src: str = ""              # the star heating its hull lately, and when
     heat_at: int = -10_000
@@ -484,6 +497,7 @@ class Ship:
     course: Course | None = None
     ap_speed: float = 0.0          # autopilot overrides while a course is set
     ap_warp: float | None = None
+    ap_brake: bool = False         # the autopilot is above its braking curve: stopping
     training: bool = False
     practice: bool = False  # a practice drone (booked at a station; see Practice)
     level: float = 1.0      # Vex: strength of its garrison (galaxy.Garrison.level)
@@ -600,7 +614,7 @@ class Bolt:
     dodge it."""
     id: int
     owner: int
-    team: int               # fx.TEAM_PLAYER / TEAM_VEX: its colour
+    team: int               # fx.TEAM_PLAYER / TEAM_VEX (films record it; its colour is its weapon's)
     sx: int
     sy: int
     pos: V.Vec
@@ -635,15 +649,18 @@ class Boss:
     bounty: int                # credits to the pilot who destroys it
     salvage: tuple             # (alloy, plates) into the killer's hold, as far as it has room
     heatproof: bool = False    # built for where it lives (the Sun's): starlight does not heat it
+    gun_cd: float = 1.0        # its energy weapons' rest between shots: x VEX_LASER_COOLDOWN
 
 
 BOSSES = (
-    # Pluto's champion: a corvette-sized Vex with the Corvette Warden's guns
-    # (and a second laser); about an even fight for one Warden
-    Boss("champion", "Vex Champion", "Pluto", VEX_CHAMPION_DESIGN, 2.5, 0, ticks(6), 6000,
+    # Pluto's champion: a corvette-sized Vex with upgraded lasers and burst
+    # lasers that fire all round (_boss_fire), a bridge it can lose; about
+    # an even fight for one upgraded Warden (toughness also soaks heat)
+    Boss("champion", "Vex Champion", "Pluto", VEX_CHAMPION_DESIGN, 2.0, 0, ticks(6), 6000,
          ((Alloy.STEEL, 10), (Alloy.TITANIUM, 4), (Alloy.DURASTEEL, 2))),
-    # in orbit around the Sun: heavy shields, beam and plasma, a titanium
-    # hull; two Wardens are a comfortable match for it, one is not
+    # in orbit around the Sun: heavy shields, beam, plasma and burst lasers
+    # all round, rockets, a titanium hull; one upgraded Warden loses, two
+    # win about a third of the time: bring a wing
     Boss("corona", "Vex Corona", "Sun", VEX_CORONA_DESIGN, 5.0, 8, ticks(10), 20000,
          ((Alloy.TITANIUM, 10), (Alloy.DURASTEEL, 6)), heatproof=True),
 )
@@ -1271,6 +1288,39 @@ class Sim:
                         f"Heat: {body_name(info, i)} is overloading the shields." if soak > 0
                         else f"Heat: {body_name(info, i)} is heating the hull. Pull back.")))
 
+    def grav_share(self, s: Ship) -> float:
+        """The pull on s as a share of what its drive holds against (0: no
+        meaningful gravity, or none that matters: warp, docked, in orbit;
+        inf: a pull and no drive to hold it)."""
+        if s.warp or s.docked is not None or s.orbit is not None:
+            return 0.0
+        gn = V.length(s.g)
+        if gn < GRAV_MIN_G:
+            return 0.0
+        share = gn / s.g_hold if s.g_hold > 0 else math.inf
+        return share if share >= GRAV_SHOW else 0.0
+
+    def _gravity_warning(self, s: Ship, gn: float) -> None:
+        """At GRAV_WARN of its tolerance a pilot is told (ALERT), and again
+        every GRAV_WARN_S while it lasts; once under GRAV_REARM it resets."""
+        share = self.grav_share(s)
+        if share < GRAV_REARM:
+            s.g_alarm = False
+            return
+        if share < GRAV_WARN or (s.g_alarm and
+                                 self.ticks - s.g_warned < ticks(GRAV_WARN_S)):
+            return
+        s.g_alarm, s.g_warned = True, self.ticks
+        info = self.galaxy.sector(s.sx, s.sy)
+        where = self.where(s.sx, s.sy)
+        body = max(info.massive, key=lambda i: PH.pull(info.bodies[i].mass,
+                                                       max(1.0, V.dist(s.pos, where[i]))),
+                   default=None)
+        name = body_name(info, body) if body is not None else "Gravity"
+        text = (f"Gravity: {name} pulls you in! [graph]" if share >= 1.0
+                else f"Gravity: {name} at {share * 100:.0f}%. [graph]")
+        self.send(s.id, P.Msg(Channel.ALERT, text))
+
     def star_stop(self, b: SBody) -> float:
         """How close the autopilot takes a ship to a star (or a black hole),
         where it is safe to idle: AP_STAR_STOP radii, or further out where
@@ -1359,6 +1409,7 @@ class Sim:
         v.boss = boss
         v.level = boss.toughness
         v.hull.scale(boss.toughness)
+        v.hull.heat_soak = boss.toughness     # as much more heat to cook it as hits to break it
         v.cargo = {ItemId.ROCKET: boss.rockets} if boss.rockets else {}
         v.post = (sx, sy, pos)
         v.frame = V.Frame((self.rng.uniform(-1, 1), self.rng.uniform(-1, 1), 0.0))
@@ -2239,10 +2290,18 @@ class Sim:
                                                f"{body_name(info, i)}."))
 
     def _drop_warp(self, s: Ship, reason: int) -> None:
+        """Out of warp: the bubble's speed goes with it. The ship keeps its
+        heading at no more than its sublight rating (else, dropping out at
+        11c, it would coast millions of km, through whatever lay ahead)."""
         if not s.warp:
             return
         s.warp = False
         s.set_speed = min(s.set_speed, self.sublight_cap(s))
+        cap = self.sublight_rating(s)
+        v = V.length(s.vel)
+        if v > cap:
+            s.vel = V.mul(s.vel, cap / v)
+            s.fall = V.ZERO
         self.send(s.id, P.Event(EventKind.WARP_DROPPED, int(reason), 0))
 
     def _cycle_target(self, s: Ship) -> None:
@@ -2675,7 +2734,20 @@ class Sim:
             int((StatusFlags2.BLACKOUT if s.blackout else 0)
                 | (StatusFlags2.SALVO if any(w.salvo > 0 for w in s.weapons) else 0)
                 | (StatusFlags2.ENGAGED if s.course is not None and s.course.follow else 0)
-                | (s.combat_mode << P.MODE_SHIFT)))
+                | (s.combat_mode << P.MODE_SHIFT)),
+            *self._grav_status(s))
+
+    def _grav_status(self, s: Ship) -> tuple[int, int, int]:
+        """STATUS (grav, grav_dir, grav_flat): the pull as a percentage of
+        the drive's tolerance (0: none to show; 255: 255 % or more), its
+        chart angle, and how much of it lies in the chart's plane (0..100)."""
+        share = self.grav_share(s)
+        if share <= 0:
+            return 0, 0, 0
+        gx, gy, gz = s.g
+        gn = math.sqrt(gx * gx + gy * gy + gz * gz)
+        return (max(1, min(255, int(round(share * 100)))) if share < math.inf else 255,
+                u8_angle(gx, gy), int(round(100 * math.hypot(gx, gy) / gn)))
 
     def power_msg(self, pid: int) -> P.Power:
         s = self.ships[pid]
@@ -3065,13 +3137,11 @@ class Sim:
         if s.warp and self.warp_cap(s) < WARP_MIN:
             self._drop_warp(s, WarpDrop.ENGINE)
         elif s.warp and self._warp_effective(s) < WARP_MIN:
-            self._drop_warp(s, WarpDrop.POWER)
-            if s.blackout:      # the bubble collapses: what's left is sublight momentum
-                cap = self.sublight_rating(s)
-                v = V.length(s.vel)
-                if v > cap:
-                    s.vel = V.mul(s.vel, cap / v)
-        if s.warp:      # brownout lowers the factor, never below 1.0 (else dropped above)
+            self._drop_warp(s, WarpDrop.POWER)    # (down to sublight speed)
+        if s.warp and s.course is not None and s.ap_brake:
+            vt = 0.0    # the autopilot braking: toward a stop, as brake_speed assumes
+                        # (toward the lowest factor's 2c it could never keep to its curve)
+        elif s.warp:    # brownout lowers the factor, never below 1.0 (else dropped above)
             vt = 2.0 ** self._warp_effective(s) * C
         else:           # brownout lowers the sublight speed
             vt = self._target_speed(s) * min(1.0, s.ratio)
@@ -3082,12 +3152,16 @@ class Sim:
         hit = None
         if s.warp:
             s.fall = V.ZERO                               # the bubble: no pull inside
+            s.g, s.g_hold = V.ZERO, spare
         else:
             # gravity: the drive holds the ship against it as far as it can
             # (that much less to manoeuvre with); past that it is pulled
             # off course (s.fall), and wins that back once it can
             g, hit = self.gravity(s)
             gn = V.length(g)
+            s.g, s.g_hold = g, spare
+            if s.is_player:
+                self._gravity_warning(s, gn)
             hold = min(gn, spare)
             spare -= hold
             if gn > hold:
@@ -3190,13 +3264,19 @@ class Sim:
             if not s.warp:
                 self._engage_warp(s, quiet=True)
         elif s.warp and reach < 2.0 ** WARP_MIN * C:
-            s.ap_warp = None
-            self._drop_warp(s, WarpDrop.AUTOPILOT)
+            # too close for warp: brake inside the bubble down to sublight
+            # speed, then drop out (nothing lost to the drop's speed cap)
+            s.ap_warp = WARP_MIN
+            if s.speed <= self.sublight_rating(s) * 1.05:
+                s.ap_warp = None
+                self._drop_warp(s, WarpDrop.AUTOPILOT)
         elif s.warp:
             s.ap_warp = WARP_MIN          # coast down at the lowest factor
         # above the braking curve: command a full stop (decel = accel + k v,
-        # which is what brake_speed assumes); otherwise ride the curve
-        s.ap_speed = 0.0 if s.speed > want * 1.02 else min(want, sub)
+        # which is what brake_speed assumes; in warp too, toward a stop rather
+        # than the lowest factor's 2c); otherwise ride the curve
+        s.ap_brake = s.speed > want * 1.02 or (s.warp and reach < 2.0 ** WARP_MIN * C)
+        s.ap_speed = 0.0 if s.ap_brake else min(want, sub)
 
     def follow_mount(self, s: Ship) -> tuple[int, float]:
         """(section, bolt speed or 0) of the selected weapon group's mount:
@@ -3669,6 +3749,8 @@ class Sim:
                       math.degrees(V.angle_between(t.frame.fwd, V.mul(los, -1.0))),
                       self._turn_rate(v))
 
+        if v.boss is not None:
+            return self._boss_fire(v, t, dist)            # turrets: whatever bears
         aim = math.degrees(V.angle_between(v.frame.fwd, tr))
         if v.ai == AI_EXTEND:
             return                                       # running, not shooting
@@ -3683,6 +3765,17 @@ class Sim:
                 if self._fire(v, w):
                     w.cooldown = max(w.cooldown, VEX_ROCKET_COOLDOWN if v.boss is None
                                      else v.boss.rocket_cd)
+
+    def _boss_fire(self, v: Ship, t: Ship, dist: float) -> None:
+        """A boss fires every weapon whose mount bears on its target, nose
+        or not and in any manoeuvre (its guns are all round it: there is no
+        blind side to sit on); rockets within VEX_ROCKET_MIN..MAX."""
+        for w in self.bearing(v, t):
+            if w.tech.energy_weapon:
+                if dist <= LASER_RANGE and self._fire(v, w):
+                    w.cooldown = max(w.cooldown, VEX_LASER_COOLDOWN * v.boss.gun_cd)
+            elif VEX_ROCKET_MIN <= dist <= VEX_ROCKET_MAX and self._fire(v, w):
+                w.cooldown = max(w.cooldown, v.boss.rocket_cd)
 
     def _vex_mode(self, v: Ship, mode: int, ticks: int) -> None:
         v.ai, v.ai_t = mode, ticks

@@ -1405,7 +1405,7 @@ class Renderer:
             streak = max(row[9], 40.0)
             tail = head - d * streak
             team, style = int(row[10]), int(row[11])
-            col = np.array(FX.LASER_RGB.get(team, FX.LASER_RGB[0])) / 255.0
+            col = np.array(FX.bolt_rgb(team, style)) / 255.0
             width = FX.BOLT_STYLES.get(style, FX.BOLT_STYLES[0])[0] * 0.9
             bolts.append((tail - eye, head - eye, width, col))
         # rockets: motor glow and a trail of fading puffs

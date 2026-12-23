@@ -59,6 +59,6 @@
 kbd{display:inline-block;min-width:1.6em;padding:1px 6px;font:12px var(--mono);line-height:1.5;text-align:center;color:#eef6fc;background:rgba(188,220,240,.08);border:1px solid rgba(188,220,240,.35);border-bottom-width:2px;border-radius:3px;white-space:nowrap}
 .part ol.steps{margin:0 0 12px;padding-left:22px}.part ol.steps li{margin:8px 0;font-size:15px;line-height:1.7;color:#c4d4e2}.part ol.steps li::marker{color:var(--cyan);font:600 13px var(--mono)}
 .tag{display:inline-block;padding:0 7px;font:11px var(--mono);letter-spacing:.06em;border:1px solid rgba(233,243,253,.5);color:#e9f3fd}
-.tag.red{border-color:#ff6b6b;color:#ff8f8f}.tag.green{border-color:#5be39b;color:#7ff0b4}
+.tag.red{border-color:#ff6b6b;color:#ff8f8f}.tag.green{border-color:#5be39b;color:#7ff0b4}.tag.yellow{border-color:#f2d45c;color:#f7e08a}
 .doc{grid-template-columns:minmax(0,1fr)}.part{min-width:0}
 .part table.stats td{white-space:nowrap}.part table.stats td.w{white-space:normal;min-width:12em}.part table.stats th{white-space:normal}

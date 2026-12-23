@@ -21,8 +21,8 @@ frame) at full price, removed parts (and the old frame) refunded at 50 %.
 Relaunching the same design is free, and so is respawning (insurance).
 
 Placement rules: exactly one bridge, at least one **generator**, at least one
-**engine**. Engines go aft only. Weapons go anywhere except aft (no rear guns
-yet). The server validates everything; the client only offers parts allowed in
+**engine**. Engines go aft only. Weapons go in any section, but aft
+takes only one (a single tail gun, of any type). The server validates everything; the client only offers parts allowed in
 the selected section. Each check returns a DESIGN_RESULT with full stats,
 price, the charge and the pilot's balance, so the calculator shows live
 numbers while you edit. A design whose nameplate draw exceeds its generators
@@ -73,14 +73,14 @@ draws.
 | Fusion drive | 1,200 | 18 t | −8 | aft | 25 | 4.5 MN; **0.3c sublight, warp 2** |
 | Warp drive | 2,600 | 22 t | −12 | aft | 25 | 3.5 MN; **0.2c sublight, warp 6** |
 | RCS cluster | 400 | 4 t | −1 | any | 15 | turn rate |
-| Pulse laser | 1,400 | 6 t | −0.5 | not aft | 20 | thermal beam; 4 PU from the capacitor per shot |
-| Burst laser | 1,100 | 5 t | −0.4 | not aft | 18 | rapid light thermal bolts; 1.5 PU per shot |
-| Beam laser | 2,600 | 11 t | −1 | not aft | 24 | slow heavy thermal bolt, long reach; 12 PU per shot |
-| Plasma cannon | 2,200 | 12 t | −1 | not aft | 22 | slow hot slug: thermal + explosive, heats the section; 9 PU per shot |
-| Disruptor bank | 2,000 | 9 t | −0.8 | not aft | 20 | kinetic bolt, half pierces shields, jolts modules; 7 PU per shot |
-| Rocket pod | 1,000 | 8 t | −0.5 | not aft | 20 | 4-round magazine; reloads 1 round per 3 s from the cargo hold |
-| Torpedo tube | 2,400 | 14 t | −0.5 | not aft | 24 | one heavy torpedo; reloads in 10 s |
-| Dart rack | 1,200 | 6 t | −0.5 | not aft | 18 | 8 small agile darts; 1 s per round |
+| Pulse laser | 1,400 | 6 t | −0.5 | any (1 aft) | 20 | thermal beam; 4 PU from the capacitor per shot |
+| Burst laser | 1,100 | 5 t | −0.4 | any (1 aft) | 18 | rapid light thermal bolts; 1.5 PU per shot |
+| Beam laser | 2,600 | 11 t | −1 | any (1 aft) | 24 | slow heavy thermal bolt, long reach; 12 PU per shot |
+| Plasma cannon | 2,200 | 12 t | −1 | any (1 aft) | 22 | slow hot slug: thermal + explosive, heats the section; 9 PU per shot |
+| Disruptor bank | 2,000 | 9 t | −0.8 | any (1 aft) | 20 | kinetic bolt, half pierces shields, jolts modules; 7 PU per shot |
+| Rocket pod | 1,000 | 8 t | −0.5 | any (1 aft) | 20 | 4-round magazine; reloads 1 round per 3 s from the cargo hold |
+| Torpedo tube | 2,400 | 14 t | −0.5 | any (1 aft) | 24 | one heavy torpedo; reloads in 10 s |
+| Dart rack | 1,200 | 6 t | −0.5 | any (1 aft) | 18 | 8 small agile darts; 1 s per round |
 | Armor plate | 300 | 15 t | 0 | any | — | +20 armor on its section |
 | Radiator | 400 | 4 t | −0.5 | any | 12 | removes 8 heat/s from the hottest section |
 | Cargo hold | 400 | 6 t | 0 | any | 15 | carries 10 t of cargo; detonates when destroyed while it carries ammo |
@@ -175,7 +175,8 @@ emitter, a single small projector coil and its power conditioning.
 
 The Buy tab also fits the other station modules on the spot: the
 radiator, sensor, capacitor, RCS thrusters and armor plate, and the
-launchers (rocket pod, torpedo tube and dart rack, any section but aft), so
+launchers (rocket pod, torpedo tube and dart rack, any section; aft only if no
+weapon is there yet), so
 the rockets, torpedoes and darts sold there have something to fire them. A
 launcher fitted at the station starts empty and loads from the hold. Masses
 are the parts' own (torpedo tube 14 t, rocket pod 8 t, dart rack 6 t).
@@ -504,20 +505,26 @@ bigger and recoloured:
 
 | Boss | Where | Frame | Guns | Defence | Toughness | Bounty |
 |---|---|---|---|---|---|---|
-| Vex Champion | Pluto's high orbit (wakes as a pilot nears it) | Vex champion, 36 m, gold | pulse laser, 2 rocket pods (the Corvette Warden's), 8 rounds | armour 2 plates each side + fore | hull × 2.5 | 6,000 cr + steel/titanium/durasteel plates |
-| Vex Corona | in orbit around the Sun, out of sight of the first pilot within 5 solar radii | Vex corona, 60 m, white-hot | pulse laser, plasma cannon, 2 rocket pods, 16 rounds | 2 heavy shields (port and starboard facets), titanium hull | hull × 5 | 20,000 cr + titanium/durasteel plates |
+| Vex Champion | Pluto's high orbit (wakes as a pilot nears it) | Vex champion, 36 m, gold | 2 pulse lasers + 2 rocket pods fore, a burst laser each side, a pulse laser aft; every gun upgraded 3 levels | armour 1 plate each side; bridge not fatal | hull and heat × 2 | 6,000 cr + steel/titanium/durasteel plates |
+| Vex Corona | in orbit around the Sun, out of sight of the first pilot within 5 solar radii | Vex corona, 60 m, white-hot | beam laser, plasma cannon, 2 rocket pods fore, a burst laser each side, pulse lasers dorsal and aft; every gun upgraded 3 levels | 2 heavy shields (port and starboard facets), titanium hull; bridge not fatal | hull and heat × 5 | 20,000 cr + titanium/durasteel plates |
 
 Bosses never stop to look: they attack the first pilot they see, and never
-withdraw. A boss fires its pods every 6 s (Champion) or 10 s (Corona; a
-raider: 10 s). It comes back 30 min after it is destroyed, and every pilot
-hears who did it. Headless fights against bot pilots flying Corvette
-Wardens (laggy screen, laser plus fire at will, 300 s limit):
+withdraw. Unlike other Vex, a boss fires every gun that bears, not only the
+nose (`sim.py _boss_fire`), so with its tail gun there is no blind side to
+sit in. Toughness scales the hull and how slowly it
+heats (`Hull.heat_soak`), and losing the bridge doesn't kill it
+(`HullFrame.bridge_fatal`). Pods fire every 6 s (Champion) or 10 s (Corona;
+a raider: 10 s). It comes back 30 min after it is destroyed, and every
+pilot hears who did it. Headless fights (`Boss.gun_cd` scales the gun
+cooldowns; 1.0) against bots in Corvette Wardens with upgraded weapons,
+locked on with ATK eZ80 and firing at will, 8 seeds each:
 
-- Champion vs 1 Warden, 12 seeds: pilot 4, boss 3, unresolved 5. An even fight.
-- Corona vs 1 Warden: boss 6 of 6, in about 20 s.
-- Corona vs 2 Wardens, 12 seeds: pilots 9, boss 1, unresolved 2, losing about
-  0.75 Wardens a fight. Pilots who keep a fresh shield facet toward it
-  (DEFENSE mode) should do better than the bots.
+- Champion vs 1 Warden: pilot 4, boss 4; winners keep about 80% hull, the
+  boss keeps about 80% when it wins. Toughness 2.5 made it pilot 1 of 8.
+  (Before: the Warden won every time with 96–98% hull, by sitting behind it.)
+- Corona vs 1 Warden: boss 8 of 8, in under 2 minutes.
+- Corona vs 2 Wardens: pilots win 1–5 of 8 depending on the seed (about a
+  third overall), in 4–6 minutes. Bring a wing.
 
 Tuning knobs, all in one place each: part table (`ships.py PARTS`), engines
 (`ENGINES`), frames (`FRAMES`), economy (`START_CREDITS`, `REFUND_RATE`,
@@ -533,7 +540,5 @@ weapon constants (`sim.py LASER_*`, `ROCKET_*`, `VEX_*`), bosses (`sim.py BOSSES
    for repairs too, or keep insurance generous while the game is small?
 3. **Firing arcs**: weapons fire along the nose only. Should port/starboard
    mounts get side arcs (turrets later), giving a reason to place guns there?
-4. **Aft weapons**: forbidden now, for simplicity. Allow rear-facing mines or
-   rockets later?
-5. **Generator crits**: should a reactor breach have its own effect
+4. **Generator crits**: should a reactor breach have its own effect
    (explosion), like a cargo hold full of rockets?

@@ -34,7 +34,6 @@ BLAST = 2          # a rocket warhead
 DEATH = 3          # a ship breaking up
 
 TEAM_PLAYER, TEAM_VEX = 0, 1
-LASER_RGB = {TEAM_PLAYER: (255, 196, 64), TEAM_VEX: (255, 60, 110)}
 WHITE = np.array([255, 255, 240], np.float32)
 
 BOLT_ANGLES = 32
@@ -110,7 +109,19 @@ BOLT_STYLES = {0: (2.6, 1.1),     # pulse
                1: (1.7, 0.8),     # burst: thin and quick
                2: (3.6, 1.7),     # beam: a thick, hot lance
                3: (4.6, 2.4),     # plasma: a fat, glowing slug
-               4: (2.0, 0.6)}     # disruptor: a needle with a faint halo
+               4: (3.8, 1.9)}     # disruptor: a green bolt of plasma
+DISRUPTOR_STYLE = 4
+# a bolt's colour is its weapon's, whoever fires it: lasers red, the plasma
+# cannon gold, disruptors green
+LASER_RED, PLASMA_GOLD, DISRUPTOR_GREEN = (255, 64, 60), (255, 196, 64), (70, 255, 120)
+BOLT_RGB = {0: LASER_RED, 1: LASER_RED, 2: LASER_RED, 3: PLASMA_GOLD,
+            DISRUPTOR_STYLE: DISRUPTOR_GREEN}
+
+
+def bolt_rgb(team: int, style: int = 0) -> tuple[int, int, int]:
+    """A bolt's colour, by its weapon's look (`team` no longer matters; it
+    stays for recordings that carry it)."""
+    return BOLT_RGB.get(style, LASER_RED)
 
 
 @lru_cache(maxsize=2048)
@@ -135,7 +146,7 @@ def bolt(team: int, ang: int, length: int, style: int = 0) -> FxImage:
     glow = np.exp(-(d / (glow_w * (0.55 + 0.45 * t))) ** 2) * taper
     bloom = np.exp(-(dh / (glow_w * 1.2)) ** 2)
     a = np.maximum.reduce([core, head, 0.9 * glow, 0.75 * bloom])
-    col = np.array(LASER_RGB[team], np.float32)
+    col = np.array(bolt_rgb(team, style), np.float32)
     hot = np.clip(np.maximum(core, head), 0, 1)[..., None]
     rgb = col * (0.45 + 0.55 * np.maximum(glow, bloom))[..., None] * (1 - hot) + WHITE * hot
     return _image(rgb, a)
