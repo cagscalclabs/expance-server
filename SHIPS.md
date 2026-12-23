@@ -104,9 +104,11 @@ same record with boosted fields (`Tech.upgraded`).
 
 **Mounts and arcs.** A weapon fires out of its section: fore along the nose,
 aft behind, port left, starboard right, dorsal up, ventral down. It engages
-only within its arc (half-angle about that axis, in the tables below), the
-target's silhouette counting. The starters mount their guns fore. Follow
-mode turns the ship to put the target in the selected weapon's arc and
+only within its arc, the target's silhouette counting: a 45° half-angle (a
+90° cone) for every weapon, and 67.5° (a 135° cone) on a dorsal or ventral
+mount, which looks out over a whole half of the sky. The starters mount
+their guns fore. Engaged in ATK Z80 (DESIGN.md, Combat), the ship turns to
+put the target in the selected weapon's arc and
 paces it at 80 % of the weapon's full-damage range (800 m to 2 km; 1.5 km
 for a launcher): close enough that bolts land before a Vex can jink. Over
 20 duels (Patrol and Warden, pulse lasers, fire held) that took the hit rate
@@ -115,17 +117,17 @@ against the old fixed 2 km.
 
 | Energy weapon | Family | Cooldown | PU/shot | Damage (≤ full → at range) | Full / range | Heat/shot | Bolt speed | Arc | Volley |
 |---|---|---|---|---|---|---|---|---|---|
-| Pulse laser | laser | 0.5 s | 4 | 20 → 8 thermal | 1.2 / 4.0 km | 3 | 2.0 km/s | 20° | 3 |
-| Burst laser | laser | 0.2 s | 1.5 | 8 → 3 thermal | 0.9 / 3.0 km | 1.5 | 2.4 km/s | 25° | 6 |
-| Beam laser | laser | 1.2 s | 12 | 60 → 30 thermal | 2.5 / 6.0 km | 8 | 3.5 km/s | 12° | 1 |
-| Plasma cannon | plasma | 1.0 s | 9 | 48 → 24: 70 % thermal, 30 % explosive, + half as heat | 1.5 / 3.5 km | 6 | 1.4 km/s | 15° | 2 |
-| Disruptor bank | disruptor | 0.8 s | 7 | 22 → 12 kinetic; half passes shields; 0.6 × into the section's modules | 1.5 / 3.5 km | 4 | 2.6 km/s | 20° | 3 |
+| Pulse laser | laser | 0.5 s | 4 | 20 → 8 thermal | 1.2 / 4.0 km | 3 | 2.0 km/s | 45° | 3 |
+| Burst laser | laser | 0.2 s | 1.5 | 8 → 3 thermal | 0.9 / 3.0 km | 1.5 | 2.4 km/s | 45° | 6 |
+| Beam laser | laser | 1.2 s | 12 | 60 → 30 thermal | 2.5 / 6.0 km | 8 | 3.5 km/s | 45° | 1 |
+| Plasma cannon | plasma | 1.0 s | 9 | 48 → 24: 70 % thermal, 30 % explosive, + half as heat | 1.5 / 3.5 km | 6 | 1.4 km/s | 45° | 2 |
+| Disruptor bank | disruptor | 0.8 s | 7 | 22 → 12 kinetic; half passes shields; 0.6 × into the section's modules | 1.5 / 3.5 km | 4 | 2.6 km/s | 45° | 3 |
 
 | Launcher | Family | Magazine | Reload/round | Cooldown | Arc |
 |---|---|---|---|---|---|
-| Rocket pod | rocket | 4 | 3 s | 1.5 s | 30° |
-| Torpedo tube | torpedo | 1 | 10 s | 3 s | 20° |
-| Dart rack | dart | 8 | 1 s | 0.3 s | 40° |
+| Rocket pod | rocket | 4 | 3 s | 1.5 s | 45° |
+| Torpedo tube | torpedo | 1 | 10 s | 3 s | 45° |
+| Dart rack | dart | 8 | 1 s | 0.3 s | 45° |
 
 **Families.** A launcher fires only rounds of its family, and several
 rounds share a family; the pilot picks one per launcher (PART screen, op 6;
@@ -259,10 +261,13 @@ pilots pull power back.
 ## 3. Damage model
 
 Every weapon deals a **damage packet** with three parts. Each interacts with
-armor, structure, heat and modules differently. **Shields** come first: a ship
-with shield points soaks the whole packet from the pool until it is empty
-(HIT flag 0x08). Shields recharge 2 s after the last hit at 4 points/s per
-emitter (× shield power).
+armor, structure, heat and modules differently. **Shields** come first: the
+facet facing the hit soaks the whole packet from its pool until it is empty
+(HIT flag 0x08). Each section with an emitter is one facet (its emitters
+pool), covering the hits nearest its axis: one emitter covers the whole
+ship, two split it in half, up to six. Each facet recharges 2 s after the
+last hit at its own emitters' rate (4 points/s for a standard emitter, ×
+shield power).
 
 **Which section is hit?** The direction from the target toward the shooter, in
 the target's body frame. The dominant axis picks the section; port/starboard

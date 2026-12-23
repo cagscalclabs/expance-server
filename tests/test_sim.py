@@ -115,7 +115,7 @@ def test_add_player_is_in_shipyard(world):
     assert pid in world.players and pid not in world.ships
     assert world.players[pid].credits == SH.START_CREDITS
     world.set_input(pid, 1, Controls.FIRE)      # no ship yet: harmless
-    world.action(pid, Action.NEXT_TARGET)
+    world.action(pid, Action.ENGAGE)
     world.set_power(pid, System.ENGINES, 3)
     assert not world.set_course(pid, *HOME, 0)
     run(world, 2)
@@ -502,6 +502,55 @@ def test_shields_overflow_reaches_hull(world):
     assert sum(x.structure + x.armor for x in s.hull.sections) < before
 
 
+def _facets_design(fore, aft):
+    return SH._d(SH.FrameId.SKIFF, (PartId.LASER, fore), (PartId.ION_DRIVE, aft),
+                 (PartId.RCS, PartId.ARMOR), (PartId.ARMOR, PartId.ARMOR), (PartId.BRIDGE,),
+                 (PartId.FISSION,))
+
+
+def test_one_emitter_shields_the_whole_ship(world):
+    clear_vex(world)
+    pid, s = pilot(world, _facets_design(PartId.SHIELD, PartId.ARMOR))
+    assert set(s.facets) == {Section.FORE} and s.shield > 0
+    for d in (s.frame.fwd, V.mul(s.frame.fwd, -1.0), s.frame.right, s.frame.up):
+        s.shield = 100.0
+        assert world.damage(s, d, Damage(kinetic=5), 0).flags & DK_SHIELDED
+
+
+def test_two_emitters_split_the_ship(world):
+    clear_vex(world)
+    pid, s = pilot(world, _facets_design(PartId.SHIELD, PartId.SHIELD))
+    fmax = s.facet_max()
+    assert set(fmax) == {Section.FORE, Section.AFT}
+    assert s.facets == pytest.approx(fmax)
+    # a hit astern drains only the aft facet ...
+    s.facets[Section.AFT] = 4.0
+    world.damage(s, V.mul(s.frame.fwd, -1.0), Damage(kinetic=10), 0)
+    assert s.facets[Section.AFT] == 0.0
+    assert s.facets[Section.FORE] == pytest.approx(fmax[Section.FORE])
+    # ... so the next one there reaches the hull, while the bow is still covered
+    assert not world.damage(s, V.mul(s.frame.fwd, -1.0), Damage(kinetic=10), 0).flags & DK_SHIELDED
+    assert world.damage(s, s.frame.fwd, Damage(kinetic=10), 0).flags & DK_SHIELDED
+    # a hit square on the beam goes to the stronger facet
+    assert s.facet_for(s.frame.to_body(s.frame.right)) == Section.FORE
+
+
+def test_each_facet_recharges_from_its_own_emitters(world):
+    clear_vex(world)
+    pid, s = pilot(world, _facets_design(PartId.SHIELD, PartId.SHIELD))
+    fmax = s.facet_max()
+    s.facets = {Section.FORE: fmax[Section.FORE], Section.AFT: 0.0}
+    run(world, S.SHIELD_DELAY + 20)
+    assert 0.0 < s.facets[Section.AFT] < fmax[Section.AFT]
+    assert s.facets[Section.FORE] == pytest.approx(fmax[Section.FORE])
+    # a dead emitter takes its facet with it
+    for m in s.hull.in_section(Section.AFT):
+        if m.part == PartId.SHIELD:
+            m.hp = 0
+    world.step()
+    assert set(s.facets) == {Section.FORE}
+
+
 # ---- autopilot ----------------------------------------------------------------
 
 def test_stop_distance_and_brake_speed_agree():
@@ -655,7 +704,7 @@ def _shot_after_sidestep(world, step_m, shield=0.0):
     hull0 = v.last_hit
     v.pos = V.add(v.pos, V.mul(s.frame.right, step_m))
     for _ in range(int(1500 / (S.LASER_BOLT_SPEED * S.TICK)) + 4):
-        v.shield = shield
+        v.facets = {SH.Section.FORE: shield} if shield else {}   # (a Vex has no emitters)
         world.step()
     assert not [b for b in world.bolts.values() if b.owner == pid and b.target]
     return v, v.last_hit != hull0
@@ -1620,7 +1669,7 @@ def test_lasers_gimbal_onto_the_selected_target(world):
     assert [e for e in events(world.drain(pid), EventKind.HIT) if e.a == v.id]
     # beyond the gimbal the selected target is missed too
     world.bolts.clear()
-    v.pos = ahead(s, 800, right=800 * math.tan(math.radians(25)))
+    v.pos = ahead(s, 800, right=800 * math.tan(math.radians(55)))
     laser.cooldown = 0
     world._fire(s, laser)
     assert all(b.target == 0 for b in world.bolts.values())

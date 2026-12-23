@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.16
+# ExpanCE wire protocol, version 1.17
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -30,6 +30,7 @@ here and lands in both repos together.
 | 1.14 | Saved sign-in without sending secrets again: TOKENS carries a session ID (8 bytes) and a key (32 bytes); HELLO names the ID only, the server answers CHALLENGE (0x86, a nonce) and the client proves it holds the key with PROOF (0x04, an HMAC-SHA256). The provider's refresh token is no longer sent to the client |
 | 1.15 | MARKET also answers TRADE in space: `station` 0xFF, the hold's capacity and mass, and one row per item in the hold (prices 0), for the client's hold view; station modules include the launchers (rocket pod, torpedo tube, dart rack) |
 | 1.16 | ACTION 11 asks for the film of the battle the pilot was just in: a battle over is offered to its pilots (a MESSAGE) for 30 s, and filmed only if one of them asks |
+| 1.17 | Engaging and combat modes: ACTION 2 engages (locks the next contact and follows it) or disengages; ACTIONs 12–14 pick the combat mode (ATK Z80, ATK eZ80, DEFENSE); steering and speed keys no longer end follow mode; STATUS `flags2` 0x04 engaged and bits 3–4 the mode; `weapon_sel` 0xFF while ATK eZ80 finds nothing bearing. Every weapon's arc is 45° (67.5° on a dorsal or ventral mount); each shield emitter's section is a facet covering the hits nearest it |
 
 ## Transport
 
@@ -120,7 +121,7 @@ ACTION codes:
 | code | action |
 |---|---|
 | 1 | next weapon group |
-| 2 | next target |
+| 2 | engage: lock the next contact and follow it, or (engaged) disengage (below) |
 | 3 | toggle camera (first / third person) |
 | 4 | all stop: set speed 0, drop out of warp, cancel the course |
 | 5 | speed up: next step of the sublight speed ladder, or warp factor +0.1 while in warp |
@@ -130,6 +131,9 @@ ACTION codes:
 | 9 | dock / orbit: dock at a station in range, else orbit a planet in range; in orbit, leave it (below) |
 | 10 | fire at will at the locked target (below) |
 | 11 | film the battle just over (below) |
+| 12 | combat mode ATK Z80 (below) |
+| 13 | combat mode ATK eZ80 |
+| 14 | combat mode DEFENSE |
 
 **Battle films** (where the server makes them): when a battle a pilot
 fought in is over, each of its pilots gets a system MESSAGE, "Battle over:
@@ -149,9 +153,17 @@ in warp.
 **Firing arcs.** A weapon fires out of its section's mount: fore along the
 nose, aft behind, port to the left, starboard to the right, dorsal up and
 ventral down. It engages a target only within its arc (half-angle about
-that axis): pulse laser 20°, burst laser 25°, beam laser 12°, plasma cannon
-15°, disruptor bank 20°, rocket pod 30°, torpedo tube 20°, dart rack 40°.
-Guided rounds turn toward their target after launch.
+that axis): 45° for every weapon (a 90° cone), and 67.5° (a 135° cone) on a
+dorsal or ventral mount. Guided rounds turn toward their target after
+launch.
+
+**Shields.** Each section with a working shield emitter is a facet of the
+shield; emitters in the same section pool into one. A hit is taken by the
+facet whose section faces nearest the direction it came from: one emitter
+covers the whole ship, two split it in half, and so on, up to six. Each
+facet charges from its own emitters, and a hit drains only the facet it
+struck (what it cannot soak reaches the hull). STATUS `shields` is all the
+facets together.
 
 **Fire at will** (ACTION 10) needs a locked hostile target and takes 5 PU
 from the capacitor (refused with a MESSAGE otherwise). Every weapon that is
@@ -184,10 +196,30 @@ inside the selected weapon's full-damage range: 80 % of it, 800 m to 2 km
 (1.5 km with a launcher selected; it changes when the weapon group does).
 It never arrives; it needs the ship's sensors above 50 % effectiveness
 (refused with a MESSAGE otherwise). STATUS shows it as an autopilot course
-(flag 0x04) and VIEW `turn` is 0. It ends, with a MESSAGE, on pitch, yaw,
-roll, speed or warp inputs, ACTION 4 or 8, a COURSE, a lost or changed lock
-(TARGET without 0x02 included), or sensors falling to 50 % or below.
-ACTION 2 (next target) during follow moves follow to the new lock.
+(flag 0x04) and as engaged (`flags2` 0x04). Steering stays the pilot's:
+held pitch, yaw or roll overrides the turn, and the autopilot turns back
+when it is let go (VIEW `turn` is the pilot's rate). The speed keys and
+ACTION 4 take the throttle (the ship stops pacing the target but stays
+engaged). It ends, with a MESSAGE, on ACTION 2 again, warp, ACTION 8, a
+COURSE, a lost or changed lock (TARGET without 0x02 included), or sensors
+falling to 50 % or below; the lock stays.
+
+**Engaging** (ACTION 2, the client's X,T,θ,n): not engaged, it locks the
+next contact (the nearest first, then the next nearest after the current
+lock) and follows it as TARGET 0x02 does; engaged, it disengages and keeps
+the lock. The combat mode (ACTIONs 12–14, kept until changed; ATK Z80 to
+start with) decides how the ship turns while engaged:
+
+- **ATK Z80** (0): the selected weapon group's mount toward the target, as above.
+- **ATK eZ80** (1): the pilot steers. Each tick the server selects the
+  strongest weapon with the target in its arc and reach (bolt damage, or
+  the loaded round's warhead), or none (`weapon_sel` 0xFF); fire (controls
+  0x0100) fires every weapon that bears.
+- **DEFENSE** (2): the shield facet with the most charge toward the target
+  (with no shield up, the section with the most armour and structure
+  left); it keeps a facing until another is a quarter stronger.
+
+STATUS `flags2` bits 3–4 carry the mode.
 
 ACTION 9 (the client's [y=]) is the only way to dock; nothing docks by
 itself. Within a station's ring + 600 m and out of warp, it sets the speed to
@@ -435,7 +467,8 @@ u8    shields       // 0..100 % of the shield pool, 255 = no shield emitter
 u8    hull          // overall integrity 0..100 (keel + section structure); 0 = destroyed
 6 × { u8 structure, u8 armor, u8 heat }   // per section: structure % and armor %
                     // of design maximum; heat 0..250, above 100 = overheating
-u8    weapon_sel    // index into weapons of the selected group, 0xFF = none
+u8    weapon_sel    // index into weapons of the selected group, 0xFF = none (no
+                    // weapons, or ATK eZ80 with nothing bearing)
 u8    nweapons      // at most 8
 nweapons × { u8 part_id, u8 section, u8 state, u8 ammo, u8 ready, u16 reserve }
                     // state 0 ok, 1 damaged, 2 offline, 3 overheated;
@@ -447,7 +480,8 @@ u32   target_range  // m
 u8    target_hull   // 0..100
 u32   credits
 u8    flags2        // 0x01 power failure (everything down, below), 0x02 a fire-at-will
-                    // volley is under way
+                    // volley is under way, 0x04 engaged (ACTION 2), bits 3-4 the
+                    // combat mode (0 ATK Z80, 1 ATK eZ80, 2 DEFENSE)
 ```
 
 Selecting a weapon group selects every weapon with the same `part_id`. Fire

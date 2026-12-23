@@ -16,7 +16,7 @@ from typing import ClassVar
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 16
+PROTO_MINOR = 17
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = 10
@@ -140,7 +140,7 @@ class Controls(IntFlag):
 
 class Action(IntEnum):
     NEXT_WEAPON = 1
-    NEXT_TARGET = 2
+    ENGAGE = 2           # X,T,θ,n: lock the next contact and engage it, or disengage
     TOGGLE_CAMERA = 3
     ALL_STOP = 4
     SPEED_UP = 5
@@ -150,6 +150,9 @@ class Action(IntEnum):
     DOCK_ORBIT = 9
     FIRE_AT_WILL = 10
     FILM_BATTLE = 11
+    MODE_ATK_Z80 = 12    # combat modes (kept; used while engaged)
+    MODE_ATK_EZ80 = 13
+    MODE_DEFENSE = 14
 
 
 class System(IntEnum):
@@ -211,6 +214,11 @@ class StatusFlags2(IntFlag):
     NONE = 0
     BLACKOUT = 0x01      # out of power: every system down until the capacitor is at 25 %
     SALVO = 0x02         # fire at will under way
+    ENGAGED = 0x04       # locked and following (X,T,θ,n)
+    MODE = 0x18          # combat mode, bits 3-4 (>> MODE_SHIFT): 0 ATK Z80, 1 ATK eZ80, 2 DEFENSE
+
+
+MODE_SHIFT = 3           # StatusFlags2.MODE's low bit
 
 
 class WelcomeFlags(IntFlag):

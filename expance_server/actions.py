@@ -8,7 +8,8 @@ reference to it in tech.py / ships.py.
 
 Firing arcs: a weapon aims inside a cone (its tech's ``arc``, a half-angle)
 about the facing of the section it is mounted in: fore guns forward, port
-guns to port, dorsal guns up, and so on (:func:`mount_axis`).
+guns to port, dorsal guns up, and so on (:func:`mount_axis`). Dorsal and
+ventral mounts see a wider cone (:func:`mount_arc`).
 """
 from __future__ import annotations
 
@@ -20,6 +21,8 @@ from . import vec as V
 if TYPE_CHECKING:                                   # pragma: no cover
     from .sim import Ship, Sim, Weapon
 
+WEAPON_ARC = 45.0         # deg: every weapon's half-angle (a 90 deg cone) ...
+VERTICAL_ARC = 1.5        # ... x this on a dorsal or ventral mount (67.5: a 135 deg cone)
 ASSIST_DEG = 2.5          # an unlocked shot still finds a hostile this close to the facing
 SALVO_TICKS = 2           # fire at will: a round (or shot) every this many ticks
 PLASMA_BURN = 0.3         # of a plasma bolt's damage is blast; it also leaves heat:
@@ -43,9 +46,17 @@ def off_axis(sim: Sim, s: Ship, section: int, o: Ship) -> tuple[float, float]:
     return V.length(rel), math.degrees(V.angle_between(mount_axis(s.frame, section), rel))
 
 
+def mount_arc(section: int, arc: float) -> float:
+    """A weapon's half-angle on a mount in `section`: the dorsal and
+    ventral mounts (sections 4, 5) see VERTICAL_ARC times wider."""
+    return arc * VERTICAL_ARC if section in (4, 5) else arc
+
+
 def in_arc(sim: Sim, s: Ship, section: int, arc: float, o: Ship | None,
            reach: float = math.inf) -> bool:
-    """Is o inside a weapon's arc (and within `reach`)? Its silhouette counts."""
+    """Is o inside a weapon's arc (`arc` as the tech gives it; the mount
+    widens it, mount_arc) and within `reach`? Its silhouette counts."""
+    arc = mount_arc(section, arc)
     if o is None or not o.in_space or not sim.near(s, o.sx, o.sy):
         return False
     d, ang = off_axis(sim, s, section, o)
@@ -224,6 +235,7 @@ def hit_warhead(sim: Sim, target: Ship, from_world: V.Vec, mun, amount: float, a
                                                  explosive=mun.explosive * amount), attacker, name)
 
 
-__all__ = ["ASSIST_DEG", "SALVO_TICKS", "SECTION_AXES", "can_engage", "emit_bolt",
+__all__ = ["ASSIST_DEG", "SALVO_TICKS", "SECTION_AXES", "VERTICAL_ARC", "WEAPON_ARC",
+           "can_engage", "emit_bolt",
            "fire_emitter", "fire_launcher", "hit_disruptor", "hit_laser", "hit_plasma",
-           "hit_warhead", "in_arc", "launch_round", "mount_axis", "off_axis", "weapon_reach"]
+           "hit_warhead", "in_arc", "launch_round", "mount_arc", "mount_axis", "off_axis", "weapon_reach"]

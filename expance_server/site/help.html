@@ -143,7 +143,8 @@
           <tr><td><kbd>del</kbd></td><td>All stop (also drops warp and cancels the autopilot).</td></tr>
           <tr><td><kbd>2nd</kbd></td><td>Fire the selected weapon group (hold to keep firing). After you come back from another screen, release it once first, so a key held on a menu never fires.</td></tr>
           <tr><td><kbd>mode</kbd></td><td>Next weapon group.</td></tr>
-          <tr><td><kbd>X,T,θ,n</kbd></td><td>Next target, nearest first.</td></tr>
+          <tr><td><kbd>X,T,θ,n</kbd></td><td><strong>Engage</strong>: lock the next contact (nearest first) and follow it in the combat mode. Press again to disengage; the lock stays. See <a href="#weapons-engage">Engaging</a>.</td></tr>
+          <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></td><td><strong>Combat mode</strong> while engaged: ATK Z80, ATK eZ80 or DEFENSE. It is kept until you change it.</td></tr>
           <tr><td><kbd>sto→</kbd></td><td><strong>Film the battle</strong> you were just in: after a fight ends you have 30 seconds to ask, and the film appears under the map on the World Map page a few minutes later. Battles nobody asks for are not kept.</td></tr>
           <tr><td><kbd>alpha</kbd></td><td><strong>Fire at will</strong>: every weapon that has your locked target in its arc empties at it (see <a href="#weapons-aim">Aiming and firing</a>).</td></tr>
           <tr><td><kbd>zoom</kbd></td><td>Switch between the chase camera and the cockpit.</td></tr>
@@ -246,7 +247,7 @@
         <ul>
           <li><kbd>alpha</kbd> locks the ship as your target.</li>
           <li><kbd>enter</kbd> sets an <strong>intercept</strong>: the autopilot chases it and holds 2.5 km off, matching its speed.</li>
-          <li><kbd>X,T,θ,n</kbd> <strong>follows</strong> it: your ship keeps it inside the selected weapon's firing arc, close enough for full damage. Steering or a speed key ends it; in flight, <kbd>X,T,θ,n</kbd> moves it to the next contact. Following needs your sensors above 50 % power.</li>
+          <li><kbd>X,T,θ,n</kbd> <strong>engages</strong> it: your ship follows it in the combat mode, close enough for full damage (see <a href="#weapons-engage">Engaging</a>). Engaging needs your sensors above 50 % power.</li>
         </ul>
         <p>Your contact range is 50 km, plus 1 light-second for each sensor array, scaled by the sensor power level. Stations in your sector are always shown.</p>
 
@@ -300,7 +301,15 @@
       <!-- ============================================================ 7 -->
       <section class="part" id="weapons" aria-labelledby="weapons-h">
         <header><h2 id="weapons-h">Weapons</h2><span>07</span></header>
-        <p>Weapons fire out of their section: fore along the nose, port to the left, starboard to the right, dorsal up, ventral down. Each one only engages within its <strong>arc</strong>, a cone about that direction.</p>
+        <p>Weapons fire out of their section: fore along the nose, port to the left, starboard to the right, dorsal up, ventral down. Each one only engages within its <strong>arc</strong>, a cone about that direction: 45° either side of it (a 90° cone) for every weapon, and 67.5° (a 135° cone) on a dorsal or ventral mount.</p>
+
+        <h3 id="weapons-engage">Engaging</h3>
+        <p><kbd>X,T,θ,n</kbd> in flight locks the next contact and engages it: the autopilot follows it inside the selected weapon's full-damage range, turning no faster than your ship can. Press it again to disengage; the lock stays, and the next press engages the next contact. Steering is still yours: holding an arrow or <kbd>4</kbd> <kbd>6</kbd> overrides the turn, and the autopilot comes back round when you let go. <kbd>+</kbd> <kbd>−</kbd> and <kbd>del</kbd> take the throttle without letting go. Warp, a course or your sensors falling to 50 % disengage. The HUD shows the mode while you are engaged:</p>
+        <ul>
+          <li><kbd>1</kbd> <strong>ATK Z80</strong> turns the ship to bring the selected weapon group to bear: the nose for a fore gun, a side or the back for side and aft mounts.</li>
+          <li><kbd>2</kbd> <strong>ATK eZ80</strong> leaves the steering to you. The strongest weapon with the target in its arc is selected for you, or none when nothing bears, and <kbd>2nd</kbd> fires every weapon that bears.</li>
+          <li><kbd>3</kbd> <strong>DEFENSE</strong> turns the strongest shield facet toward the enemy (with no shield up, the section with the most armor and structure left). It switches facets only when another is clearly stronger.</li>
+        </ul>
 
         <h3 id="weapons-energy">Energy weapons</h3>
         <p>Energy weapons need no ammunition: each shot takes a charge from the capacitor and adds heat to the weapon's own section. Damage is full out to the first range and falls off linearly to the second. The volley is how many shots fire at will fires.</p>
@@ -363,12 +372,13 @@
       <!-- ============================================================ 9 -->
       <section class="part" id="shields" aria-labelledby="shields-h">
         <header><h2 id="shields-h">Shields</h2><span>09</span></header>
-        <p>A shield is a pool of points in front of the whole ship. While it has points, it soaks <strong>every kind</strong> of damage from <strong>any direction</strong> before armor, heat or structure come into it. When the pool runs out, the rest of that hit goes through. All the emitters on a ship add up to one pool.</p>
+        <p>A shield is a pool of points in front of the hull. While it has points, it soaks <strong>every kind</strong> of damage before armor, heat or structure come into it. When the pool runs out, the rest of that hit goes through.</p>
+        <p>Each section with an emitter is a <strong>facet</strong> of the shield, and emitters in the same section pool into one. A hit is taken by the facet whose section faces nearest the direction it came from. One emitter covers the whole ship; two split it in half (fore and aft: the front half and the back half); and so on, up to six, one per section. Each facet charges from its own emitters, and a hit drains only the facet it struck, so turn a fresh facet toward the enemy (DEFENSE mode does it for you). The HUD shows all the facets together.</p>
         {{table:shields}}
         <ul>
-          <li><strong>Recharge</strong> starts 2 seconds after the last hit, at the emitters' combined rate times the shield power level. A shield draws its full power only while it is recharging, and a tenth of that while full.</li>
+          <li><strong>Recharge</strong> starts 2 seconds after the last hit, each facet at its own emitters' rate times the shield power level. A shield draws its full power only while it is recharging, and a tenth of that while full.</li>
           <li><strong>Disruptors</strong> are the exception: half of every disruptor bolt passes straight through the shield.</li>
-          <li>Emitters are modules: one below half its hit points gives half its pool, and a lost emitter takes its share of the pool with it. Mount them where they are least likely to be hit.</li>
+          <li>Emitters are modules: one below half its hit points gives half its pool, and a lost emitter takes its share of the pool with it (and its facet, if it was the section's only one). Mount them where they are least likely to be hit.</li>
           <li>A <strong>power failure</strong> collapses the shield to zero. Docking refills it.</li>
           <li>The <strong>light shield</strong> is sold only on a station's Supplies screen, and fitted into your first free slot as soon as you buy it. It is weak on purpose: it stops about one pulse-laser hit, not a fight.</li>
         </ul>

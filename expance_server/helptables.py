@@ -93,6 +93,12 @@ def parts() -> str:
                   wrap=(6,))
 
 
+def _arc(arc: float) -> str:
+    """A weapon's half-angle, and its wider one on a dorsal/ventral mount."""
+    from .actions import mount_arc
+    return f"{num(arc)}° ({num(mount_arc(4, arc))}° dorsal/ventral)"
+
+
 def energy_weapons() -> str:
     rows = []
     for p in sorted(PARTS.values(), key=lambda p: p.cost):
@@ -103,7 +109,7 @@ def energy_weapons() -> str:
                      f"{num(t.damage)} → {num(t.damage_far)}",
                      f"{km(t.full)} / {km(t.range)}", f"{num(t.cooldown / 10)} s",
                      num(t.energy), num(t.heat), f"{num(t.speed / 1000)} km/s",
-                     f"{num(t.arc)}°", str(t.bank)])
+                     _arc(t.arc), str(t.bank)])
     return _table(["Weapon", "Damage type", "Damage (close → far)", "Full damage to / max range",
                    "Cooldown", "PU a shot", "Heat a shot", "Bolt speed", "Arc", "Volley"], rows,
                   wrap=(1,))
@@ -117,7 +123,7 @@ def launchers() -> str:
             continue
         rounds = ", ".join(ITEMS[m.item].name for m in MUNITIONS.values() if m.family == t.family)
         rows.append([f"<strong>{escape(p.name)}</strong>", escape(rounds), str(t.mag),
-                     f"{num(t.reload / 10)} s", f"{num(t.cooldown / 10)} s", f"{num(t.arc)}°"])
+                     f"{num(t.reload / 10)} s", f"{num(t.cooldown / 10)} s", _arc(t.arc)])
     return _table(["Launcher", "Fires", "Magazine", "Reload a round (from the hold)",
                    "Between launches", "Arc"], rows, wrap=(1,))
 

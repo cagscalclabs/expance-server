@@ -46,7 +46,7 @@ from expance_server.protocol import Action, Controls  # noqa: E402
 CTRL = {"up": Controls.PITCH_UP, "down": Controls.PITCH_DOWN, "left": Controls.YAW_LEFT,
         "right": Controls.YAW_RIGHT, "rolll": Controls.ROLL_LEFT, "rollr": Controls.ROLL_RIGHT,
         "fire": Controls.FIRE}
-ACTIONS = {"weapon": Action.NEXT_WEAPON, "target": Action.NEXT_TARGET,
+ACTIONS = {"weapon": Action.NEXT_WEAPON, "target": Action.ENGAGE,
            "camera": Action.TOGGLE_CAMERA, "allstop": Action.ALL_STOP,
            "+": Action.SPEED_UP, "-": Action.SPEED_DOWN, "warp": Action.WARP,
            "cancel": Action.CANCEL_COURSE, "dock": Action.DOCK_ORBIT}

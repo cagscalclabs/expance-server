@@ -127,7 +127,7 @@ def main() -> None:
             print(f"asset {tag}: {why or 'ok'}")
     ship = sim.launch(pid, SH.TEMPLATES[a.template].design)
     ship.third_person = not a.first
-    sim.action(pid, P.Action.NEXT_TARGET)
+    sim._cycle_target(ship)   # a plain lock (ENGAGE would follow too)
     for t in range(a.ticks):
         # fly toward the drone and shoot
         if t < 3:
@@ -149,7 +149,7 @@ def main() -> None:
             if t == 80:
                 sim.action(pid, P.Action.NEXT_WEAPON)
         else:
-            sim.action(pid, P.Action.NEXT_TARGET)
+            sim._cycle_target(ship)   # a plain lock (ENGAGE would follow too)
         sim.set_input(pid, t & 255, int(c))
         sim.step()
         if t % a.every == 0 or t == a.ticks - 1:

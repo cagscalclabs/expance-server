@@ -139,10 +139,7 @@ capacitor per shot. A capacitor buffers the difference.
   enemy (a Vex hostile to you, or a player who hit you in the last 60 s) or
   neutral. [alpha] locks the selected ship (TARGET); [enter] sets an
   **intercept**: the autopilot chases it and stops 2.5 km off, matching its
-  speed; [X,T,θ,n] locks it and **follows** it, keeping it in the selected
-  weapon's firing arc and inside its full-damage range (80 % of it, 800 m to
-  2 km; 1.5 km for a launcher); in flight, [X,T,θ,n] (next target) moves
-  follow to the next contact;
+  speed; [X,T,θ,n] locks it and **engages** it (below);
 - the sensor power level, and [2nd] for a LONGSCAN. Its radius is 1 sector,
   2 with sensors at ≥ 50 % power, and 3 with a sensor array fitted.
 
@@ -154,14 +151,14 @@ Pressing [graph] or [trace] again goes back to the space view.
 ## Combat
 
 [2nd] fires the selected weapon **group** (every weapon of that type; rocket
-pods alternate), [mode] cycles groups, [X,T,θ,n] cycles targets (nearest
-first) and [alpha] orders **fire at will**: 5 PU from the capacitor, and
+pods alternate), [mode] cycles groups, [X,T,θ,n] **engages** (below) and
+[alpha] orders **fire at will**: 5 PU from the capacitor, and
 every weapon with the locked hostile in its arc empties at it (a launcher
 its magazine, an energy weapon its volley). After a screen change [2nd]
 fires only once it has been released, so a key pressed on a menu never
 fires. Each weapon fires out of its section's mount (fore, aft, port,
-starboard, dorsal, ventral) and engages only within its arc: 12–40°
-depending on the weapon (SHIPS.md). Laser mounts swivel within the arc onto
+starboard, dorsal, ventral) and engages only within its arc: 45° either
+side for every weapon, 67.5° on a dorsal or ventral mount (SHIPS.md). Laser mounts swivel within the arc onto
 the selected target (other ships get a 2.5° aim assist). Lasers fire a bolt from the mount (the nose for fore lasers, the
 hull side for the others) with a small aim assist; it flies at 2 km/s (pulse),
 aimed where the target will be (lead), and bends only 1°/s after launch. It
@@ -169,7 +166,7 @@ hits if its path passes within the target's radius + 4 m, so a target that
 jinks hard enough while the bolt is in flight makes it miss. Each shot needs 4 PU of capacitor.
 Rockets are slower (up to about 600 m/s). A pod fires from its 4-round
 magazine and reloads one round every 3 s from the cargo hold, until the hold
-runs out. Rockets home on the selected target if it is within the pod's 30°
+runs out. Rockets home on the selected target if it is within the pod's
 arc (otherwise the nearest hostile in it). Launchers fire only rounds of
 their own family (rocket pods: homing or salvo rockets; torpedo tubes:
 torpedoes or heavy torpedoes; dart racks: darts), chosen per launcher on
@@ -244,6 +241,27 @@ SHIPS.md.
   off its nose (half laser rate, 75% speed, half as likely to evade, no
   rockets, no bounty), and a new one 20 s
   after a kill.
+
+
+**Engaging.** [X,T,θ,n] locks the next contact (nearest first) and engages
+it: the autopilot follows it at the selected weapon's full-damage range
+(80 % of it, 800 m to 2 km; 1.5 km for a launcher), turning no faster than
+the ship can. Again, it disengages and keeps the lock. Engaged, steering
+stays the pilot's (held keys override the turn) and the speed keys take the
+throttle without letting go; warp, a course, a new lock or sensors at 50 %
+end it. Keys 1–3 pick the **combat mode**, kept between engagements:
+**ATK Z80** turns the selected weapon's mount onto the target's lead point;
+**ATK eZ80** leaves the steering to the pilot, selects the strongest weapon
+that bears each tick (or none) and fires all that bear; **DEFENSE** turns
+the shield facet with the most charge toward the target (no shield up: the
+section with the most armour and structure), holding a facing until another
+is a quarter stronger. The HUD shows the mode while engaged.
+
+**Shield facets.** Each section with a working emitter is a facet; emitters
+in one section pool. A hit goes to the facet whose section axis is nearest
+its direction (ties to the stronger), so one emitter covers the ship and two
+split it in half. Facets charge from their own emitters; `Ship.shield` is
+their total (setting it shares a total out by the facets' pools).
 
 ## Credits
 

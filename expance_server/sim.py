@@ -178,7 +178,7 @@ DEATH_SCALE = 2.2                 # x the ship's radius
 ROCKET_TURN_DEG = _POD.turn               # deg/s homing
 ROCKET_FUSE = _POD.fuse                   # m proximity fuse (+ target radius)
 ROCKET_LOCK_RANGE = _POD.lock_range
-ROCKET_LOCK_CONE_DEG = LAUNCHERS[PartId.ROCKET_POD].arc   # the pod's arc
+ROCKET_LOCK_CONE_DEG = 30.0   # Vex launch a rocket only this near the nose (firing discipline; the pod's arc is wider)
 ROCKET_DAMAGE = Damage(thermal=0.0, kinetic=_POD.kinetic, explosive=_POD.explosive)
 ROCKET_TRAIL = 6                  # exhaust puffs: the rocket's last positions
 
@@ -264,6 +264,11 @@ FOLLOW_FULL_SHARE = 0.8           # this share of the selected emitter's full-da
 FOLLOW_DIST_LAUNCHER = 1500.0     # m: with a launcher selected
 FOLLOW_K = 0.5                    # 1/s: m/s of closing speed per m off that distance
 FOLLOW_SENSORS = 0.5              # follow mode needs sensors above this effectiveness
+# combat modes while engaged (X,T,θ,n locks and follows; keys 1-3 pick the mode)
+ATK_Z80, ATK_EZ80, DEFENSE = 0, 1, 2  # turn the selected weapon to bear / pilot steers and
+#                                     the guns that bear are selected / strongest shield to the foe
+COMBAT_MODES = ("ATK Z80", "ATK eZ80", "DEFENSE")
+GUARD_KEEP = 0.8                  # DEFENSE keeps its facing until another is this much stronger
 CONTACTS_EVERY = 5                # ticks
 TARGET_RANGE = 30000.0
 DRAW_SHIP_RANGE = 200_000.0       # m: farther ships are not drawn
@@ -359,7 +364,9 @@ class Course:
     pos: V.Vec             # target point in its sector
     stop: float            # m short of pos
     ship: int = 0          # intercept: the ship followed (pos tracks it), else 0
-    follow: bool = False   # follow mode: stay on `ship` (never arrives), sublight only
+    follow: bool = False   # engaged (follow mode): stay on `ship` (never arrives), sublight only
+    manual: bool = False   # engaged: the pilot's speed keys took the throttle (set_speed)
+    guard: int = -1        # engaged, DEFENSE: the section kept toward the enemy
 
 
 @dataclass
@@ -394,7 +401,10 @@ class Ship:
     warp: bool = False
     warp_set: float = WARP_MIN
     capacitor: float = 0.0
-    shield: float = 0.0
+    # shield charge per facet: each section with a working emitter is a
+    # facet, covering the hits nearest its axis (see facet_for); `shield`
+    # is their total
+    facets: dict[int, float] = field(default_factory=dict)
     shield_cd: int = 0
     levels: list[int] = field(default_factory=lambda: [LEVEL_MAX] * NSYS)
     req: list[float] = field(default_factory=lambda: [0.0] * NSYS)   # PU/s asked
@@ -412,6 +422,8 @@ class Ship:
     lead: float = 0.0      # s the client's timeline is ahead of what was applied
     weapons: list[Weapon] = field(default_factory=list)
     weapon_sel: int = 0
+    weapon_none: bool = False   # ATK eZ80: nothing bears, nothing selected (STATUS 0xFF)
+    combat_mode: int = 0        # ATK_Z80 / ATK_EZ80 / DEFENSE (kept between engagements)
     loadout: dict[tuple[int, int], int] = field(default_factory=dict)  # (sec, slot) -> munition
     target: int = 0
     third_person: bool = True
@@ -466,6 +478,42 @@ class Ship:
     @property
     def speed(self) -> float:
         return V.length(self.vel)
+
+    def facet_max(self) -> dict[int, float]:
+        """Section -> shield pool of its working emitters, each scaled by
+        its module's condition. Emitters in one section make one facet."""
+        out: dict[int, float] = {}
+        for part in SHIELDS:
+            for m in self.hull.working(part):
+                if m.efficiency > 0:
+                    out[m.section] = out.get(m.section, 0.0) + m.tech.pool * m.efficiency
+        return out
+
+    @property
+    def shield(self) -> float:
+        return sum(self.facets.values())
+
+    @shield.setter
+    def shield(self, value: float) -> None:
+        """Set the total charge, shared across the facets by their pools."""
+        fmax = self.facet_max()
+        total = sum(fmax.values())
+        self.facets = {sec: max(0.0, value) * m / total for sec, m in fmax.items()} \
+            if total > 0 else {}
+
+    def facet_for(self, body_dir: V.Vec, fmax: dict[int, float] | None = None) -> int | None:
+        """The facet covering a hit from body direction `body_dir` (toward
+        the source): the facet whose section axis is nearest it. One facet
+        covers the whole ship, two split it in half, and so on up to six.
+        Ties (a hit square between two facets) go to the stronger."""
+        fmax = self.facet_max() if fmax is None else fmax
+        best, key = None, None
+        for sec in set(fmax) | set(self.facets):
+            ax = A.SECTION_AXES[sec]
+            k = (round(V.dot(ax, body_dir), 6), self.facets.get(sec, 0.0))
+            if key is None or k > key:
+                best, key = sec, k
+        return best
 
     def eff(self, system: int) -> float:
         """0..1 power the system actually gets (level x brownout)."""
@@ -1264,15 +1312,16 @@ class Sim:
         s.held = 0.0
         s.seq = seq
         s.controls = controls & Controls.ALL
-        if s.controls & 0x3F and s.course is not None:
-            self._cancel_course(s, ("Follow" if s.course.follow else "Autopilot")
-                                + " off: manual control.")
+        if s.controls & 0x3F and s.course is not None and not s.course.follow:
+            self._cancel_course(s, "Autopilot off: manual control.")
 
     def _cancel_course(self, s: Ship, text: str | None = None) -> None:
         if s.course is None:
             return
         if text is None and s.course.follow:
-            text = "Follow off."             # (a speed key, warp, ...)
+            text = "Disengaged."             # (warp, a course, ...)
+        if s.course.follow:
+            s.weapon_none = False
         s.course = None
         if s.ap_warp is not None and s.warp:
             s.warp = False
@@ -1288,6 +1337,7 @@ class Sim:
             return
         if action == Action.NEXT_WEAPON and s.weapons:
             # weapon *groups*: jump to the next weapon of a different type
+            s.weapon_none = False
             cur = s.weapons[s.weapon_sel % len(s.weapons)].part
             n = len(s.weapons)
             for k in range(1, n + 1):
@@ -1295,21 +1345,41 @@ class Sim:
                 if s.weapons[j].part != cur:
                     s.weapon_sel = j
                     break
-        elif action == Action.NEXT_TARGET:
-            following = s.course is not None and s.course.follow
-            self._cycle_target(s)
-            if following and s.target:        # follow moves to the new lock
-                self.set_target(s.id, s.target, follow=True)
-            elif following:
-                self._cancel_course(s, "Follow off: no contacts.")
+        elif action == Action.ENGAGE:
+            # X,T,θ,n: engaged, it lets go (the lock stays); else it locks
+            # the next contact and engages it in the current combat mode
+            if s.course is not None and s.course.follow:
+                self._cancel_course(s, "Disengaged.")
+            else:
+                self._cycle_target(s)
+                if s.target:
+                    self.set_target(s.id, s.target, follow=True)
+                else:
+                    self.send(s.id, P.Msg(Channel.SYSTEM, "No contacts to engage."))
+        elif action in (Action.MODE_ATK_Z80, Action.MODE_ATK_EZ80, Action.MODE_DEFENSE):
+            s.combat_mode = action - Action.MODE_ATK_Z80
+            s.weapon_none = False
+            if s.course is not None and s.course.follow:
+                s.course.guard = -1
+            self.send(s.id, P.Msg(Channel.SYSTEM, f"Mode {COMBAT_MODES[s.combat_mode]}."))
         elif action == Action.TOGGLE_CAMERA:
             s.third_person = not s.third_person
+        elif action == Action.ALL_STOP and s.course is not None and s.course.follow:
+            s.course.manual, s.set_speed = True, 0.0     # engaged: hold station, still on it
         elif action == Action.ALL_STOP:
             self._leave_orbit(s)
             s.course = None
             s.ap_warp = None
             s.set_speed = 0.0
             self._drop_warp(s, WarpDrop.PILOT)
+        elif action in (Action.SPEED_UP, Action.SPEED_DOWN) and not s.warp \
+                and s.course is not None and s.course.follow:
+            # engaged: the speed keys take the throttle, the lock and the
+            # turning stay
+            c = s.course
+            if not c.manual:
+                c.manual, s.set_speed = True, min(s.speed, self.sublight_cap(s))
+            s.set_speed = ladder_step(s.set_speed, action == Action.SPEED_UP, self.sublight_cap(s))
         elif action in (Action.SPEED_UP, Action.SPEED_DOWN):
             self._cancel_course(s)
             self._leave_orbit(s)
@@ -1539,12 +1609,12 @@ class Sim:
         s.target = t.id
         if not (intercept or follow):
             return True
-        what = "Follow" if follow else "Intercept"
+        what = "Engage" if follow else "Intercept"
         if s.docked is not None:
             self.send(pid, P.Msg(Channel.SYSTEM, f"{what} refused: docked. Undock first."))
             return False
         if follow and s.eff(System.SENSORS) <= FOLLOW_SENSORS:
-            self.send(pid, P.Msg(Channel.SYSTEM, "Follow refused: sensors below 50 %."))
+            self.send(pid, P.Msg(Channel.SYSTEM, "Engage refused: sensors below 50 %."))
             return False
         self._leave_orbit(s)
         if follow:
@@ -1552,7 +1622,9 @@ class Sim:
                 self._drop_warp(s, WarpDrop.AUTOPILOT)
             s.course = Course(t.sx, t.sy, 0xFF, t.pos, self.follow_dist(s), ship=t.id, follow=True)
             s.ap_warp = None
-            self.send(pid, P.Msg(Channel.SYSTEM, f"Following {t.name}."))
+            s.weapon_none = False
+            self.send(pid, P.Msg(Channel.SYSTEM,
+                                 f"Engaged {t.name}: {COMBAT_MODES[s.combat_mode]}."))
             return True
         s.course = Course(t.sx, t.sy, 0xFF, t.pos, INTERCEPT_STOP, ship=t.id)
         self.send(pid, P.Msg(Channel.SYSTEM, f"Intercept course: {t.name}."))
@@ -1680,10 +1752,12 @@ class Sim:
             frac = 0.0 if vt <= 0 and s.speed < 1.0 else \
                 ENGINE_IDLE + (1 - ENGINE_IDLE) * min(1.0, max(vt, 0.0) / rating if rating else 0)
         req[System.ENGINES] = drive * frac
-        smax = self.shield_max(s)
-        emitters = [m.tech for pid in SHIELDS for m in h.by_part.get(pid, ()) if m.hp > 0]
-        req[System.SHIELDS] = sum(e.draw for e in emitters) \
-            * (1.0 if s.shield < smax else SHIELD_HOLD) * lv[System.SHIELDS]
+        fmax = s.facet_max()
+        emitters = [m for pid in SHIELDS for m in h.by_part.get(pid, ()) if m.hp > 0]
+        # an emitter draws in full while its facet charges, else just holds it
+        req[System.SHIELDS] = sum(m.tech.draw * (1.0 if s.facets.get(m.section, 0.0)
+                                                 < fmax.get(m.section, 0.0) else SHIELD_HOLD)
+                                  for m in emitters) * lv[System.SHIELDS]
         req[System.SENSORS] = (SENSOR_BASE_DRAW + SENSOR_ARRAY_DRAW * len(h.working(PartId.SENSOR))) \
             * lv[System.SENSORS]
         req[System.WEAPONS] = WEAPON_DRAW * sum(1 for w in s.weapons
@@ -1716,27 +1790,27 @@ class Sim:
             ratio = 0.0
             s.capacitor = 0.0
             s.blackout = True
-            s.shield = 0.0
+            s.facets = {}
             for w in s.weapons:
                 w.salvo = 0
             self.send(s.id, P.Msg(Channel.ALERT, "Power failure: all systems down until the "
                                                   f"capacitor is back at {BLACKOUT_RESTART:.0%}."))
         s.gen, s.req, s.ratio = gen, req, ratio
-        # shields recharge after a quiet spell
+        # shields recharge after a quiet spell, each facet from its own emitters
         if s.shield_cd > 0:
             s.shield_cd -= 1
-        elif s.shield < smax and not s.blackout:
-            s.shield = min(smax, s.shield + sum(e.recharge for e in emitters)
-                           * s.eff(System.SHIELDS) * TICK)
-        s.shield = 0.0 if s.blackout else min(s.shield, smax)
+        elif not s.blackout:
+            k = s.eff(System.SHIELDS) * TICK
+            for m in emitters:
+                sec = m.section
+                if sec in fmax:
+                    s.facets[sec] = min(fmax[sec], s.facets.get(sec, 0.0) + m.tech.recharge * k)
+        s.facets = {} if s.blackout else {sec: min(v, fmax[sec])
+                                           for sec, v in s.facets.items() if sec in fmax}
 
     def shield_max(self, s: Ship) -> float:
         """The emitters' pools, each scaled by its module's condition."""
-        total = 0.0
-        for part in SHIELDS:
-            for m in s.hull.working(part):
-                total += m.tech.pool * m.efficiency
-        return total
+        return sum(s.facet_max().values())
 
     def sensor_range(self, s: Ship) -> float:
         arrays = sum(m.tech.range * m.efficiency for m in s.hull.working(PartId.SENSOR))
@@ -1822,10 +1896,12 @@ class Sim:
             min(255, int(round(self._warp_effective(s) * 10))) if s.warp else 0,
             pct(s.capacitor, h.stats.capacitor), pct(s.shield, smax) if smax else 255,
             0 if s.destroyed else max(1, int(math.ceil(h.integrity * 100))),
-            sections, min(s.weapon_sel, 0xFF) if weapons else 0xFF, weapons,
+            sections, min(s.weapon_sel, 0xFF) if weapons and not s.weapon_none else 0xFF, weapons,
             tid, trange, thull, u32(st.credits if st else 0),
             int((StatusFlags2.BLACKOUT if s.blackout else 0)
-                | (StatusFlags2.SALVO if any(w.salvo > 0 for w in s.weapons) else 0)))
+                | (StatusFlags2.SALVO if any(w.salvo > 0 for w in s.weapons) else 0)
+                | (StatusFlags2.ENGAGED if s.course is not None and s.course.follow else 0)
+                | (s.combat_mode << P.MODE_SHIFT)))
 
     def power_msg(self, pid: int) -> P.Power:
         s = self.ships[pid]
@@ -1871,8 +1947,10 @@ class Sim:
     def manual_turn(self, s: Ship) -> float:
         """The rate (deg/s) the pilot's own steering turns the ship at now,
         or 0 when it is not theirs to steer (docked, orbit, autopilot,
-        destroyed)."""
-        if s.docked is not None or s.orbit is not None or s.course is not None or s.destroyed:
+        destroyed). Engaged, the steering stays theirs: held, it overrides
+        the turn the combat mode makes."""
+        if s.docked is not None or s.orbit is not None or s.destroyed \
+                or (s.course is not None and not s.course.follow):
             return 0.0
         return self._turn_rate(s)
 
@@ -2260,7 +2338,7 @@ class Sim:
         if c.ship:
             t = self.ships.get(c.ship)
             if t is None or not t.in_space or not self.near(s, t.sx, t.sy):
-                self._cancel_course(s, "Follow off: contact lost." if c.follow
+                self._cancel_course(s, "Disengaged: contact lost." if c.follow
                                     else "Intercept: contact lost.")
                 return
             if c.follow:
@@ -2340,26 +2418,40 @@ class Sim:
         return max(FOLLOW_DIST_MIN, min(FOLLOW_DIST, tech.full * FOLLOW_FULL_SHARE))
 
     def _step_follow(self, s: Ship, t: Ship) -> None:
-        """Follow mode: keep the locked ship in the selected weapon's arc
-        (the facing of the section it is mounted in, on its lead point for
-        an energy weapon) rather than on the nose, turning no faster than
-        the ship can, and pace it follow_dist() off along that facing.
-        Needs the lock and sensors above half strength."""
+        """Engaged (follow mode): pace the locked ship follow_dist() off and,
+        by the combat mode, turn to it -- ATK Z80 the selected weapon's
+        mount (on its lead point for an energy weapon), DEFENSE the
+        strongest shield facet; ATK eZ80 leaves the steering to the pilot
+        and selects the strongest weapon that bears (none if none does).
+        Held steering keys override the turn; the speed keys take the
+        throttle (Course.manual). Needs the lock and sensors above half
+        strength; warp ends it."""
         if s.target != t.id:
-            return self._cancel_course(s, "Follow off: lock lost.")
+            return self._cancel_course(s, "Disengaged: lock lost.")
         if s.eff(System.SENSORS) <= FOLLOW_SENSORS:
-            return self._cancel_course(s, "Follow off: sensors below 50 %.")
+            return self._cancel_course(s, "Disengaged: sensors below 50 %.")
         if s.warp:
-            return self._cancel_course(s, "Follow off: warp.")
+            return self._cancel_course(s, "Disengaged: warp.")
         c = s.course
         c.sx, c.sy, c.pos = t.sx, t.sy, t.pos
         rel = self.rel(s, t)
         d = V.length(rel)
         los = V.norm(rel, s.frame.fwd)
+        mode = s.combat_mode
+        if mode == ATK_EZ80:
+            self._select_bearing(s, t)
         sec, speed = self.follow_mount(s)
-        aim = self._lead_dir(rel, t.vel, speed) if speed and d <= LASER_RANGE * 1.5 \
-            else los
-        s.frame.turn_axis_toward(A.SECTION_AXES[sec], aim, math.radians(self._turn_rate(s)) * TICK)
+        if mode == DEFENSE:
+            sec, speed = self._guard_section(s, c), 0.0
+        if mode != ATK_EZ80 and not s.controls & 0x3F:
+            aim = self._lead_dir(rel, t.vel, speed) if speed and d <= LASER_RANGE * 1.5 \
+                else los
+            s.frame.turn_axis_toward(A.SECTION_AXES[sec], aim,
+                                     math.radians(self._turn_rate(s)) * TICK)
+        s.ap_warp = None
+        if c.manual:
+            s.ap_speed = min(s.set_speed, self.sublight_cap(s))
+            return
         # its speed along our heading, plus closing the gap to where it sits
         # follow_dist() off the mount (it changes with the selected weapon);
         # ease off while the mount is still coming round so the turn stays tight
@@ -2367,9 +2459,49 @@ class Sim:
         c.stop = self.follow_dist(s)
         gap = V.sub(rel, V.mul(los, c.stop))
         want = V.dot(t.vel, fwd) + FOLLOW_K * V.dot(gap, fwd)
-        facing = max(0.0, V.dot(A.mount_axis(s.frame, sec), los))
+        facing = 1.0 if mode == ATK_EZ80 else max(0.0, V.dot(A.mount_axis(s.frame, sec), los))
         s.ap_speed = max(0.0, min(self.sublight_cap(s), want * (0.3 + 0.7 * facing)))
-        s.ap_warp = None
+
+    @staticmethod
+    def weapon_strength(w: Weapon) -> float:
+        """What one shot of a weapon does: an emitter's bolt damage, a
+        launcher's loaded round's warhead (0 with the magazine empty)."""
+        if w.tech.energy_weapon:
+            return w.tech.damage
+        m = MUNITIONS.get(w.munition)
+        return (m.kinetic + m.explosive) if m is not None and w.mag > 0 else 0.0
+
+    def bearing(self, s: Ship, t: Ship | None) -> list[Weapon]:
+        """The weapons that could put a shot or a round on t now (online,
+        t in arc and reach)."""
+        if t is None:
+            return []
+        return [w for w in s.weapons if s.hull.modules[w.module_index].online
+                and A.can_engage(self, s, w, t)]
+
+    def _select_bearing(self, s: Ship, t: Ship) -> None:
+        """ATK eZ80: select the strongest weapon with t in its arc, or none."""
+        ws = self.bearing(s, t)
+        if not ws:
+            s.weapon_none = True
+            return
+        best = max(ws, key=self.weapon_strength)
+        s.weapon_sel, s.weapon_none = s.weapons.index(best), False
+
+    def _guard_section(self, s: Ship, c: Course) -> int:
+        """DEFENSE: the section to keep toward the enemy -- the shield facet
+        with the most charge; with no shield up, the section with the most
+        armour and structure left. It holds its choice until another is
+        clearly stronger (GUARD_KEEP), so it does not flip back and forth."""
+        if s.shield > 0:
+            score = dict(s.facets)
+        else:
+            score = {k: x.armor + x.structure for k, x in enumerate(s.hull.sections)}
+        best = max(score, key=lambda k: (score[k], k == SEC_FORE))
+        if c.guard in score and score[c.guard] >= score[best] * GUARD_KEEP:
+            return c.guard
+        c.guard = best
+        return best
 
     def _course_kind(self, s: Ship, c: Course) -> int | None:
         if c.body == 0xFF or not self.galaxy.valid(c.sx, c.sy):
@@ -2414,7 +2546,15 @@ class Sim:
             s.hull.repair_step(DOCK_REPAIR)
             s.capacitor = s.hull.stats.capacitor
             s.shield = self.shield_max(s)
-        if c & _FIRE and s.weapons and not s.warp:
+        if (c & _FIRE and s.weapons and not s.warp and s.combat_mode == ATK_EZ80
+                and s.course is not None and s.course.follow):
+            # ATK eZ80: every weapon that bears fires (a launcher group one
+            # round a tick, as below)
+            done: set[int] = set()
+            for w in self.bearing(s, self.ships.get(s.target)):
+                if w.part not in done and self._fire(s, w) and w.part in LAUNCHERS:
+                    done.add(w.part)
+        elif c & _FIRE and s.weapons and not s.warp:
             group = s.weapons[s.weapon_sel % len(s.weapons)].part
             for w in s.weapons:
                 if w.part == group and self._fire(s, w) and group in LAUNCHERS:
@@ -3075,7 +3215,7 @@ class Sim:
         """True if the selected weapon group would hit or lock now: an energy
         weapon with the locked target in its arc and range, a launcher with a
         hostile in its arc and lock range."""
-        if not s.weapons or s.warp or s.destroyed or s.docked is not None:
+        if not s.weapons or s.warp or s.destroyed or s.docked is not None or s.weapon_none:
             return False
         part = s.weapons[s.weapon_sel % len(s.weapons)].part
         t = self.ships.get(s.target)
@@ -3331,7 +3471,8 @@ class Sim:
                 self.send(attacker, P.Msg(Channel.HAIL, "Waypoint control: no fighting "
                                           f"within {SAFE_ZONE / 1000:.0f} km of the station."))
             return None
-        sec = section_hit(target.frame.to_body(from_world))
+        body = target.frame.to_body(from_world)
+        sec = section_hit(body)
         target.last_hit = self.ticks
         self._provoked(target, attacker)
         if attacker in self.players and attacker != target.id:
@@ -3342,9 +3483,11 @@ class Sim:
         shielded = 0
         total = dmg.thermal + dmg.kinetic + dmg.explosive
         self._fight_hit(target, attacker, weapon, total)
-        if target.shield > 0 and total > 0:
-            soak = min(target.shield, total * (1.0 - pierce))
-            target.shield -= soak
+        facet = target.facet_for(body) if target.shield > 0 else None
+        charge = target.facets.get(facet, 0.0) if facet is not None else 0.0
+        if charge > 0 and total > 0:
+            soak = min(charge, total * (1.0 - pierce))
+            target.facets[facet] = charge - soak
             dmg = dmg.scaled((total - soak) / total)
             shielded = DK_SHIELDED
         if dmg.thermal + dmg.kinetic + dmg.explosive <= 1e-9:

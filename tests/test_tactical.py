@@ -208,7 +208,7 @@ def test_follow_keeps_after_the_target_within_the_turn_rate(space):
     v = crossing_vex(sim, s)
     assert sim.set_target(pid, v.id, follow=True)
     assert s.course is not None and s.course.follow
-    assert "Following" in texts(sim.drain(pid))[-1]
+    assert "Engaged" in texts(sim.drain(pid))[-1]
     rate = math.radians(sim._turn_rate(s)) * S.TICK
     for _ in range(900):                       # 90 s
         fwd = s.frame.fwd
@@ -218,7 +218,7 @@ def test_follow_keeps_after_the_target_within_the_turn_rate(space):
     rel = sim.rel(s, v)
     assert abs(V.length(rel) - sim.follow_dist(s)) < 300
     assert math.degrees(V.angle_between(s.frame.fwd, rel)) < 5   # nose on it
-    assert sim.manual_turn(s) == 0.0           # no client turn prediction meanwhile
+    assert sim.manual_turn(s) > 0.0            # held steering is still the pilot's
 
 
 def test_follow_distance_suits_the_selected_weapon(space):
@@ -238,18 +238,23 @@ def test_follow_distance_suits_the_selected_weapon(space):
     assert abs(V.length(sim.rel(s, v)) - sim.follow_dist(s)) < 300
 
 
-def test_next_target_moves_follow_to_the_new_lock(space):
+def test_engage_locks_the_next_contact_and_toggles(space):
     sim, pid, s = space
     a = crossing_vex(sim, s, d=3000.0, speed=40.0)
     b = sim.spawn_vex(s.sx, s.sy, ahead(s, 5000, right=2000))
     b.awake = False
-    assert sim.set_target(pid, a.id, follow=True)
-    sim.drain(pid)
-    sim.action(pid, P.Action.NEXT_TARGET)
-    assert s.target == b.id and s.course is not None and s.course.follow
-    assert s.course.ship == b.id and "Following" in texts(sim.drain(pid))[-1]
+    sim.action(pid, P.Action.ENGAGE)                   # nearest first
+    assert s.target == a.id and s.course is not None and s.course.follow
+    assert s.course.ship == a.id and "Engaged" in texts(sim.drain(pid))[-1]
+    assert sim.status_msg(pid).flags2 & P.StatusFlags2.ENGAGED
     sim.step()
     assert s.course is not None and s.course.follow       # not "lock lost"
+    sim.action(pid, P.Action.ENGAGE)                   # again: lets go, keeps the lock
+    assert s.course is None and s.target == a.id
+    assert "Disengaged" in texts(sim.drain(pid))[-1]
+    assert not sim.status_msg(pid).flags2 & P.StatusFlags2.ENGAGED
+    sim.action(pid, P.Action.ENGAGE)                   # and once more: the next contact
+    assert s.target == b.id and s.course.ship == b.id
 
 
 def test_follow_needs_sensors_above_half(space):
@@ -267,26 +272,122 @@ def test_follow_needs_sensors_above_half(space):
     assert s.course is None and "sensors below 50" in texts(sim.drain(pid))[-1]
 
 
-@pytest.mark.parametrize("how", ["steer", "speed", "lock", "clear"])
-def test_follow_ends_on_pilot_input(space, how):
+@pytest.mark.parametrize("how", ["lock", "clear"])
+def test_follow_ends_on_another_lock(space, how):
     sim, pid, s = space
     v = crossing_vex(sim, s)
     other = sim.spawn_vex(s.sx, s.sy, ahead(s, 4_000, right=-2_000))
     sim.set_target(pid, v.id, follow=True)
     run(sim, 5)
     sim.drain(pid)
-    if how == "steer":
-        sim.set_input(pid, 1, P.Controls.YAW_LEFT)
-    elif how == "speed":
-        sim.action(pid, P.Action.SPEED_UP)
-    elif how == "lock":
+    if how == "lock":
         sim.set_target(pid, other.id)
     else:
         sim.set_target(pid, 0)
     assert s.course is None
-    assert any("Follow off" in t for t in texts(sim.drain(pid)))
-    if how == "steer":
-        assert sim.manual_turn(s) > 0               # the pilot has the stick again
+    assert any("Disengaged" in t for t in texts(sim.drain(pid)))
+
+
+def test_steering_overrides_but_keeps_the_engagement(space):
+    sim, pid, s = space
+    v = crossing_vex(sim, s)
+    sim.set_target(pid, v.id, follow=True)
+    run(sim, 5)
+    fwd = s.frame.fwd
+    sim.set_input(pid, 1, P.Controls.YAW_LEFT)
+    run(sim, 10)
+    assert s.course is not None and s.course.follow and s.target == v.id
+    # it turned the pilot's way (left), not toward the Vex crossing right
+    assert V.dot(V.sub(s.frame.fwd, fwd), s.frame.right) < 0
+    sim.set_input(pid, 2, 0)
+    run(sim, 300)
+    assert math.degrees(V.angle_between(s.frame.fwd, sim.rel(s, v))) < 10   # back on it
+
+
+def test_speed_keys_take_the_throttle_but_keep_the_engagement(space):
+    sim, pid, s = space
+    v = crossing_vex(sim, s, speed=0.0)
+    sim.set_target(pid, v.id, follow=True)
+    run(sim, 5)
+    sim.action(pid, P.Action.ALL_STOP)
+    assert s.course is not None and s.course.follow and s.course.manual
+    run(sim, 200)
+    assert s.speed < 1.0 and s.target == v.id
+    sim.action(pid, P.Action.SPEED_UP)
+    assert s.course.follow and s.set_speed > 0
+    run(sim, 50)
+    assert s.speed > 1.0
+
+
+def _armed(sim, s, d=1500.0, right=0.0):
+    """A still Vex at d, `right` off the nose; the pilot engaged on it."""
+    v = sim.spawn_vex(s.sx, s.sy, ahead(s, d, right=right))
+    v.hostile.add(s.id)
+    sim._step_vex = lambda _v: None
+    return v
+
+
+def test_atk_z80_turns_the_selected_weapon_to_bear(space):
+    sim, pid, s = space
+    v = _armed(sim, s, right=1500.0)
+    sim.action(pid, P.Action.MODE_ATK_Z80)
+    assert sim.set_target(pid, v.id, follow=True)
+    run(sim, 200)
+    laser = s.weapons[s.weapon_sel]
+    assert S.A.can_engage(sim, s, laser, v)
+
+
+def test_atk_ez80_selects_what_bears_and_leaves_the_steering(space):
+    sim, pid, s = space
+    v = _armed(sim, s, d=1500.0, right=4000.0)            # well off the nose: nothing bears
+    sim.action(pid, P.Action.MODE_ATK_EZ80)
+    assert sim.set_target(pid, v.id, follow=True)
+    fwd = s.frame.fwd
+    run(sim, 20)
+    assert V.angle_between(fwd, s.frame.fwd) < 1e-6       # no autopilot turn
+    st = sim.status_msg(pid)
+    assert st.weapon_sel == 0xFF and (st.flags2 & P.StatusFlags2.MODE) >> P.MODE_SHIFT == 1
+    assert not sim.firing_solution(s)
+    v.pos = ahead(s, 1500.0)                               # dead ahead now
+    sim.step()
+    bear = sim.bearing(s, v)
+    assert bear
+    best = max(bear, key=sim.weapon_strength)
+    assert sim.status_msg(pid).weapon_sel == s.weapons.index(best)
+    # the trigger fires everything that bears
+    for w in s.weapons:
+        w.cooldown = 0
+    sim.set_input(pid, 1, P.Controls.FIRE)
+    sim.step()
+    fired = {b.owner for b in sim.bolts.values()} | {r.owner for r in sim.rockets.values()}
+    assert pid in fired
+    assert all(w.cooldown > 0 or w.mag == 0 for w in bear)
+
+
+def test_defense_turns_the_strongest_shield_to_the_enemy(world_two_shields):
+    sim, pid, s = world_two_shields
+    v = _armed(sim, s, d=2000.0)                          # ahead
+    fmax = s.facet_max()
+    s.facets = {Section: 0.0 for Section in fmax}
+    s.facets[SH.Section.AFT] = fmax[SH.Section.AFT]        # only the aft facet is up
+    s.shield_cd = 10_000                                  # (no recharge meanwhile)
+    sim.action(pid, P.Action.MODE_DEFENSE)
+    assert sim.set_target(pid, v.id, follow=True)
+    run(sim, 400)
+    aft = S.A.mount_axis(s.frame, SH.Section.AFT)
+    assert math.degrees(V.angle_between(aft, sim.rel(s, v))) < 10
+
+
+@pytest.fixture
+def world_two_shields():
+    sim = S.Sim(Galaxy(7470), seed=3)
+    clear_vex(sim)
+    d = SH._d(SH.FrameId.SKIFF, (PartId.LASER, PartId.SHIELD), (PartId.ION_DRIVE, PartId.SHIELD),
+              (PartId.RCS, PartId.ARMOR), (PartId.ARMOR, PartId.ARMOR), (PartId.BRIDGE,),
+              (PartId.FISSION,))
+    pid, s = pilot(sim, d)
+    undock(sim, pid, s)
+    return sim, pid, s
 
 
 def test_follow_ends_when_the_lock_drops(space):

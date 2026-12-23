@@ -451,7 +451,7 @@ def test_actions_camera_target_weapon():
         st, _ = await c.until(lambda m: isinstance(m, P.Status) and m.weapon_sel == 1)
         assert st.weapons[1].part == SH.PartId.ROCKET_POD
         server.sim.spawn_vex(me.sx, me.sy, V.add(me.pos, V.mul(me.frame.fwd, 2000.0)))
-        c.send(P.ActionMsg(Action.NEXT_TARGET))
+        c.send(P.ActionMsg(Action.ENGAGE))
         st, _ = await c.until(lambda m: isinstance(m, P.Status) and m.target_id)
         assert 1900 <= st.target_range <= 2100 and st.target_hull == 100
     run(t)
