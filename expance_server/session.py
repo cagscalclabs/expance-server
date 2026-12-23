@@ -24,8 +24,11 @@ from .load import ContainerLoad
 from .render_pool import RenderPool, WorldConfig
 from .sprites import SpriteCache
 from .store import PilotStore, account_key
+from . import stations as SN
+from .stations import StationBook
 
 SHIP_SAVE_TICKS = ticks(60)   # a playing pilot's ship is saved this often (and on leaving)
+STATION_SAVE_TICKS = ticks(30)  # player stations (stations.json): their damage, place and changes
 
 log = logging.getLogger("expance.session")
 
@@ -54,6 +57,20 @@ SHED_HYSTERESIS = 0.05
 LOAD_SAMPLE_TICKS = ticks(1.0)   # read the cgroup once a second
 VIEW_ACK_TIMEOUT = ticks(1.0)    # without an ack, then one VIEW is forced
 SLOW_TICK_LOG_S = 10.0       # after a slow-tick warning, the next waits this long (and counts)
+# Dynamic tick rate. The world runs at TICK_RATE ticks a second; when a
+# tick's work (averaged over RATE_AVERAGE_S) fills RATE_STRUGGLE of its
+# interval, the rate drops a step (WARNING in the log, a line to every
+# pilot), down to TICK_RATES[-1]; struggling there is an overload (ERROR,
+# at most every OVERLOAD_LOG_S). It climbs back a step once the work would
+# fill under RATE_RECOVER of the faster interval for RATE_RECOVER_S. Game
+# time stays real time: each tick advances the sim by more (Sim.set_rate).
+TICK_RATES = (TICK_RATE, 14, 12, 10)
+RATE_STRUGGLE = 0.90
+RATE_RECOVER = 0.65
+RATE_AVERAGE_S = 2.0
+RATE_RECOVER_S = 10.0
+RATE_HOLD_S = 3.0            # at least this long between two changes
+OVERLOAD_LOG_S = 10.0
 STATUS_MIN_INTERVAL = ticks(0.2)   # between change-driven STATUS
 STATUS_MAX_INTERVAL = ticks(1.0)   # STATUS at least once a second
 CUSTOM_ASSETS_TITLE = "Your custom assets"
@@ -364,6 +381,10 @@ class Session:
             self.send(sim.trade(self.pid, msg.item, msg.count))
         elif isinstance(msg, P.SystemsOp):
             self.send(sim.systems(self.pid, msg.op, msg.section, msg.slot, msg.alloy))
+        elif isinstance(msg, P.PanelOp):
+            reply = sim.panel_op(self.pid, msg)
+            if reply is not None:
+                self.send(reply)
         # a repeated HELLO after WELCOME is ignored
         return True
 
@@ -507,7 +528,7 @@ class Session:
         log.info("%s: joined as %r id=%d (%s, %d cr)", self.peer, name, self.pid,
                  "saved design" if saved else "new pilot", credits)
         flags = P.WelcomeFlags.HAS_DESIGN if saved else P.WelcomeFlags.NONE
-        self.send(P.Welcome(P.PROTO_MAJOR, P.PROTO_MINOR, self.pid, P.TICK_RATE,
+        self.send(P.Welcome(P.PROTO_MAJOR, P.PROTO_MINOR, self.pid, self.server.rate,
                             int(flags), self.server.motd))
         self.send(self.server.sim.palette_msg(self.pid))
         for m in catalog_msgs(saved, credits):
@@ -646,12 +667,12 @@ class Session:
         if not self.launched or self.pid not in sim.ships:
             return
         self.send_status()
-        if (sim.ticks + self.pid) % CONTACTS_EVERY == 0:
+        if sim.every(CONTACTS_EVERY, self.pid):
             self.send(sim.contacts_msg(self.pid))
-        if (sim.ticks + self.pid + 2) % POWER_EVERY == 0:
+        if sim.every(POWER_EVERY, self.pid + 2):
             self.send(sim.power_msg(self.pid))
         self.save_dirty()
-        if (sim.ticks + self.pid) % SHIP_SAVE_TICKS == 0:
+        if sim.every(SHIP_SAVE_TICKS, self.pid):
             self.save_ship(leaving=False)
 
     def save_ship(self, leaving: bool = True) -> None:
@@ -665,11 +686,13 @@ class Session:
         """Save credits, cargo and the design if the sim changed them."""
         sim = self.server.sim
         st = sim.players.get(self.pid) if self.pid is not None else None
-        if st is not None and (st.credits_dirty or st.cargo_dirty or st.design_dirty):
+        if st is not None and (st.credits_dirty or st.cargo_dirty or st.design_dirty
+                               or st.record_dirty):
             ship = sim.ships.get(self.pid) if st.design_dirty else None
-            st.credits_dirty = st.cargo_dirty = st.design_dirty = False
+            st.credits_dirty = st.cargo_dirty = st.design_dirty = st.record_dirty = False
             self.server.store.put(self.key, design=ship.design if ship else None,
-                                  credits=st.credits, cargo=st.cargo)
+                                  credits=st.credits, cargo=st.cargo,
+                                  missions=st.missions_done, stored=st.stored)
             if ship is not None and self.state == Session.PLAYING:
                 # the client's shipyard starts from its copy of the saved design
                 self.send(templates_msg(ship.design))
@@ -737,15 +760,19 @@ class GameServer:
                  fresh_pilots: bool = False, oidc: OidcClient | None = None,
                  max_logins: int = MAX_LOGINS, render_workers: int = 0,
                  raster: str = "numpy", battle_films: str = "off",
-                 battle_quota: int = DEFAULT_QUOTA, web_chat: bool = True) -> None:
+                 battle_quota: int = DEFAULT_QUOTA, web_chat: bool = True,
+                 start: float | None = None, dynamic_rate: bool | None = None) -> None:
         # MOTD goes into every WELCOME; an invalid one would make every join
         # fail at encode time, so refuse it up front.
         if not P.is_valid_text(motd) or len(motd) > P.MAX_STR:
             raise ValueError("motd must be printable ASCII (0x20-0x7E), at most 255 chars")
-        self.galaxy = Galaxy(seed, world)
+        # the bodies where they are at `start` (unix time; the server's start
+        # in production, so each restart finds the planets moved on)
+        self.galaxy = Galaxy(seed, world) if start is None else Galaxy(seed, world, start)
         self.policy = AssetPolicy(f"{data_dir}/asset_policy.json" if data_dir else None)
+        self.stations = StationBook(f"{data_dir}/stations.json" if data_dir else None)
         self.sim = Sim(self.galaxy, training_drones=training_drones, seed=seed,
-                       policy=self.policy, stock_only=stock_only)
+                       policy=self.policy, stock_only=stock_only, stations=self.stations)
         self.site_url = site_url
         self.store = PilotStore(f"{data_dir}/designs.json" if data_dir else None)
         # saved sign-ins are masked with a secret kept out of the data dir: the
@@ -768,13 +795,21 @@ class GameServer:
         self.max_logins = max_logins
         self.max_players = max_players
         self.tick_interval = tick_interval if tick_interval is not None else 1.0 / P.TICK_RATE
+        self.base_interval = self.tick_interval    # at the full rate
+        # (tests that run the clock fast keep the full rate)
+        self.dynamic_rate = tick_interval is None if dynamic_rate is None else dynamic_rate
+        self.rate = TICK_RATE                      # ticks a second now
+        self.work_avg = 0.0                        # s of work a tick, averaged
+        self.rate_changed: float | None = None     # monotonic time of the last change
+        self.calm_since: float | None = None       # light enough to climb since
+        self.overload_logged: float | None = None
         self.view_rate = VIEWS_PER_SEC   # views a second now (less while short of memory or CPU)
         self.load = ContainerLoad()
         self.view_number = 0             # VIEW slots so far (the VIEW's number)
         self.tick_due: float | None = None   # loop time the current tick interval began
         self.render_workers = render_workers
         self.world_cfg = WorldConfig(seed, world, training_drones, stock_only, self.sim.pvp,
-                                     raster)
+                                     raster, self.galaxy.start)
         R.use(raster, warm=render_workers == 0)   # for views rendered here (no workers)
         self.pool: RenderPool | None = None
         # battle films (battles.py): set up in start()
@@ -829,7 +864,9 @@ class GameServer:
 
     def join(self, session: Session) -> int:
         return self.sim.add_player(session.name, self.store.credits(session.key),
-                                   self.store.cargo(session.key))
+                                   self.store.cargo(session.key),
+                                   self.store.missions(session.key),
+                                   self.store.stored(session.key))
 
     def leave(self, session: Session) -> None:
         if session.pid is not None:
@@ -854,6 +891,14 @@ class GameServer:
         self._tick_task = asyncio.create_task(self._tick_loop())
         return self.server.sockets[0].getsockname()[1]
 
+    def save_stations(self, force: bool = False) -> None:
+        """Player stations (stations.py): their damage and place, and any change."""
+        if self.stations.path is None:
+            return
+        if self.sim.station_ships:
+            SN.save_hulls(self.sim)
+        self.stations.save(force)
+
     async def stop(self) -> None:
         if self._tick_task:
             self._tick_task.cancel()
@@ -861,6 +906,7 @@ class GameServer:
                 await self._tick_task
             except asyncio.CancelledError:
                 pass
+        self.save_stations()
         for s in list(self.sessions):
             s.close()
         if self.server:
@@ -899,8 +945,7 @@ class GameServer:
             if s.state == Session.PLAYING:
                 s.send(P.Chat(base | (P.CHAT_OWN if s.pid == origin and not web else 0),
                               sender, text))
-        if not web:
-            self.chat_feed.add(sender, text)
+        self.chat_feed.add(sender, text, web=web)
 
     def post_web_chat(self, text: str, ip: str) -> str:
         """POST /chat (after the website's rate limits): the cleaned line,
@@ -911,7 +956,9 @@ class GameServer:
             self.chat(CH.WEB_NAME, text, web=True)
         return text
 
-    def chat_json(self, after: int) -> bytes:
+    def chat_json(self, after: int, history: bool = False) -> bytes:
+        if history:
+            return self.chat_feed.history_body(self.web_chat)
         return self.chat_feed.body(after, self.web_chat)
 
     def web_status(self) -> dict:
@@ -935,6 +982,8 @@ class GameServer:
 
     def tick(self) -> None:
         self.sim.step()
+        if self.sim.every(STATION_SAVE_TICKS):
+            self.save_stations()
         if self.recorder is not None:
             self.recorder.observe(self.sim)
             for pid, text in self.recorder.take_notices():
@@ -1006,6 +1055,69 @@ class GameServer:
         self.view_rate = rate
         return True
 
+    def track_rate(self, took: float, now: float | None = None) -> bool:
+        """Average the tick's work and step the tick rate down (struggling)
+        or back up (recovered); True when it changed."""
+        if not self.dynamic_rate:
+            return False
+        now = time.monotonic() if now is None else now
+        k = min(1.0, self.tick_interval / RATE_AVERAGE_S)
+        self.work_avg += (took - self.work_avg) * k
+        share = self.work_avg / self.tick_interval
+        held = self.rate_changed is not None and now - self.rate_changed < RATE_HOLD_S
+        step = TICK_RATES.index(self.rate)
+        if share >= RATE_STRUGGLE:
+            self.calm_since = None
+            if step + 1 < len(TICK_RATES):
+                if held:
+                    return False
+                self._set_rate(TICK_RATES[step + 1], now)
+                log.warning("server struggling (tick work %.1f ms of %.1f ms): tick rate %d -> "
+                            "%d a second", self.work_avg * 1000, self.tick_interval * 1000,
+                            TICK_RATES[step], self.rate)
+                self.broadcast(P.Msg(P.Channel.ALERT, f"Server under load: {self.rate} ticks "
+                                                      "a second for now."))
+                return True
+            if self.overload_logged is None or now - self.overload_logged >= OVERLOAD_LOG_S:
+                if self.overload_logged is None:
+                    self.broadcast(P.Msg(P.Channel.ALERT, "Server overloaded: expect lag."))
+                self.overload_logged = now
+                log.error("server overloaded: tick work %.1f ms of %.1f ms at %d ticks a second "
+                          "(the lowest rate)", self.work_avg * 1000, self.tick_interval * 1000,
+                          self.rate)
+            return False
+        if step == 0:
+            self.calm_since = None
+            return False
+        faster = self.base_interval * TICK_RATE / TICK_RATES[step - 1]
+        if self.work_avg >= RATE_RECOVER * faster:
+            self.calm_since = None
+            return False
+        if self.calm_since is None:
+            self.calm_since = now
+        if now - self.calm_since < RATE_RECOVER_S or held:
+            return False
+        was = self.rate
+        self._set_rate(TICK_RATES[step - 1], now)
+        self.overload_logged = None
+        log.info("server load eased (tick work %.1f ms): tick rate %d -> %d a second",
+                 self.work_avg * 1000, was, self.rate)
+        self.broadcast(P.Msg(P.Channel.SYSTEM, f"Server load eased: {self.rate} ticks a second."))
+        return True
+
+    def _set_rate(self, rate: int, now: float) -> None:
+        self.rate = rate
+        self.tick_interval = self.base_interval * TICK_RATE / rate
+        self.sim.set_rate(rate)
+        self.rate_changed = now
+        self.calm_since = None
+
+    def broadcast(self, msg: P.Message) -> None:
+        """A message to every player past WELCOME."""
+        for s in list(self.sessions):
+            if s.state == Session.PLAYING:
+                s.send(msg)
+
     def note_tick_time(self, took: float, now: float | None = None) -> None:
         """Warn when a tick's work (the simulation, publishing it to the
         render workers, the view slot at its start) overran its interval.
@@ -1043,17 +1155,20 @@ class GameServer:
                 log.exception("tick failed")
             if self.pool is not None and not self.pool.broken:
                 self.pool.publish(self.sim)
-            if self.sim.ticks % LOAD_SAMPLE_TICKS == 0:
+            if self.sim.every(LOAD_SAMPLE_TICKS):
                 self.load.sample()
                 if self.track_load(self.load.memory, self.load.cpu):
                     due = 0              # a new rate starts with a view now
-            # a VIEW every tick, or every TICK_RATE / view_rate ticks while
+            # a VIEW every tick, or every rate / view_rate ticks while
             # the container is short of memory or CPU
             if due <= 0:
                 self.view_slot()
-                due = max(1, round(TICK_RATE / self.view_rate))
+                due = max(1, round(self.rate / self.view_rate))
             due -= 1
-            self.note_tick_time(time.perf_counter() - work0)
+            took = time.perf_counter() - work0
+            self.note_tick_time(took)
+            if self.track_rate(took):
+                next_t = loop.time() + self.tick_interval
             delay = next_t - loop.time()
             if delay < -1.0:              # fell far behind: resync
                 next_t = loop.time()

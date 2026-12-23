@@ -22,7 +22,11 @@ def sol():
 
 
 def body(sim, s, name):
-    return next(b for b in sim.galaxy.sector(s.sx, s.sy).bodies if b.name == name)
+    """The body called `name`, where it is now."""
+    import dataclasses
+    info = sim.galaxy.sector(s.sx, s.sy)
+    i, b = next((i, b) for i, b in enumerate(info.bodies) if b.name == name)
+    return dataclasses.replace(b, pos=sim.body_pos(info, i), orbit=sim.body_arrival(info, i))
 
 
 def boss(sim, key):
@@ -51,7 +55,7 @@ def test_plutos_champion_waits_at_pluto_and_attacks_at_once(sol):
     run(sim, 20)
     v = boss(sim, "champion")
     assert v is not None and v.name == "Vex Champion" and v.model == 4
-    assert V.dist(v.post[2], pl.arrival) < 1.0
+    assert V.dist(v.post[2], body(sim, s, "Pluto").arrival) < 1.0     # (moving with Pluto)
     run(sim, 30)
     assert pid in v.hostile                               # no looking, no withdrawing
     assert v.hull.integrity > 0 and v.level == next(b for b in S.BOSSES
@@ -61,17 +65,18 @@ def test_plutos_champion_waits_at_pluto_and_attacks_at_once(sol):
 def test_the_corona_comes_out_of_sight_wherever_you_reach_the_sun(sol):
     sim, pid, s = sol
     sun = body(sim, s, "Sun")
-    s.pos = V.add(sun.pos, (sun.radius * 3.1, 0.0, 0.0))
+    stop = sim.star_stop(sun)                 # where the autopilot brings a pilot to the Sun
+    s.pos = V.add(sun.pos, (stop * 1.03, 0.0, 0.0))
     run(sim, 20)
     v = boss(sim, "corona")
     assert v is not None and v.model == 5 and v.design.hull_alloy == SH.Alloy.TITANIUM
     assert v.shield > 0
     d = sim.dist(s, v)
     assert 0.8 * S.BOSS_SPAWN_OFF < d < 1.2 * S.BOSS_SPAWN_OFF
-    assert V.length(V.sub(v.pos, sun.pos)) >= sun.radius * S.AP_STAR_STOP * 0.99   # in orbit
+    assert V.length(V.sub(v.pos, sun.pos)) >= stop * 0.99                     # in orbit
     # idle, it moves (unseen) to a pilot on the far side
     v.awake, v.hostile = False, set()
-    s.pos = V.add(sun.pos, (-sun.radius * 3.1, 0.0, 0.0))
+    s.pos = V.add(sun.pos, (-stop * 1.03, 0.0, 0.0))
     sim._step_bosses(sim._pilots_in_space())
     assert boss(sim, "corona") is v and sim.dist(s, v) < 1.2 * S.BOSS_SPAWN_OFF
 

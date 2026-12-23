@@ -40,7 +40,7 @@ from .protocol import Channel
 from .ships import (ALLOYS, ARMOR_PER_PLATE, FRAMES, ITEMS, MAX_SLOTS, MUNITIONS, NSECT, PARTS,
                     REPAIR_SHARE, SECTION_NAMES, ItemId, PartId, build_plates, hull_plates,
                     munitions_for, resist, slot_plates)
-from .tech import STATS, Launcher, upgrade_cost, upgrade_seconds
+from .tech import STATS, Launcher, max_level, upgrade_cost, upgrade_seconds
 
 if TYPE_CHECKING:                                   # pragma: no cover
     from .sim import PlayerState, Ship, Sim
@@ -384,7 +384,7 @@ def step(sim: Sim, s: Ship, st: PlayerState) -> None:
         _say(sim, s, f"Workshop: now on {_what(s, job)}.")
     if job.kind in (BUILD, UPGRADE, HARDPOINT):
         speed = STATION_SPEEDUP if job.kind != BUILD or near_station(sim, s) else 1.0
-        job.done += TICK * speed
+        job.done += sim.dt * speed
         if job.done >= job.need:
             st.jobs.pop(0)
             _finish(sim, s, st, job)
@@ -402,7 +402,7 @@ def step(sim: Sim, s: Ship, st: PlayerState) -> None:
         _start_next(st)
         return
     rate = HULL_POINTS_PER_S if job.section == HULL else 1.0 / REPAIR_S_PER_POINT
-    pts = min(miss, rate * TICK)
+    pts = min(miss, rate * sim.dt)
     credit = st.repair_credit.get(key, 0.0)
     if credit < pts - 1e-6:                  # (float drift must not cost a plate)
         if not _take_plate(s, job.alloy):
@@ -484,7 +484,7 @@ def _upgrade(sim: Sim, s: Ship, st: PlayerState, section: int, slot: int, stat: 
     queued = sum(1 for j in st.jobs if j.kind == UPGRADE and (j.section, j.slot, j.alloy)
                  == (section, slot, stat))
     level = s.design.level(section, slot, stat) + queued + 1
-    if level > STATS[stat].max_level:
+    if level > max_level(stat):
         return "Already at the top level."
     cost = upgrade_cost(part.cost, level)
     if st.credits < cost:
@@ -550,7 +550,7 @@ def part_msg(sim: Sim, pid: int, op: int, section: int, slot: int, arg: int) -> 
         queued = sum(1 for j in st.jobs if j.kind == UPGRADE and (j.section, j.slot, j.alloy)
                      == (section, slot, stat))
         lvl = s.design.level(section, slot, stat) + queued
-        top = STATS[stat].max_level
+        top = max_level(stat)
         nxt = lvl + 1
         ups.append(P.PartUpgrade(stat, STATS[stat].name, lvl, top,
                                  upgrade_cost(part.cost, nxt) if nxt <= top else 0,

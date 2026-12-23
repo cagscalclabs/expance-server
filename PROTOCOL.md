@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.19
+# ExpanCE wire protocol, version 1.21
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -33,6 +33,8 @@ here and lands in both repos together.
 | 1.17 | Engaging and combat modes: ACTION 2 engages (locks the next contact and follows it) or disengages; ACTIONs 12–14 pick the combat mode (ATK Z80, ATK eZ80, DEFENSE); steering and speed keys no longer end follow mode; STATUS `flags2` 0x04 engaged and bits 3–4 the mode; `weapon_sel` 0xFF while ATK eZ80 finds nothing bearing. Every weapon's arc is 45° (67.5° on a dorsal or ventral mount); each shield emitter's section is a facet covering the hits nearest it |
 | 1.18 | Chat: CHAT (0x1A) sends a line to everyone on the server; CHAT (0x9C) delivers one, with the sender's callsign or WEB (the website's World Map page) |
 | 1.19 | One clock: the server ticks **16 times a second** (was 10) and draws every VIEW on a tick (no more views looking ahead between ticks); WELCOME `tick_rate` = 16. No message changes |
+| 1.20 | Moving bodies and gravity: bodies orbit, so SECTOR is also resent every 30 s with their current positions (the list and its order do not change); body kind 6 black hole; EVENT 8 (dropped out of warp) reason 5, a gravity well |
+| 1.21 | Station screens the server lays out: PANEL (0xA8) and PANEL_OP (0x1B), replacing MARKET / TRADE on the client (both stay on the server); player stations: CONTACTS kind 8, and finished ones listed in SECTOR after the bodies (the list can change); EVENT 8 reason 6, star heat; the tick rate may drop under load (WELCOME `tick_rate` is the current rate) |
 
 ## Transport
 
@@ -83,7 +85,7 @@ Trailing bytes after a known message's fields are ignored.
 
 | type | name   | payload |
 |------|--------|---------|
-| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=19), `str name` (1–16 chars), `u8 n` (0 or 8), `n` bytes session ID: the saved sign-in this client holds for this server, or none (below) |
+| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=21), `str name` (1–16 chars), `u8 n` (0 or 8), `n` bytes session ID: the saved sign-in this client holds for this server, or none (below) |
 | 0x02 | PING   | `u16 token` |
 | 0x03 | BYE    | — |
 | 0x04 | PROOF  | `32 bytes mac`: the answer to CHALLENGE (below) |
@@ -93,10 +95,11 @@ Trailing bytes after a known message's fields are ignored.
 | 0x14 | VIEW_ACK | `u16 tick`: the number of the newest VIEW the client has consumed |
 | 0x15 | POWER_SET | `u8 system`, `u8 level` (0–10, ×10 %) |
 | 0x16 | COURSE | `u8 sx`, `u8 sy`, `u8 body` (index into that sector's SECTOR list, 0xFF = the sector centre) |
-| 0x17 | TRADE | `u8 item`, `i16 count`: buy (> 0) or sell (< 0) at the station the ship is docked at; 0 asks for the MARKET. Answered with MARKET |
+| 0x17 | TRADE | `u8 item`, `i16 count`: buy (> 0) or sell (< 0) at the station the ship is docked at; 0 asks for the MARKET. Answered with MARKET (legacy since 1.21: clients use PANEL_OP) |
 | 0x18 | TARGET | `u16 id` (a CONTACTS ship id, 0 = clear the lock), `u8 flags` (`0x01` also set an intercept course, `0x02` follow it; other bits 0) |
 | 0x19 | SYSTEMS_OP | `u8 op` (0 query, 1 repair, 2 rebuild, 3 stop the current job, 4 part stats, 5 upgrade a stat, 6 load a munition, 7 fit a hardpoint), `u8 section` (0–5, 0xFF = the hull), `u8 slot`, `u8 alloy` (op 2: 0 steel, 1 titanium, 2 durasteel; op 5: the stat; op 6: the MARKET item; else 0). Ops 0–3 and 7 are answered with SYSTEMS, ops 4–6 with PART (below) |
 | 0x1A | CHAT | `str text` (1–64 chars): a chat line for everyone on the server (below) |
+| 0x1B | PANEL_OP | `u8 panel`, `u8 tab`, `u8 row` (absolute index in the list), `u8 key`, `str text` (≤ 16 chars, key 8 only; else ""): a key on a PANEL screen. Answered with PANEL (below) |
 | 0x20 | DESIGN | `u8 mode` (0 check, 1 commission), `design` (below) |
 | 0x21 | ASSET  | `u8 tag`, `u16 total`, `u16 at`, bytes: one chunk of an asset value (below) |
 | 0x22 | ASSET_MANIFEST | `u8 count` (≤ 32), `count` × `{u8 tag, u8 format}` |
@@ -131,7 +134,7 @@ ACTION codes:
 | 6 | speed down: previous ladder step, or warp factor −0.1 (not below 1.0) |
 | 7 | warp toggle: engage at the warp setting, or drop to sublight |
 | 8 | cancel the autopilot course |
-| 9 | dock / orbit: dock at a station in range, else orbit a planet in range; in orbit, leave it (below) |
+| 9 | dock / orbit: dock at a station in range, else orbit a planet in range; in orbit, leave it; with nothing in range, the server answers with a PANEL to show (panel 3, below) |
 | 10 | fire at will at the locked target (below) |
 | 11 | film the battle just over (below) |
 | 12 | combat mode ATK Z80 (below) |
@@ -238,7 +241,7 @@ POWER_SET systems: 0 engines, 1 shields, 2 sensors, 3 weapons, 4 cooling,
 5 maneuvering (RCS), 6 life support (fixed at 10, cannot be set). Unknown
 systems and levels above 10 are ignored.
 
-INPUT, ACTION, VIEW_ACK, POWER_SET, COURSE, SCAN, TRADE and TARGET are ignored until the
+INPUT, ACTION, VIEW_ACK, POWER_SET, COURSE, SCAN, TRADE, TARGET and PANEL_OP are ignored until the
 ship has launched (see Session flow).
 
 VIEW_ACK is flow control. The client sends it after it has decoded a VIEW,
@@ -359,13 +362,13 @@ ASSET_MANIFEST replaces the earlier one; an asset is kept until replaced.
 
 | type | name          | payload |
 |------|---------------|---------|
-| 0x81 | WELCOME       | `u8 major`, `u8 minor`, `u16 player_id`, `u8 tick_rate` (=16), `u8 flags`, `str motd` |
+| 0x81 | WELCOME       | `u8 major`, `u8 minor`, `u16 player_id`, `u8 tick_rate` (16; less while the server is overloaded, below), `u8 flags`, `str motd` |
 | 0x82 | REJECT        | `u8 reason`, `str text`, then the server closes |
 | 0x83 | PONG          | `u16 token` |
 | 0x84 | LOGIN         | `u16 expires` (seconds), `str url` (≤ 96 chars), `str code` (≤ 16 chars): sign in before WELCOME (below) |
 | 0x85 | TOKENS        | `8 bytes id`, `32 bytes key`: a saved sign-in; keep both for this server (below) |
 | 0x86 | CHALLENGE     | `16 bytes nonce`: HELLO's session ID is known; prove the key with PROOF (below) |
-| 0x90 | SECTOR        | sector chart, on launch and whenever the ship enters another sector (below) |
+| 0x90 | SECTOR        | sector chart, on launch, whenever the ship enters another sector, and every 30 s while the bodies move (below) |
 | 0x92 | STATUS        | own ship (below), on change (≤ 5/s) and at least 1/s |
 | 0x93 | EVENT         | `u8 kind`, `u16 a`, `u16 b` (below) |
 | 0x94 | MESSAGE       | `u8 channel`, `str text` (0 = system, 1 = mission, 2 = hail, 3 = alert: a contact turned hostile, a round homing on you within 4 km) |
@@ -385,8 +388,18 @@ ASSET_MANIFEST replaces the earlier one; an asset is kept until replaced.
 | 0xA5 | MARKET        | the docked station's supplies and the ship's hold, answer to TRADE (below) |
 | 0xA6 | SYSTEMS       | every part's alloy and health, the plates in the hold and the workshop jobs, answer to SYSTEMS_OP (below) |
 | 0xA7 | PART          | one part's stats, upgrades and munitions, answer to SYSTEMS_OP ops 4–6 (below) |
+| 0xA8 | PANEL         | a list screen laid out by the server (station tabs, the hold, founding a station), answer to PANEL_OP and to ACTION 9 with nothing in range (below) |
 
 WELCOME flags: `0x01` the player has a saved design (TEMPLATES carries it).
+
+**Tick rate.** The server runs at 16 ticks a second. When a tick's work
+fills 90 % of the tick (averaged over 2 s) it drops to 14, then 12, then
+10 (at most one step every 3 s), and climbs back a step once the work has
+stayed under 65 % of the faster rate's tick for 10 s. Game time is the
+same at every rate (a second of flight is a second; each tick covers more
+of it), so nothing on the wire changes meaning; VIEWs simply come less
+often. Each drop is told to every pilot as an alert MESSAGE, each climb as
+a system MESSAGE. WELCOME `tick_rate` is the rate when the pilot joined.
 The server sends PALETTE right after WELCOME, before any sprite.
 REJECT reasons: 1 bad version, 2 bad name, 3 server full, 4 name in use,
 5 sign-in failed (denied, expired, too many in progress, or the login service
@@ -449,11 +462,26 @@ name `Kai` give mac
 ```
 u8  sx, u8 sy
 u16 seed
-u8  count           // static bodies, at most 32
+u8  count           // bodies, at most 32
 count × { u8 kind, fix32 x, fix32 y, fix32 z, u32 radius_km, str name }
 ```
 
-Static body kinds: 1 star, 2 planet, 3 station, 4 asteroid field, 5 nebula.
+Body kinds: 1 star, 2 planet, 3 station, 4 asteroid field, 5 nebula,
+6 black hole. A client shows an unknown kind as a generic body.
+
+**Player stations** (1.21): finished stations that pilots built are listed
+after the sector's bodies, as kind 3 with their names (a station being
+built is not listed: it shows only in CONTACTS). Their indices work like a
+body's for COURSE and EVENT 5 (docked). This part of the list changes when
+a station is finished or destroyed; the server then sends SECTOR at once,
+and a ship docked at one is renumbered (the next EVENT 5 or STATUS carries
+on as before).
+
+Bodies orbit (a planet its star, a moon its planet; stations keep their
+place beside their planet), so positions are where the bodies are when the
+message is sent. The server sends SECTOR again every 30 s with the same
+bodies in the same order at their new positions; a client replaces its
+chart (and keeps a selected body or course by index).
 `name` is at most 12 printable ASCII chars ("Earth", "Waypoint", "Main belt");
 empty means the body has no proper name and the client calls it by kind
 ("Planet 2"). A longer name is a protocol error.
@@ -516,7 +544,7 @@ cargo hold while the hold has its ammo.
 | 5 | docked | station index | — |
 | 6 | respawn | — | — |
 | 7 | launched | — | — |
-| 8 | dropped out of warp | reason: 0 pilot, 1 power, 2 engine damage, 3 autopilot, 4 galactic rim | — |
+| 8 | dropped out of warp | reason: 0 pilot, 1 power, 2 engine damage, 3 autopilot, 4 galactic rim, 5 gravity well, 6 star heat (stopped where the starlight is safe) | — |
 | 9 | course complete | body index or 0xFF | — |
 | 10 | credits | amount gained (saturating) | reason: 1 bounty, 2 mission, 3 refit refund (4 was a credit cache, no longer sent) |
 | 11 | your shot hit | target id | as kind 1 (section, damage flags); only to the pilot who fired |
@@ -662,9 +690,11 @@ count × { u16 id, u8 kind, i8 rx, i8 ry, i8 rz, u32 range, u8 bearing, u8 hull 
 ```
 
 Kinds: 1 ally (a player ship), 2 enemy (hostile to you), 3 neutral, 4
-rocket, 6 station (id 0). (Kind 7, a credit cache, is no longer sent.) The kind is per viewer: a Vex is 2 while
+rocket, 6 station (id 0), 8 a player's station (a ship id: it can be
+locked, approached and attacked). (Kind 7, a credit cache, is no longer sent.) The kind is per viewer: a Vex is 2 while
 it is hostile to you and 3 otherwise; a player ship is 2 for 60 s after it
-hit you and 1 otherwise.
+hit you and 1 otherwise; a player's station is 2 while it is shooting at
+you (for 60 s after you hit it) and 8 otherwise.
 `rx, ry, rz` (−63..63) form a radar plot in the ship's frame: right, forward,
 up, on a square-root range scale (63 = 12 km and beyond). `range` is in
 metres. `bearing` is the chart direction from the ship to the contact (same
@@ -776,7 +806,76 @@ str text            // "Design OK." or the first problem found (≤ 60 chars)
 
 Stats are filled in whenever the design's shape is valid, even if `ok` = 0.
 
-### MARKET
+### PANEL
+
+A list screen the server lays out and the client draws (1.21). One
+renderer covers every station screen; the client sends the keys pressed
+as PANEL_OP and the server answers each with a new PANEL.
+
+```
+u8  panel           // 1 station (docked), 2 cargo hold, 3 space (nothing in range)
+u8  tab             // the tab shown
+u8  ntabs           // <= 6
+ntabs × str tab     // tab names (<= 10 chars)
+u8  sel             // the selected row (absolute)
+u8  flags           // 0x01 select row `sel`, 0x02 open the shipyard (a refit), 0x04 show it now
+str title (<= 26), str corner (<= 18), str info (<= 52)
+u8  ncols           // <= 4
+ncols × u8 col      // x / 2 of cells 1.. (0: right-aligned at the edge)
+str heads (<= 52)   // column headings, '|'-separated like a row
+u8  total           // rows in the whole list
+u8  first           // index of the first row sent
+u8  nrows           // <= 16
+nrows × { u8 flags, str cells (<= 40) }   // cells '|'-separated
+str detail (<= 104) // about the selected row: lines '|'-separated
+str note (<= 52)    // the last result; a leading '!' marks a refusal
+str keys (<= 120)   // key hints, lines '|'-separated
+```
+
+Row flags: `0x01` a heading (not selectable), `0x02` dim, `0x04` green
+(in a cart, upgraded), `0x08` orange, `0x10` a text row: ENTER types a
+line, sent as PANEL_OP key 8. The rows sent are a window of the list
+around `sel` (the server sends 10; the encoder drops rows that would not
+fit the frame). A client keeps showing the window it has and asks for
+another by selecting a row (key 1).
+
+PANEL_OP keys: 0 open (`panel`; `tab` 0xFF starts on the first tab), 1
+select `row`, 2 show tab `tab`, 3 + (add / more / upgrade), 4 − (remove /
+less / downgrade), 5 ENTER (do it: buy, sell, move, give, fit), 6 DEL
+(empty the cart, detach, remove), 7 2nd, 8 text (`text`: the line typed
+for a text row), 9 close. A key on a row acts on the row at that index as
+the list stands; a key for a panel that is not open is answered with the
+open one (or nothing).
+
+Panel 1, docked at a **Waypoint** (the server's stations; unaligned, open
+to every pilot): tabs Buy, Sell, Store, Refit. Buy and Sell are carts: +
+and − put items (and station modules, fitted on the spot) in and out, and
+nothing is charged or paid until ENTER. Store moves items between the hold
+and the pilot's storage at that station (+ into storage, − back aboard,
+ENTER moves them); stored items stay there when the ship is lost. Refit:
+ENTER answers with flag 0x02 (the client opens its shipyard and sends
+DESIGN as before). Docked at a **player station** (its owner and members
+only): tabs Store, Refit and Station: the station's credit pool (give
+credits and steel), its module slots, the modules and each upgradeable
+stat's level (up to 10), the members and its name. Members give, buy
+slots, fit and upgrade; only the owner downgrades, detaches, edits the
+members or renames. Its Store tab also lists the station's stock of
+rounds (− marks rounds to take aboard, ENTER takes them: free for the
+owner, half price for members) and its daily supply budget (the owner's
++ / − and ENTER), which the server spends on rounds once a day.
+
+Panel 2 is the cargo hold (tabs Systems, Cargo; the client shows its own
+Systems screen for tab 0). Panel 3 comes with flag 0x04 as the answer to
+ACTION 9 with nothing in range: found a station there (a text row: its
+name; 50,000 credits) or deliver steel plates to one being built.
+
+Within 20 km of a Waypoint there is no combat: no damage is done to or by
+a ship there (training and practice drones excepted), and the Vex leave
+ships there alone.
+
+### MARKET (legacy)
+
+Since 1.21 the client uses PANEL; the server still answers TRADE.
 
 ```
 u8  station         // index in the sector's SECTOR list, 0xFF = not docked
@@ -971,6 +1070,8 @@ C: INPUT/ACTION S: VIEW / STATUS / EVENT / MESSAGE as they happen
 C: VIEW_ACK     (after each VIEW the client takes in)
 C: COURSE       S: ... EVENT(entered sector), SECTOR ... EVENT(course complete)
 C: SYSTEMS_OP   S: SYSTEMS or PART                        (any time in flight)
+C: PANEL_OP     S: PANEL                                  (station screens, the hold)
+C: ACTION 9     S: EVENT(docked) / MESSAGE, or PANEL(show) with nothing in range
 C: DESIGN(0/1)  S: DESIGN_RESULT                  (docked only: refit in place; mode 1
                    rebuilds the ship where it is docked, no EVENT(launched); in
                    flight it is refused with "Dock at a station to refit.")

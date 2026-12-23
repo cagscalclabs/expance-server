@@ -18,7 +18,7 @@ from . import clock
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 19
+PROTO_MINOR = 21
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = clock.TICK_RATE   # ticks (and VIEWs) a second
@@ -93,6 +93,7 @@ class MsgType(IntEnum):
     TARGET = 0x18
     SYSTEMS_OP = 0x19
     CHAT_SEND = 0x1A
+    PANEL_OP = 0x1B
     DESIGN = 0x20
     ASSET = 0x21
     ASSET_MANIFEST = 0x22
@@ -122,6 +123,7 @@ class MsgType(IntEnum):
     MARKET = 0xA5
     SYSTEMS = 0xA6
     PART = 0xA7
+    PANEL = 0xA8
 
 
 class RejectReason(IntEnum):
@@ -193,6 +195,7 @@ class BodyKind(IntEnum):
     STATION = 3
     ASTEROIDS = 4
     NEBULA = 5
+    BLACK_HOLE = 6       # a star that collapsed: no light, a crushing pull
 
 
 class ContactKind(IntEnum):
@@ -202,6 +205,7 @@ class ContactKind(IntEnum):
     ROCKET = 4
     STATION = 6
     CACHE = 7            # a credit cache (salvage) to fly through
+    STARBASE = 8         # a pilot-built station (an entity: lockable, attackable)
 
 
 class StatusFlags(IntFlag):
@@ -253,6 +257,8 @@ class WarpDrop(IntEnum):
     ENGINE = 2
     AUTOPILOT = 3
     RIM = 4
+    GRAVITY = 5          # a gravity well collapsed the bubble
+    HEAT = 6             # out at a safe distance from a star's heat
 
 
 class CreditReason(IntEnum):
@@ -1589,6 +1595,141 @@ class Market(Message):
                               r.u8()) for _ in range(n)]
         m.text = r.str()
         return m
+
+
+# ---- PANEL: server-built list screens (1.21) ------------------------------------
+# The station's [y=] screen (Buy, Sell, Store, Refit, Station), the cargo
+# hold and the construction screen are lists the server lays out; the
+# client draws them and sends the keys pressed (PANEL_OP). See PROTOCOL.md.
+
+class PanelId(IntEnum):
+    NONE = 0          # closed (the server ended it: undocked, destroyed)
+    STATION = 1       # [y=] docked
+    CARGO = 2         # [window], the Cargo tab
+    SPACE = 3         # [y=] in space with nothing to dock with: build a station
+
+
+class PanelKey(IntEnum):
+    OPEN = 0          # show it (the server answers PANEL)
+    SELECT = 1        # the selected row changed (up / down)
+    TAB = 2           # another tab (left / right)
+    ADD = 3           # [+]
+    SUB = 4           # [-]
+    ENTER = 5
+    DEL = 6
+    SECOND = 7        # [2nd]
+    TEXT = 8          # text typed for the row (a row with PANEL_ROW_TEXT)
+    CLOSE = 9         # the pilot left the screen
+
+
+PANEL_SEL = 0x01      # PANEL flags: jump to row `sel`
+PANEL_REFIT = 0x02    # open the shipyard (a refit where the ship is docked)
+PANEL_SHOW = 0x04     # show it now (the answer to [y=] in space)
+PANEL_ROW_HEAD = 0x01   # row flags: a heading (not selectable)
+PANEL_ROW_DIM = 0x02
+PANEL_ROW_GOOD = 0x04   # green
+PANEL_ROW_WARN = 0x08   # orange
+PANEL_ROW_TEXT = 0x10   # ENTER types a line for it (PANEL_OP TEXT)
+MAX_PANEL_TABS = 6
+MAX_PANEL_ROWS = 16     # rows in one PANEL (a window of the list: `first`, `total`)
+MAX_PANEL_COLS = 4
+PANEL_CELL = 40         # chars in a row (cells, '|'-separated)
+
+
+@dataclass(frozen=True)
+class PanelRow:
+    flags: int
+    cells: str          # cells separated by '|', drawn at the panel's columns
+
+
+@dataclass
+class Panel(Message):
+    """PANEL (0xA8): a list screen laid out by the server."""
+    TYPE: ClassVar[int] = MsgType.PANEL
+    panel: int = PanelId.NONE
+    tab: int = 0
+    tabs: list[str] = field(default_factory=list)   # <= 10 chars each
+    sel: int = 0              # the selected row (absolute)
+    flags: int = 0
+    title: str = ""           # header, left (<= 26)
+    corner: str = ""          # header, right (<= 18)
+    info: str = ""            # the line under the header (<= 52)
+    cols: list[int] = field(default_factory=list)   # x / 2 of cells 1.. (0: right edge)
+    heads: str = ""           # column headings, '|'-separated
+    total: int = 0            # rows in the whole list
+    first: int = 0            # index of rows[0]
+    rows: list[PanelRow] = field(default_factory=list)
+    detail: str = ""          # about the selected row: two lines, '|'-separated (<= 104)
+    note: str = ""            # the last result (<= 52; a leading '!' draws it orange)
+    keys: str = ""            # key hints, '|'-separated lines (<= 120)
+
+    def write(self, w):
+        w.u8(self.panel).u8(self.tab)
+        tabs = self.tabs[:MAX_PANEL_TABS]
+        w.u8(len(tabs))
+        for t in tabs:
+            w.str(t[:10])
+        w.u8(self.sel).u8(self.flags)
+        w.str(self.title[:26]).str(self.corner[:18]).str(self.info[:52])
+        cols = self.cols[:MAX_PANEL_COLS]
+        w.u8(len(cols))
+        for c in cols:
+            w.u8(c)
+        w.str(self.heads[:52])
+        tail = Writer()
+        tail.str(self.detail[:104]).str(self.note[:52]).str(self.keys[:120])
+        # as many rows as fit the frame (the selected one's window first)
+        room = MAX_FRAME - 1 - len(w.buf) - 3 - len(tail.buf)
+        rows = []
+        for r in self.rows[:MAX_PANEL_ROWS]:
+            n = 2 + len(r.cells[:PANEL_CELL])
+            if n > room:
+                break
+            rows.append(r)
+            room -= n
+        w.u8(self.total).u8(self.first).u8(len(rows))
+        for r in rows:
+            w.u8(r.flags).str(r.cells[:PANEL_CELL])
+        w.buf += tail.buf
+
+    @classmethod
+    def read(cls, r):
+        m = cls(r.u8(), r.u8())
+        n = r.u8()
+        if n > MAX_PANEL_TABS:
+            raise ProtocolError("PANEL: too many tabs")
+        m.tabs = [r.str() for _ in range(n)]
+        m.sel, m.flags = r.u8(), r.u8()
+        m.title, m.corner, m.info = r.str(), r.str(), r.str()
+        n = r.u8()
+        if n > MAX_PANEL_COLS:
+            raise ProtocolError("PANEL: too many columns")
+        m.cols = [r.u8() for _ in range(n)]
+        m.heads = r.str()
+        m.total, m.first, n = r.u8(), r.u8(), r.u8()
+        if n > MAX_PANEL_ROWS:
+            raise ProtocolError("PANEL: too many rows")
+        m.rows = [PanelRow(r.u8(), r.str()) for _ in range(n)]
+        m.detail, m.note, m.keys = r.str(), r.str(), r.str()
+        return m
+
+
+@dataclass
+class PanelOp(Message):
+    """PANEL_OP (0x1B), client to server: a key on a PANEL screen."""
+    TYPE: ClassVar[int] = MsgType.PANEL_OP
+    panel: int = 0
+    tab: int = 0
+    row: int = 0
+    key: int = 0
+    text: str = ""            # PanelKey.TEXT: what was typed (<= 16)
+
+    def write(self, w):
+        w.u8(self.panel).u8(self.tab).u8(self.row).u8(self.key).str(self.text[:16])
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.u8(), r.u8(), r.u8(), r.u8(), r.str())
 
 
 MAX_SYSTEM_ROWS = 24      # SYSTEMS rows (6 sections x 4 slots)

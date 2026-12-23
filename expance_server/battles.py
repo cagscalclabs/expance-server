@@ -51,8 +51,10 @@ from typing import Callable
 
 from . import vec as V
 from .clock import TICK_RATE, seconds, ticks
-from .protocol import BodyKind
+from .protocol import BodyKind, ContactKind
 from .sim import body_name
+
+STARBASE = ContactKind.STARBASE
 
 log = logging.getLogger("expance.battles")
 
@@ -93,9 +95,19 @@ def _vec(v: V.Vec, k: int = 1) -> list[float]:
 
 @dataclass
 class _Anchor:
+    """Where a battle began. It moves with the body the fight is near
+    (`ref`, Sim.frame_at), so the film sees the fight, not Earth's orbit."""
     sx: int
     sy: int
     pos: V.Vec
+    ref: int = -1
+    base: V.Vec = V.ZERO         # the ref body's position when it began
+    start: V.Vec = V.ZERO        # pos then
+
+    def follow(self, sim) -> None:
+        if self.ref >= 0:
+            now = sim.where(self.sx, self.sy)[self.ref]
+            self.pos = V.add(self.start, V.sub(now, self.base))
 
 
 @dataclass
@@ -166,6 +178,8 @@ class Recorder:
             self.battles = []
 
     def _observe(self, sim) -> None:
+        for b in self.battles:
+            b.anchor.follow(sim)
         bolts = sim.bolts
         rockets = sim.rockets
         new_bolts = [b for i, b in bolts.items() if i not in self.prev_bolts]
@@ -202,7 +216,8 @@ class Recorder:
         if not pilots:
             return False
         for o in sim.ships.values():
-            if not o.in_space or o.docked is not None or o.practice:
+            if not o.in_space or o.docked is not None or o.practice \
+                    or o.kind == ContactKind.STARBASE:
                 continue
             for p in pilots:
                 if (o is not p and sim.near(p, o.sx, o.sy)
@@ -243,7 +258,7 @@ class Recorder:
         best.hits += hit
         for i in ids:
             s = sim.ships.get(i) if i else None
-            if s is not None and not s.destroyed:
+            if s is not None and not s.destroyed and s.kind != STARBASE:
                 best.participants.add(i)
 
     def _merge(self) -> None:
@@ -278,7 +293,9 @@ class Recorder:
         bid = secrets.token_hex(8)
         path = self.rec_dir / f"{bid}.rec.gz.part"
         fh = gzip.open(path, "wt", encoding="ascii", compresslevel=5)
-        b = Battle(bid, _Anchor(sx, sy, pos), sim.ticks, sim.ticks, path, fh)
+        ref = sim.frame_at(sx, sy, pos)
+        base = sim.where(sx, sy)[ref] if ref >= 0 else V.ZERO
+        b = Battle(bid, _Anchor(sx, sy, pos, ref, base, pos), sim.ticks, sim.ticks, path, fh)
         fh.write(json.dumps(self._header(sim, b), separators=(",", ":")) + "\n")
         self.battles.append(b)
         log.info("battle %s: recording (sector %d,%d)", bid, sx, sy)
@@ -292,8 +309,9 @@ class Recorder:
                 if not sim.galaxy.valid(sx, sy):
                     continue
                 info = sim.galaxy.sector(sx, sy)
+                where = sim.where(sx, sy)
                 for i, body in enumerate(info.bodies):
-                    r = sim.rel_to(b.anchor, sx, sy, body.pos)
+                    r = sim.rel_to(b.anchor, sx, sy, where[i])
                     d = V.length(r) - body.radius
                     # suns and nebulae always; planets while they look bigger
                     # than a dot; stations nearby
@@ -345,8 +363,8 @@ class Recorder:
         if n:
             b.centre = (cx / n, cy / n, cz / n)
         for s in sim.ships.values():
-            if s.docked is not None or not sim.near(b.anchor, s.sx, s.sy):
-                continue
+            if s.docked is not None or s.kind == STARBASE or not sim.near(b.anchor, s.sx, s.sy):
+                continue                     # (player stations: not filmed)
             r = sim.rel_to(b.anchor, s.sx, s.sy, s.pos)
             d = V.dist(r, b.centre)
             part = s.id in b.participants

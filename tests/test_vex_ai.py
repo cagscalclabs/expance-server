@@ -9,7 +9,7 @@ import pytest
 from expance_server import sim as S
 from expance_server.clock import ticks
 from expance_server import vec as V
-from expance_server.galaxy import Galaxy
+from expance_server.galaxy import AU, Galaxy
 
 from tests.test_sim import ahead, clear_vex, pilot, run
 
@@ -27,7 +27,7 @@ def make_arena(seed=11):
     clear_vex(sim)
     pid, s = pilot(sim)
     s.docked = None
-    s.pos = (200_000_000.0, -150_000_000.0, 0.0)
+    s.pos = (0.0, 0.0, 2.0 * AU)             # deep space: 2 AU above the Sun
     s.frame = V.Frame((1.0, 0.0, 0.0))
     v = sim.spawn_vex(s.sx, s.sy, ahead(s, 2500, right=600))
     v.hostile.add(pid)                       # past looking: it has chosen to fight

@@ -78,13 +78,21 @@ class StatId(IntEnum):
 
 @dataclass(frozen=True)
 class StatSpec:
+    """An upgradeable stat: what each level does (its factor), the same on
+    a ship and a station; how many levels there are is the owner's
+    (SHIP_MAX_UPGRADE_LEVELS, BASE_MAX_UPGRADE_LEVELS: max_level)."""
     id: int
     name: str                 # <= 12 chars (wire)
     step: float               # per level: fraction (mul / less) or units (add)
-    mode: str                 # "mul": x (1 + step L), "less": x (1 - step L), "add": + step L,
-                              # "steps": + the sum of the first L entries of `steps`
-    max_level: int = 3
+    mode: str                 # "mul": x (1 + step L), "less": x (1 - step L) (at least
+                              # LESS_FLOOR), "add": + step L, "steps": + the sum of the
+                              # first L entries of `steps` (no more levels than steps)
     steps: tuple[float, ...] = ()
+
+
+SHIP_MAX_UPGRADE_LEVELS = 3   # levels a ship's part can take in each stat
+BASE_MAX_UPGRADE_LEVELS = 10  # ... and a station's module
+LESS_FLOOR = 0.25             # "less" stats come down to at most this share
 
 
 WARP_STEPS = (0.25, 0.50, 1.00)   # warp factor each engine upgrade level adds (+1.75 at 3)
@@ -106,6 +114,13 @@ STATS: dict[int, StatSpec] = {s.id: s for s in (
     StatSpec(StatId.TURN, "Turning", 0.10, "mul"),
     StatSpec(StatId.WARP, "Max warp", 0.0, "steps", steps=WARP_STEPS),
 )}
+def max_level(stat: int, base: bool = False) -> int:
+    """How many levels `stat` takes on a ship (or, base, a station)."""
+    spec = STATS[stat]
+    cap = BASE_MAX_UPGRADE_LEVELS if base else SHIP_MAX_UPGRADE_LEVELS
+    return min(cap, len(spec.steps)) if spec.mode == "steps" else cap
+
+
 UPGRADE_COST_SHARE = 0.35     # credits per level: this x the part's price x the level
 UPGRADE_S_PER_TONNE = 15.0    # s per tonne of the part x the level (station rate)
 
@@ -117,7 +132,7 @@ def boosted(value: float, stat: int, level: int) -> float:
     if spec.mode == "add":
         return value + spec.step * level
     if spec.mode == "less":
-        return value * max(0.1, 1.0 - spec.step * level)
+        return value * max(LESS_FLOOR, 1.0 - spec.step * level)
     return value * (1.0 + spec.step * level)
 
 
@@ -421,4 +436,5 @@ class Munition:
 __all__ = ["ArmorPlate", "Bridge", "Capacitor", "Drive", "ENERGY_FAMILIES", "Emitter",
            "FAMILY_NAMES", "Family", "Fit", "Generator", "Hold", "Launcher", "Munition",
            "PROJECTILE_FAMILIES", "Radiator", "Rcs", "STATS", "Sensor", "Shield", "StatId",
-           "StatSpec", "Tech", "Mount", "boosted", "upgrade_cost", "upgrade_seconds"]
+           "StatSpec", "Tech", "Mount", "boosted", "upgrade_cost", "upgrade_seconds", "max_level",
+           "SHIP_MAX_UPGRADE_LEVELS", "BASE_MAX_UPGRADE_LEVELS"]

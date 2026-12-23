@@ -149,7 +149,7 @@ def shields() -> str:
         t = p.tech
         if not isinstance(t, Shield):
             continue
-        shop = ("Supplies at a station, fitted at once" if p.id == SH.PartId.LIGHT_SHIELD
+        shop = ("Buy tab at a Waypoint, fitted at once" if p.id == SH.PartId.LIGHT_SHIELD
                 else f"shipyard, {cr(p.cost)}")
         rows.append([f"<strong>{escape(p.name)}</strong>", num(t.pool), f"{num(t.recharge)}/s",
                      f"{num(t.draw)} PU/s", f"{p.mass} t", str(p.hp), shop])
@@ -207,7 +207,7 @@ def items() -> str:
         price = cr(it.price) if it.stocked else "not sold"
         rows.append([f"<strong>{escape(it.name)}</strong>", CAT_NAMES[it.cat], price,
                      cr(it.price * SH.SELL_RATE), f"{it.mass_kg:,} kg"])
-    return _table(["Item", "Supplies heading", "Price", "Station pays", "Mass"], rows)
+    return _table(["Item", "Buy tab heading", "Price", "Station pays", "Mass"], rows)
 
 
 LESS_NAMES = {StatId.RATE: "Cooldown", StatId.EFFICIENCY: "Energy a shot",

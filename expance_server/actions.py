@@ -57,7 +57,9 @@ def in_arc(sim: Sim, s: Ship, section: int, arc: float, o: Ship | None,
            reach: float = math.inf) -> bool:
     """Is o inside a weapon's arc (`arc` as the tech gives it; the mount
     widens it, mount_arc) and within `reach`? Its silhouette counts."""
-    arc = mount_arc(section, arc)
+    from .protocol import ContactKind
+    # a station's turrets turn all round; a ship's mounts see their arc
+    arc = 180.0 if s.kind == ContactKind.STARBASE else mount_arc(section, arc)
     if o is None or not o.in_space or not sim.near(s, o.sx, o.sy):
         return False
     d, ang = off_axis(sim, s, section, o)
@@ -137,7 +139,7 @@ def emit_bolt(sim: Sim, s: Ship, section: int, e, name: str = "laser") -> None:
     muzzle = sim._muzzle(s, section)
     team = FX.TEAM_PLAYER if s.is_player else FX.TEAM_VEX
     bolt = Bolt(sim._alloc_id(), s.id, team, s.sx, s.sy, muzzle, mount_axis(s.frame, section),
-                0, V.ZERO, 0.0, spec=e, name=name)
+                0, V.ZERO, 0.0, spec=e, name=name, ref=sim.ref_of(s))
     st = sim.players.get(s.id) if s.is_player else None
     if st is not None:
         st.combat["shots"] += 1
@@ -151,7 +153,7 @@ def emit_bolt(sim: Sim, s: Ship, section: int, e, name: str = "laser") -> None:
         bolt.amount = e.damage - (e.damage - e.damage_far) * k
         # the bolt first moves next tick, the target once before that
         # (bolts step before ships): lead from where it will be then
-        start = V.add(V.sub(rel, V.sub(muzzle, s.pos)), V.mul(best.vel, sim.TICK))
+        start = V.add(V.sub(rel, V.sub(muzzle, s.pos)), V.mul(best.vel, sim.dt))
         bolt.dir = sim._lead_dir(start, best.vel, e.speed)
     sim.bolts[bolt.id] = bolt
 
@@ -223,7 +225,8 @@ def launch_round(sim: Sim, s: Ship, section: int, arc: float, mun, name: str = "
     pos = V.add(sim._muzzle(s, section), V.mul(axis, s.radius * 0.5 + 4))
     vel = V.add(s.vel, V.mul(axis, mun.launch_speed))
     r = Rocket(sim._alloc_id(), s.id, s.kind, s.sx, s.sy, pos, vel, s.vel, target,
-               fuel=mun.burn, ttl=mun.ttl, trail=[(s.sx, s.sy, pos)], spec=mun, name=name)
+               fuel=mun.burn, ttl=mun.ttl, trail=[(s.sx, s.sy, pos)], spec=mun, name=name,
+               ref=sim.ref_of(s))
     sim.rockets[r.id] = r
     return r
 

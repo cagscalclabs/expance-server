@@ -40,7 +40,7 @@
             <li><a href="#controls-map">Map</a></li>
             <li><a href="#controls-chat">Chat</a></li>
             <li><a href="#controls-power">Power</a></li>
-            <li><a href="#controls-supplies">Supplies</a></li>
+            <li><a href="#controls-station">Station screens</a></li>
             <li><a href="#controls-systems">Systems and parts</a></li>
             <li><a href="#controls-text">Typing text</a></li>
           </ol></li>
@@ -50,6 +50,7 @@
             <li><a href="#flying-speed">Speed and warp</a></li>
             <li><a href="#flying-dock">Docking and orbit</a></li>
             <li><a href="#flying-power">Power</a></li>
+            <li><a href="#flying-space">Gravity, heat and rocks</a></li>
           </ol></li>
         <li><a href="#map">4. The map</a>
           <ol>
@@ -87,6 +88,7 @@
         <li><a href="#workshop">10. Alloys and the workshop</a></li>
         <li><a href="#economy">11. Credits and supplies</a></li>
         <li><a href="#world">12. The Vex and the world</a></li>
+        <li><a href="#stations">13. Your own station</a></li>
       </ol>
     </nav>
 
@@ -132,7 +134,7 @@
       <!-- ============================================================ 2 -->
       <section class="part" id="controls" aria-labelledby="controls-h">
         <header><h2 id="controls-h">Controls</h2><span>02</span></header>
-        <p>Keys are named as they are printed on the calculator. <kbd>X,T,θ,n</kbd> is the key under <kbd>alpha</kbd>; <kbd>×</kbd> is the multiply key.</p>
+        <p>Keys are named as they are printed on the calculator. <kbd>X,T,θ,n</kbd> is the key under <kbd>alpha</kbd>; <kbd>×</kbd> is the multiply key and <kbd>÷</kbd> the divide key.</p>
 
         <h3 id="controls-flight">Flight</h3>
         <div class="tablewrap"><table class="keys"><thead><tr><th>Key</th><th>What it does</th></tr></thead><tbody>
@@ -141,7 +143,7 @@
           <tr><td><kbd>4</kbd> <kbd>6</kbd></td><td>Roll left and right.</td></tr>
           <tr><td><kbd>+</kbd> <kbd>−</kbd></td><td>Set speed up or down a step (hold to repeat). In warp: the warp factor, in 0.1 steps.</td></tr>
           <tr><td><kbd>×</kbd></td><td>Engage or drop warp.</td></tr>
-          <tr><td><kbd>del</kbd></td><td>All stop (also drops warp and cancels the autopilot).</td></tr>
+          <tr><td><kbd>÷</kbd></td><td>All stop (also drops warp and cancels the autopilot).</td></tr>
           <tr><td><kbd>2nd</kbd></td><td>Fire the selected weapon group (hold to keep firing). After you come back from another screen, release it once first, so a key held on a menu never fires.</td></tr>
           <tr><td><kbd>mode</kbd></td><td>Next weapon group.</td></tr>
           <tr><td><kbd>X,T,θ,n</kbd></td><td><strong>Engage</strong>: lock the next contact (nearest first) and follow it in the combat mode. Press again to disengage; the lock stays. See <a href="#weapons-engage">Engaging</a>.</td></tr>
@@ -149,7 +151,7 @@
           <tr><td><kbd>sto→</kbd></td><td><strong>Film the battle</strong> you were just in: after a fight ends you have 30 seconds to ask, and the film appears under the map on the World Map page a few minutes later. Battles nobody asks for are not kept.</td></tr>
           <tr><td><kbd>alpha</kbd></td><td><strong>Fire at will</strong>: every weapon that has your locked target in its arc empties at it (see <a href="#weapons-aim">Aiming and firing</a>).</td></tr>
           <tr><td><kbd>zoom</kbd></td><td>Switch between the chase camera and the cockpit.</td></tr>
-          <tr><td><kbd>y=</kbd></td><td>Dock at a station or orbit a planet when you are in range; again to leave orbit. Docked: open the station's Supplies.</td></tr>
+          <tr><td><kbd>y=</kbd></td><td>The station key. Dock at a station or orbit a planet when you are in range; again to leave orbit. Docked: open the station's screens. Nothing in range: the screen for <a href="#stations">building your own station</a>.</td></tr>
           <tr><td><kbd>graph</kbd></td><td>The map.</td></tr>
           <tr><td><kbd>trace</kbd></td><td>The power screen.</td></tr>
           <tr><td><kbd>window</kbd></td><td>Systems, the ship's workshop (not during a fight).</td></tr>
@@ -189,15 +191,23 @@
         <p>Lines from other pilots appear at the top of the screen in pink, after their callsign in cyan; lines from visitors to the World Map page come as <strong>WEB</strong>, in green. Your own lines go to the World Map page too, shown in a bubble by your ship on the system chart (which, like the ships, is two minutes behind). Be kind: everything said in chat is public and logged by the server.</p>
 
         <h3 id="controls-power">Power</h3>
-        <p><kbd>▲</kbd> <kbd>▼</kbd> pick a system, <kbd>◀</kbd> <kbd>▶</kbd> set its level from 0 to 10 (life support is fixed), <kbd>enter</kbd> everything to 10, <kbd>del</kbd> all stop, <kbd>graph</kbd> the map, <kbd>trace</kbd> or <kbd>clear</kbd> back to flight.</p>
+        <p><kbd>▲</kbd> <kbd>▼</kbd> pick a system, <kbd>+</kbd> <kbd>−</kbd> set its level from 0 to 10 (life support is fixed), <kbd>enter</kbd> everything to 10, <kbd>÷</kbd> all stop, <kbd>graph</kbd> the map, <kbd>trace</kbd> or <kbd>clear</kbd> back to flight.</p>
 
-        <h3 id="controls-supplies">Supplies (docked, <kbd>y=</kbd>)</h3>
-        <p><kbd>▲</kbd> <kbd>▼</kbd> pick an item, <kbd>▶</kbd> buy one, <kbd>◀</kbd> sell one, <kbd>enter</kbd> buy as many as fit and you can afford, <kbd>del</kbd> sell all of it, <kbd>window</kbd> refit the ship in the shipyard, <kbd>y=</kbd> or <kbd>clear</kbd> back. For the free practice drone, <kbd>▶</kbd> books one and <kbd>◀</kbd> cancels it.</p>
+        <h3 id="controls-station">Station screens (docked, <kbd>y=</kbd>)</h3>
+        <p>One key opens every station feature as tabs: at a Waypoint <strong>Buy</strong>, <strong>Sell</strong>, <strong>Store</strong> and <strong>Refit</strong>; at your own station Store, Refit and <strong>Station</strong>. <kbd>◀</kbd> <kbd>▶</kbd> switch tabs, <kbd>▲</kbd> <kbd>▼</kbd> pick a row, <kbd>+</kbd> <kbd>−</kbd> change an amount, <kbd>enter</kbd> does it, <kbd>del</kbd> empties the row, <kbd>y=</kbd> or <kbd>clear</kbd> back.</p>
+        <div class="tablewrap"><table class="keys"><thead><tr><th>Tab</th><th>What it does</th></tr></thead><tbody>
+          <tr><td>Buy</td><td>A cart: <kbd>+</kbd> <kbd>−</kbd> add or take off one, and nothing is bought until <kbd>enter</kbd>. The header shows the cart's total. The cart only takes what your credits, hold and free slots allow. For the free practice drone, <kbd>+</kbd> books one and <kbd>−</kbd> cancels it.</td></tr>
+          <tr><td>Sell</td><td>A cart of what your hold carries, at half price, sold on <kbd>enter</kbd>.</td></tr>
+          <tr><td>Store</td><td>Keep items at this station: <kbd>+</kbd> marks one to put into storage, <kbd>−</kbd> one to take back aboard, <kbd>enter</kbd> moves them. Stored items are safe when your ship is lost.</td></tr>
+          <tr><td>Refit</td><td><kbd>enter</kbd> opens the shipyard (<kbd>clear</kbd> there comes back).</td></tr>
+          <tr><td>Station</td><td>Your own station's pool, slots, modules and members: see <a href="#stations">Your own station</a>.</td></tr>
+        </tbody></table></div>
+        <p>A row that asks for a name (a member's callsign, a new station's name) types like the chat: <kbd>alpha</kbd> switches letters and digits, <kbd>del</kbd> erases, <kbd>enter</kbd> sends, <kbd>clear</kbd> cancels.</p>
 
         <h3 id="controls-systems">Systems and parts (<kbd>window</kbd>)</h3>
         <div class="tablewrap"><table class="keys"><thead><tr><th>Screen</th><th>Keys</th></tr></thead><tbody>
-          <tr><td>Systems</td><td><kbd>▲</kbd> <kbd>▼</kbd> pick a row (the hull, then each part), <kbd>◀</kbd> <kbd>▶</kbd> the alloy to rebuild it in, <kbd>enter</kbd> repair, <kbd>2nd</kbd> rebuild in that alloy, <kbd>del</kbd> stop the current job, <kbd>+</kbd> fit a hardpoint kit to the row's section, <kbd>stat</kbd> the part's stats, <kbd>alpha</kbd> the cargo hold, <kbd>window</kbd> refit (docked) or back, <kbd>clear</kbd> back.</td></tr>
-          <tr><td>Cargo hold</td><td>What the hold carries, docked or in space: each item's count and mass, and how full the hold is (rounds already in a launcher are not counted). <kbd>▲</kbd> <kbd>▼</kbd> scroll, <kbd>y=</kbd> the station's Supplies (docked), <kbd>alpha</kbd> or <kbd>clear</kbd> back.</td></tr>
+          <tr><td>Systems</td><td><kbd>▲</kbd> <kbd>▼</kbd> pick a row (the hull, then each part), <kbd>+</kbd> <kbd>−</kbd> the alloy to rebuild it in, <kbd>enter</kbd> repair, <kbd>2nd</kbd> rebuild in that alloy, <kbd>del</kbd> stop the current job, <kbd>alpha</kbd> fit a hardpoint kit to the row's section, <kbd>stat</kbd> the part's stats, <kbd>◀</kbd> <kbd>▶</kbd> the Cargo tab, <kbd>window</kbd> or <kbd>clear</kbd> back.</td></tr>
+          <tr><td>Cargo</td><td>What the hold carries, docked or in space: each item's count and mass, and how full the hold is (rounds already in a launcher are not counted). <kbd>▲</kbd> <kbd>▼</kbd> scroll, <kbd>◀</kbd> <kbd>▶</kbd> back to Systems, <kbd>clear</kbd> back to flight.</td></tr>
           <tr><td>Part (<kbd>stat</kbd>)</td><td><kbd>▲</kbd> <kbd>▼</kbd> pick an upgrade or, on a launcher, a round it can fire. <kbd>enter</kbd> orders the upgrade (docked) or loads the round. <kbd>stat</kbd> or <kbd>clear</kbd> back.</td></tr>
         </tbody></table></div>
         <p>Jobs queue on the server and keep running when you close the screen; the console tells you when each one finishes.</p>
@@ -224,19 +234,29 @@
 
         <h3 id="flying-speed">Speed and warp</h3>
         <p><kbd>+</kbd> and <kbd>−</kbd> step the set speed up a ladder (10, 25, 50, 100 m/s … 1, 10, 100, 1000 km/s …) up to your engine's rating. The ship accelerates toward it along its nose.</p>
-        <p><kbd>×</kbd> engages <strong>warp</strong>. Warp factor N moves you at 2<sup>N</sup> times the speed of light through the same space; it is not a jump. You need a warp-capable engine. More than one adds up, but not fully: your best engine's factor plus 0.6 times each other one's (two warp-2 engines give warp 3.2). Upgrading an engine's <strong>Max warp</strong> adds +0.25, then +0.5, then +1. Warp is refused while docked and for 1 second after you fire, and no weapon fires while you are in warp.</p>
-        <p>The <strong>autopilot</strong> flies you to a body or sector you pick on the map. It turns, accelerates, warps on long legs if it can, and brakes to stop short of the target. Steering, the speed keys or <kbd>del</kbd> give you back control.</p>
+        <p><kbd>×</kbd> engages <strong>warp</strong>. Warp factor N moves you at 2<sup>N</sup> times the speed of light through the same space; it is not a jump. You need a warp-capable engine. More than one adds up, but not fully: your best engine's factor plus 0.6 times each other one's (two warp-2 engines give warp 3.2). Upgrading an engine's <strong>Max warp</strong> adds +0.25, then +0.5, then +1. Warp is refused while docked, for 1 second after you fire, and inside a <a href="#flying-space">gravity well</a>; no weapon fires while you are in warp.</p>
+        <p>The <strong>autopilot</strong> flies you to a body or sector you pick on the map. It turns, accelerates, warps on long legs if it can, goes around gravity wells and planets in the way, slows down near surfaces and in asteroid fields, and brakes to stop short of the target. Next to a star it stops where a ship can idle safely: out of the star's heat and tides, where the drive holds against the pull (about 166 light-seconds from the Sun). Steering, the speed keys or <kbd>÷</kbd> give you back control.</p>
 
         <h3 id="flying-dock">Docking and orbit</h3>
         <ul>
-          <li><strong>Dock:</strong> press <kbd>y=</kbd> within 600 m of a Waypoint station's ring. The ship slows to 30 m/s and docks. Docked ships are repaired quickly and get their energy and shields back. Press <kbd>y=</kbd> again for Supplies, where you can also refit.</li>
-          <li><strong>Orbit:</strong> press <kbd>y=</kbd> within 6 radii of a planet. The ship coasts in a circular orbit, using no power, and you can still turn and fire. <kbd>y=</kbd>, the speed keys, warp or a course leave orbit.</li>
+          <li><strong>Dock:</strong> press <kbd>y=</kbd> within 600 m of a Waypoint station's ring (or of your own station). The ship slows to 30 m/s and docks. Docked ships are repaired quickly and get their energy and shields back. Press <kbd>y=</kbd> again for the <a href="#controls-station">station screens</a>. Waypoints are unaligned: everyone may dock, and there is no fighting within 20 km of one.</li>
+          <li><strong>Orbit:</strong> press <kbd>y=</kbd> within 6 radii of a planet. The ship coasts in a circular orbit at the speed the planet's gravity gives, using no power, and you can still turn and fire. <kbd>y=</kbd>, the speed keys, warp or a course leave orbit.</li>
         </ul>
 
         <h3 id="flying-power">Power</h3>
         <p>Generators make power (PU per second); every system draws some. Engines draw more the faster you go, and much more in warp. Energy weapons also take a charge from the <strong>capacitor</strong> for every shot. The capacitor covers short gaps between supply and demand.</p>
         <p>The power screen (<kbd>trace</kbd>) sets each system from 0 to 10. A lower level saves power and weakens the system: engines go slower, shields recharge slower, sensors see less far, weapons fire slower, radiators cool less, and RCS turns slower.</p>
         <div class="callout"><p><strong>Power failure.</strong> If demand outruns the generators and the capacitor runs dry, everything but life support goes down. Shields collapse, weapons stop, the ship can't turn or thrust and drops out of warp. The systems come back once the capacitor recharges to 25 %. Shed load before that happens. A damaged generator makes less power, and one in a section at 150 heat or more shuts down.</p></div>
+
+        <h3 id="flying-space">Gravity, heat and rocks</h3>
+        <p>The planets go round the Sun and the moons round their planets, at their real speeds. When the server restarts each night they are a day further on. A ship near a planet travels with it, so a ship parked by Earth stays by Earth and speeds there are measured against Earth. Stations stay put beside their planet.</p>
+        <ul>
+          <li><strong>Gravity.</strong> Every body pulls, harder the heavier it is and the closer you are. Your drive holds the ship against the pull, which leaves less thrust to manoeuvre with. If the pull is stronger than your drive, or the power fails, you fall. Hitting a planet or a star destroys the ship.</li>
+          <li><strong>Gravity wells.</strong> Warp needs nearly flat space. Close to a heavy body (36,000 km around Earth, 70 light-seconds around the Sun) warp won't engage, and a ship that warps into a well drops out at its edge, slowed down. Fly out of the well before you warp, and plan warp legs around planets and stars. Warping to a star drops you out further out, clear of its heat (158 light-seconds from the Sun), so you can wait there safely.</li>
+          <li><strong>Starlight.</strong> Close to a star its light overloads the shields on the side facing it, then heats the hull there until it burns. The console warns you. Mercury is safe, and so is where the autopilot stops or warp drops you.</li>
+          <li><strong>Black holes.</strong> A few sectors have a black hole where the star should be. It gives no light, but its pull is enormous and its tides tear apart a ship that gets too close, hundreds of thousands of kilometres out.</li>
+          <li><strong>Rocks.</strong> At dogfight speeds an asteroid field is harmless. Racing through one is not: a rock hits with its speed squared, and many times the field's safe speed it wrecks a ship. The console tells you the safe speed when you enter too fast.</li>
+        </ul>
         <a class="top" href="#top">↑ Back to top</a>
       </section>
 
@@ -411,11 +431,11 @@
         <header><h2 id="economy-h">Credits and supplies</h2><span>11</span></header>
         <ul>
           <li>Destroying a Vex pays a <strong>bounty</strong> of 200 to 600 credits (400 on average), and its salvage goes into your hold: usually a few steel plates, sometimes durasteel.</li>
-          <li><strong>Patrol orders</strong>, given when you launch, send you to destroy Vex at a nearby post. Completing them pays 1,500 credits and refills your magazines.</li>
-          <li>Stations sell supplies into your <strong>cargo hold</strong> and buy anything back at half price. You need a cargo hold to carry anything. Cargo counts toward your mass and is lost with the ship; when a hold is knocked out, what the others can't carry is lost.</li>
+          <li><strong>Patrol orders</strong>, given when you launch, send you to destroy Vex at a post: your first at the Moon, later ones anywhere in the system but Pluto as you fly more of them. Completing them pays 1,500 credits times the level of each Vex you destroyed there (at least 1,000), and refills your magazines.</li>
+          <li>Waypoints sell supplies into your <strong>cargo hold</strong> on the Buy tab and buy anything back at half price on the Sell tab. You need a cargo hold to carry anything. Cargo counts toward your mass and is lost with the ship; when a hold is knocked out, what the others can't carry is lost. Items in a station's <strong>Store</strong> are kept safe there.</li>
         </ul>
         {{table:items}}
-        <p>Stations also sell some modules on the Supplies screen (shields, radiators, sensors, capacitors, RCS, armor, and the rocket pod, torpedo tube and dart rack launchers), fitted into a free slot when you buy them, and a free <strong>practice drone</strong>. A booked drone launches once you are 3 km clear of the station and fights only you. When the practice ends, your ship is restored exactly as it was, so practice damage never sticks.</p>
+        <p>Waypoints also sell some modules on the Buy tab (shields, radiators, sensors, capacitors, RCS, armor, and the rocket pod, torpedo tube and dart rack launchers), fitted into a free slot when you buy them, and a free <strong>practice drone</strong>. A booked drone launches once you are 3 km clear of the station and fights only you. When the practice ends, your ship is restored exactly as it was, so practice damage never sticks.</p>
         <a class="top" href="#top">↑ Back to top</a>
       </section>
 
@@ -427,8 +447,25 @@
         <ul>
           <li>A post starts with one Vex when you first come near. More may join while you stay, one at a time and less likely each time, up to the post's size. A destroyed Vex comes back 90 seconds later, once nobody is near.</li>
           <li>A Vex that spots you within 60 km comes to inspect you. After a few seconds it either turns hostile or leaves you alone for a while. Shooting a Vex turns it, and every Vex within 15 km of it, against you. Docking, warping away or getting 120 km clear ends a Vex's interest in you.</li>
-          <li><strong>Players can fight each other</strong> in the alpha world, except within 20 km of the station and on docked ships.</li>
+          <li><strong>Players can fight each other</strong> in the alpha world, except within 20 km of a Waypoint and on docked ships. In that zone nobody does or takes damage (practice drones excepted) and the Vex leave you alone.</li>
           <li>If you are destroyed, you respawn after 3 seconds at the nearest station with a fully repaired ship, for free.</li>
+        </ul>
+        <a class="top" href="#top">↑ Back to top</a>
+      </section>
+
+      <!-- ============================================================ 13 -->
+      <section class="part" id="stations" aria-labelledby="stations-h">
+        <header><h2 id="stations-h">Your own station</h2><span>13</span></header>
+        <ul>
+          <li><strong>Found it:</strong> in open space, press <kbd>y=</kbd> with nothing in range and pick "Found a station here". It costs 50,000 credits and needs a spot 100 km from any other station, out of a star's heat and an asteroid field, and where gravity is weak (beyond about 14,000 km from Earth). One station each.</li>
+          <li><strong>Build it:</strong> the site needs 250 steel plates. Bring them in your hold and deliver them from within 20 km (<kbd>y=</kbd> again). With the last plate it is finished 30 minutes later, with a fission reactor. Until then it is not on the chart, the waypoint list or the World Map.</li>
+          <li><strong>Who docks:</strong> you and the members you add on the Station tab. Docked, your station has Store, Refit and Station tabs.</li>
+          <li><strong>The pool:</strong> a station has its own credits. You and your members give credits and steel; slots, modules and upgrades are paid from the pool.</li>
+          <li><strong>Modules:</strong> 4 slots to start, up to 12 bought. Fit generators, shields, energy weapons, sensors, capacitors, radiators, armor and cargo holds, for credits and steel. Each stat of a module upgrades up to level 10. A station must keep at least one generator.</li>
+          <li><strong>Permissions:</strong> members may give, buy slots, fit modules and upgrade. Only the owner downgrades or detaches (for half back), edits members and renames the station.</li>
+          <li><strong>Stock:</strong> the Store tab also shows the station's stock of rounds. The owner sets a daily supply budget there (<kbd>+</kbd> <kbd>−</kbd>, then <kbd>enter</kbd>): once a day the pool spends up to that on rounds at the nearest Waypoint's prices, split evenly over every kind, into the stock (20 t, more with cargo-hold modules). The owner takes rounds free; members pay half price, into the pool. <kbd>−</kbd> marks a round to take, <kbd>enter</kbd> takes them.</li>
+          <li><strong>Attack:</strong> other pilots can attack your station, but it is built to take a siege: one ship needs several minutes to bring down even a bare one. Its emitters fire back at whoever hit it in the last minute, and it repairs itself after 30 seconds unharmed. You and your members are alerted when it is attacked and as its hull falls past 75, 50 and 25 %; if you are not playing, you are told when you next launch.</li>
+          <li><strong>Spoils:</strong> if it is destroyed, half its pool, its stock of rounds and its steel go to the pilots who fought there, attackers and defenders alike (its owner and members who fought them, or were docked there or within 30 km): the credits shared evenly, the items into whichever holds have room. The rest is gone, with what was stored there.</li>
         </ul>
         <a class="top" href="#top">↑ Back to top</a>
       </section>

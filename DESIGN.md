@@ -19,6 +19,7 @@ Ship design, power, damage and balance: see **SHIPS.md**. Wire format:
 | Players | pilots | each flies a ship built in the shipyard |
 | Vex | hostile | raiders; garrison planets and asteroid fields, respawn slowly |
 | Free traders | neutral (contact kind 3) | reserved, not spawned yet |
+| Waypoints | unaligned | the server's stations: everyone docks, no combat within 20 km |
 
 ## The galaxy
 
@@ -36,6 +37,9 @@ Ship design, power, damage and balance: see **SHIPS.md**. Wire format:
   planets on 60–4000 ls orbits, a Waypoint station in high orbit (3 planet
   radii) around a planet, 0–2 asteroid fields, and sometimes a nebula. Every
   4 × 4 block of sectors has at least one station.
+- About 2 % of sectors that would have a star have a **black hole** instead
+  (5–30 solar masses, an event horizon of 15–90 km, no light). Their planets
+  are pushed out past the reach of its tides and its gravity well.
 - Sector (128,128) is **Home**: a station on Planet 1 (200 ls out), a Vex
   post of up to two at Planet 2 (~190 ls from the station), a gas giant at
   900 ls, and a small asteroid field 0.45 ls from the station.
@@ -46,8 +50,8 @@ A small world for testing combat with other people: **one sector** (Home,
 128,128; the rim stops you at its edges), PvP on.
 
 - **The solar system**: the Sun at the sector centre; Mercury to Pluto (and
-  Ceres) on their real orbits (J2000 mean elements, circular, inclined), at
-  where they are on the alpha date, 2026-12-20; the main belt; the larger
+  Ceres) on their real orbits (J2000 mean elements, circular, inclined),
+  where they are on the date the server starts (see *Moving bodies*); the main belt; the larger
   moons (the Moon, Phobos, Deimos, the Galilean moons, Titan, Triton).
   Every body has its name on the wire (SECTOR), so the map says "Mars", not
   "Planet 8".
@@ -71,13 +75,90 @@ A small world for testing combat with other people: **one sector** (Home,
   All are more than 300,000 km from the station. A destroyed Vex respawns
   at its post 90 s later, once no player is within 100 km of it.
 - **PvP**: players are hostile to each other (lasers gimbal on, rockets lock
-  on). There is no player-vs-player damage within 20 km of the station or on
-  docked ships; Waypoint control says so to the shooter.
+  on), outside the Waypoint's no-combat zone (below).
 - `--world galaxy` is the full generated galaxy (PvE only).
 
 Scale constants are deliberately in one place each, so they are easy to
 change: `galaxy.LS` / `galaxy.SECTOR_HALF_LS` (unit and sector size) and
 `protocol.GALAXY_SIZE` (grid).
+
+### Moving bodies
+
+Everything is in orbit (`physics.py` has the constants: G, the solar mass
+and luminosity, densities).
+
+- **Masses.** Alpha bodies have their real masses. In generated sectors a
+  star's mass follows its radius (M ∝ R^1.25) and its light its mass
+  (L ∝ M^3.5); a planet's mass is its volume × a rocky or gas density.
+- **Orbits on rails.** Each body moves in a circle around its parent (a
+  planet around the star, a moon around its planet) at the rate gravity
+  gives, sqrt(G(M+m)/a³): Earth at 29.8 km/s, the Moon at 1 km/s around it.
+  There is no n-body simulation; rails are exact and cost nothing.
+- **Dated.** The server places the bodies where they are on the date it
+  starts and they move on from there, so after the nightly restart they are
+  a day further round (Earth about 2.6 million km).
+- **Stations and the near-station fields** keep a fixed place beside their
+  planet and move with it. Generated stations sit where the planet's pull is
+  at most 2 m/s².
+- **Frames.** A ship, bolt, rocket, effect or Vex post near a moving body
+  rides along with it (its *frame*: the innermost moving body whose sphere
+  of influence, at least 4.5 radii, holds it). Speeds are relative to that
+  frame, so a ship parked by Earth stays by Earth and a dogfight there plays
+  as if Earth were still. A ship keeps its frame until it flies into
+  another; frames never change a ship's velocity.
+- The chart (SECTOR) is sent again every 30 s with the bodies where they are
+  now. Saved ships remember the body they were beside and come back beside
+  it.
+- Starless sectors have nothing to orbit; they stay still.
+
+### Gravity
+
+- Every massive body pulls with **G·M/r²** (the pull of the body a ship
+  rides with is the frame's own and cancels out; what is left is the tidal
+  difference, plus every other body's pull).
+- The drive holds a ship against gravity first, out of its acceleration;
+  what it has to spare is for manoeuvring. If the pull is more than the
+  drive can hold (or the ship has no power) the ship **falls**, and wins the
+  speed back once the drive can. A Warden holds 30 m/s²; Earth pulls
+  9.8 m/s² at its surface, the Sun 274.
+- Flying into a body is fatal: "crashed into Earth", "burned up in the
+  Sun", "fell into Black hole 1".
+- **Gravity wells.** Warp needs space nearly flat: it is refused where any
+  body's pull is above **0.3 m/s²** (the well: Earth's reaches 36,000 km,
+  the Sun's 70 ls), and a ship that warps into a well drops out at its edge
+  ("Gravity well"), slowed to what it can stop from. Plan warp legs around
+  big bodies, or warp to the edge and fly in.
+- **Safe sphere.** Around a star the warp sphere is the larger of its well
+  and its hot zone (where the light heats a hull, × 1.05): a ship warping
+  at a star drops out where it can idle without heating ("Starlight: out of
+  warp clear of the Sun's heat", EVENT 8 reason 6). The Sun's is 70 ls of
+  well inside 158 ls of heat.
+- The **autopilot** routes around wells and safe spheres (and around bodies
+  at 1.5 radii), slows near surfaces and in asteroid fields, keeps its
+  sublight cruise at what the generator can sustain, and stops by a star
+  where a ship can idle: outside its safe sphere, where the drive holds
+  against the pull (10 m/s²) and clear of its tides (1.5 × where they would
+  strain a 200 m hull), at least 3 radii out. For the Sun that is 166 ls.
+
+### Hazards
+
+- **Starlight.** Beyond 10 × the sunlight at Earth, a star's light heats the
+  side of the ship facing it: 6 heat/s per squared decade of flux above
+  that. The shield facet toward the star soaks it first; when it is gone the
+  hull section heats, and burns past its heat limit ("overheated near Sun").
+  Mercury is safe. At the autopilot's stop a Warden holds, a Skiff Patrol
+  lasts about 100 s; at 2 solar radii nothing lasts 20 s. ALERT messages
+  warn every 10 s.
+- **Tides.** Near a black hole the pull differs across the ship's length:
+  past 50 m/s² of stretch every section takes structural strain ("torn
+  apart by Black hole 1's tides"). Around a 29-solar-mass hole that starts
+  near 400,000 km.
+- **Rocks.** In an asteroid field's core (its radius, at most 100,000 km) a
+  ship meets a rock about every 4 core radii flown (a dust cloud: every 20,
+  and pebbles). A rock hits with its kinetic energy: 5 damage for 10 kg at
+  the field's safe speed (core / 30 s), nothing at a dogfight's speed, a
+  wreck at several times the safe speed. The HUD warns on entering a core
+  too fast.
 
 ## Flight
 
@@ -90,17 +171,19 @@ change: `galaxy.LS` / `galaxy.SECTOR_HALF_LS` (unit and sector size) and
   1, 10, 100, 1000 km/s … up to the engine rating × engine power level.
   Flight assist pushes the velocity toward set speed × nose. The approach is
   the drives' acceleration plus an exponential term, so dogfight speeds feel
-  like thrust and 0.3c is reached in about ten seconds. [del] is all stop.
+  like thrust and 0.3c is reached in about ten seconds. [÷] is all stop.
 - **Warp**: [×] engages or drops warp. While in warp, [+]/[−] change the
   factor N in 0.1 steps (1.0 to the engine's rating). Speed is **2^N c**.
   That is all warp is: faster travel through the same continuous space, not a
   jump. You can cruise for days at sublight, or warp and get there sooner.
-  Warp is refused while docked, without a warp-capable engine, or within 1 s
-  of firing. Weapons are locked while in warp, and Vex ignore ships in warp.
+  Warp is refused while docked, without a warp-capable engine, within 1 s
+  of firing, or in a gravity well (see *Gravity*). Weapons are locked while in warp, and Vex ignore ships in warp.
 - **Autopilot**: pick a body (or a sector centre) on the map and press
   [enter]. The ship turns, accelerates, engages warp on long legs (if fitted),
   and brakes on a stopping-distance profile. It parks 5 km short of a planet's
-  arrival point, inside docking range of a station, or 3 radii from a star.
+  arrival point, inside docking range of a station, or where a star's pull
+  is 10 m/s² (at least 3 radii). It goes around gravity wells and bodies in
+  the way.
   Manual steering, [+]/[−] or "cancel course" hands control back.
 - Camera: third person by default (75 m behind, 20 m up); [zoom] toggles the
   first-person cockpit.
@@ -113,7 +196,8 @@ standby, radiators, RCS and life support), and lasers take a lump from the
 capacitor per shot. A capacitor buffers the difference.
 
 - [trace] opens the **power screen**: one row per system with its level
-  (0–10), draw and supply. Lowering a level sheds load (and capability).
+  (0–10, [+]/[−]), draw and supply. Lowering a level sheds load (and
+  capability). [÷] is all stop here too.
 - When demand exceeds generator output and the capacitor together, the
   ship suffers a **power failure**: dead in the water. Every system but life
   support goes down: shields collapse, no weapon fires, the ship cannot turn
@@ -220,7 +304,7 @@ SHIPS.md.
   the log a `fight ...` line: design, shots and hits per weapon, damage
   each way, opponents, outcome. `tools/combat_report.py` totals those
   lines for tuning.
-- **Practice drones**: free on a station's Supplies list. Booked, one
+- **Practice drones**: free on a Waypoint's Buy tab. Booked, one
   launches ahead of the pilot (locked as the target) once they are 3 km
   clear of the station: a training-strength Vex that fights only them.
   When it ends (drone destroyed, pilot beaten, docked, 30 km away, warp,
@@ -274,30 +358,40 @@ their total (setting it shares a total out by the facets' pools).
   400 on average; EVENT credits, reason 1) and its **salvage** goes straight
   into the hold: usually 2–6 steel plates (85 %), rarely 1–2 durasteel
   plates (8 %). What does not fit in the hold is left behind.
-- Completing patrol orders pays **1,500 cr** and reloads the launchers'
-  magazines.
-- Stations sell supplies into the cargo hold, listed by category: **ship
+- Completing patrol orders pays for what was destroyed: **1,500 cr × each
+  Vex's level** (at least 1,000 cr), and reloads the launchers' magazines.
+- **[y=] docked** opens the station's tabs ([←]/[→] cycle them; up/down a
+  row, [+]/[−] amounts, [enter] does it, [del] empties or removes). At a
+  Waypoint: **Buy | Sell | Store | Refit**. Buy and Sell are carts: [+]/[−]
+  fill them and nothing changes hands until [enter], so the fifth torpedo
+  you did not want costs nothing. **Store** keeps items at that station
+  ([+] into storage, [−] back aboard, [enter] moves them): stored items are
+  not lost with the ship. **Refit** opens the shipyard.
+- Waypoints sell supplies into the cargo hold, listed by category: **ship
   materials** (alloy plates for the workshop: steel 25 cr, 98 kg; titanium
   150 cr, 55 kg), **ship modules** (below), **ammunition** (homing rockets
   50 cr, 60 kg; salvo rockets 20 cr, 30 kg; torpedoes 400 cr, 500 kg; heavy
   torpedoes 950 cr, 1.2 t; darts 15 cr, 15 kg), **upgrades** (hardpoint
   kits, 2,500 cr, 1.2 t) and **services** (practice drones). All are bought
   back at half price; durasteel is not sold, only bought back.
-- **Systems** ([window] in flight, when not in a fight): every part's alloy
-  and health. Repair a part from the plates in the hold, rebuild it in a
-  better alloy (SHIPS.md, Alloys), or fit a hardpoint kit to add a slot to a
-  section (near a station; it also takes plates of the frame's alloy).
+- **Systems** ([window] in flight, when not in a fight; [←]/[→] switch to
+  its **Cargo** tab, the hold): every part's alloy and health. Repair a
+  part from the plates in the hold ([enter]), rebuild it in a better alloy
+  ([+]/[−] pick it, [2nd] builds; SHIPS.md, Alloys), or fit a hardpoint kit
+  ([alpha]) to add a slot to a section (near a station; it also takes plates
+  of the frame's alloy).
   Orders queue (up to 6) and run one at a time in the background: the pilot
   can close the screen and fly on, and the console says when each one
   starts, pauses and finishes. [stat] on a part opens its **stats**: hit
   points, alloy and resistances, its numbers (damage, magazine, shield pool
   and so on), the rounds a launcher can load (pick one), and, docked, its
-  **upgrades**: up to three levels per stat, for credits and station time
-  (SHIPS.md, Upgrades).
-- Stations also sell **modules**: a light shield (700 cr) fitted into the
-  first free slot on purchase.
-- **Refit at the station**: docked, [window] on the Systems or Supplies
-  screen opens the shipyard. Commissioning rebuilds the ship where it is docked at the
+  **upgrades**: up to three levels per stat (`SHIP_MAX_UPGRADE_LEVELS`;
+  stations' modules take `BASE_MAX_UPGRADE_LEVELS`, 10), for credits and
+  station time (SHIPS.md, Upgrades).
+- Waypoints also sell **modules** (light shield, radiator, sensor and so
+  on) on the Buy tab, fitted into the first free slot on [enter].
+- **Refit at the station**: docked, [enter] on the Refit tab opens the
+  shipyard. Commissioning rebuilds the ship where it is docked at the
   usual refit price; cargo, position and dock carry over, the old magazines
   go back into the hold and the new launchers load from it.
 - Credits persist with the pilot record (`--data-dir`), keyed by callsign for
@@ -320,29 +414,105 @@ One key, [y=] (ACTION 9), and the pilot decides; nothing docks by itself.
   (EVENT docked), otherwise it slows ("Docking: slowing down.") and docks
   when it gets there. Throttle, a course, warp or drifting out of range
   cancels the request. Weapons fire does not undock a ship. Docked ships repair 20 % a second and get their
-  capacitor and shields back. Ammo is bought: TRADE buys or sells items for
-  the cargo hold and the station answers with MARKET (on the client, [y=]
-  while docked opens the Supplies screen). [+] undocks.
+  capacitor and shields back. Ammo is bought on the station's tabs (PANEL,
+  above); [+] undocks.
+- **No combat at a Waypoint.** Within 20 km of one (or docked) no ship does
+  or takes damage (training and practice drones excepted: they are there to
+  be fought), and the Vex leave pilots there alone. Waypoint control tells
+  a shooter so.
 - **Orbit**: within 6 radii of a planet's centre (high orbit, where the
   autopilot parks, is 3) and not in warp. The ship goes into a circular orbit
   at its current height (at least 2 % of a radius up) in the plane of its
   motion (or its nose, if stopped), at the real circular speed for the
-  planet: GM from the radius and a density of 5500 kg/m³ (1300 for gas
-  giants over 15 000 km), so Earth three radii out is 4.6 km/s, a 7 h lap.
+  planet's mass, sqrt(GM/r), so Earth three radii out is 4.6 km/s, a 7 h
+  lap. The orbit is around the planet as it moves.
   An orbit coasts without thrust or power. The pilot can still turn to look
   and aim, and fire. STATUS flag 0x40 is set. [y=] again, the speed keys,
   all stop, warp or a course leave orbit; the drive then cruises on at the
   orbital speed (or the engine's limit).
 - Autopilot arrival says what [y=] will do ("Autopilot: arrived. [y=] dock.").
-- Nothing in range: "Nothing in range to dock with or orbit."
+- Nothing in range: [y=] opens the **station screen for empty space**:
+  found a station here, or deliver steel to yours (below).
 
 ## Missions (patrol)
 
 - After launch a player gets **patrol orders**: destroy *N* Vex (N = min(3,
-  the Vex at the post now; an unwoken post counts one)) at the nearest garrisoned body within 2 sectors, distance
-  weighted by the post's level (so a new pilot is sent to the Moon first),
-  for example "Destroy 2 Vex at Moon, sector 128,128. Set course on the map."
+  the Vex at the post now; an unwoken post counts one)) at a garrisoned
+  body, for example "Destroy 2 Vex at Moon, sector 128,128, for about
+  1,200 cr. Set course on the map."
+- Patrols cover **every post but Pluto's** (its champion is a boss, not a
+  patrol). A new pilot's first is the nearest, easiest post (distance
+  weighted by level: the Moon). After that the post is picked at random
+  among those the pilot has earned: level up to 0.6 + 0.35 per patrol flown
+  (so the outer planets open up after a few), never the one just flown.
+  Patrols flown are saved with the pilot.
+- **Pay follows the fight**: 1,500 cr × the level of each Vex destroyed
+  there (a Moon raider is level 0.4, a Neptune one 2.7), at least 1,000 cr.
 - Only kills from that garrison count. Training drones never count.
+
+## Player stations
+
+A pilot can build a station of their own (`stations.py`, `panel.py`):
+
+- **Founding**: [y=] in empty space opens the station screen; "Found a
+  station here" (a name, up to 12 characters) costs **50,000 cr** and puts a
+  construction site 3 km ahead. The site must be 100 km from any other
+  station, out of a star's heat and an asteroid field's core, and where
+  the pull is at most 2 m/s² (Earth: beyond about 14,000 km). One station a
+  pilot.
+- **Building**: the site shows in space (contacts, the view) but not on the
+  chart, the World Map or the waypoint list. The owner brings **250 steel
+  plates** (24.5 t: three loads of a cargo hold) and delivers them from
+  within 20 km ([y=] in space again). With the last plate it is finished
+  **30 minutes** later (real time: a restart does not lose it), comes with a
+  fission reactor and goes on the chart, the waypoint list and the World Map.
+- **Docking**: its owner and the **members** the owner names (Station tab,
+  "Add a member") dock there; everyone else is refused. Docked, [y=] shows
+  **Store | Refit | Station**.
+- **The pool**: a station has its own credits. Members give credits and
+  steel to it; slots, modules and upgrades are paid from the pool and its
+  stores, never from the pilot.
+- **Modules**: 4 slots to start, up to 12 (the k-th bought costs 8,000 cr ×
+  k and 20 steel × k). Modules are generators, shields, energy weapons,
+  sensors, capacitors, radiators, armour and cargo holds (no drives or
+  launchers), each its part's price in credits and its build plates in
+  steel. Every upgradeable stat of a module takes **10 levels** (the part's
+  factor per level, the same as on a ship; each level costs 35 % of the
+  part's price × the level). A station needs a generator: the last one
+  cannot be detached.
+- **Who may**: members give, buy slots, fit and upgrade. Only the owner
+  downgrades (half the level's cost back), detaches (half the module's
+  price and its levels' back), edits the members and renames it.
+- **The stock**: the Store tab also shows the station's own stock of
+  rounds. The owner sets a **daily supply** budget (500 cr steps, up to
+  100,000): once a day (real time; the first run as soon as it is set)
+  the pool spends up to that at the nearest Waypoint's prices, split
+  evenly over the five kinds of round (whatever is left buys one more of
+  each in turn), into the stock: 20 t, plus what its cargo-hold modules
+  carry. The owner takes rounds from it free; members pay half price, into
+  the pool.
+- **A siege**: a station is built to last: 3,000 structure a section
+  (a corvette has 60), a 15,000-point keel and 120 armour, and only the
+  keel brings it down (the hub can be shot out; it fights on). A lone
+  Lancer needs about four minutes to destroy a bare one, four Lancers
+  three, before its shields, emitters and repairs.
+- **Attack**: other pilots may attack a station (PvE worlds too); the Vex
+  leave it alone. Its emitters turn all round onto whoever hit it in the
+  last 60 s and it repairs itself after 30 s unhurt. Its owner and members
+  are alerted when it comes under attack (again every 30 s while it lasts)
+  and as its hull falls past 75, 50 and 25 %; those not on are told when
+  they next launch (the latest news of each station, up to six lines).
+- **Spoils**: destroyed, a station drops **half its pool, its stock and its
+  steel** to those who fought there: the killer, everyone who attacked it
+  in the last minute, and its defenders (its owner and members who hit
+  one of its attackers in that minute, were docked there or were within
+  30 km). The credits are shared evenly; the rounds and plates go one at a
+  time in turn into whichever holds have room, and what none can carry is
+  lost in the wreck. Destroyed by no pilot, it drops nothing. The rest of
+  it is gone, with what pilots had stored there; ships docked there are
+  put out.
+- Stations are saved in `stations.json` in the data dir (damage and place
+  every 30 s and on shutdown).
 
 ## Client assets
 
@@ -488,7 +658,8 @@ pilots, Vex count, kills).
 ## Network cadence
 
 16 ticks/s simulation (clock.py: every duration, rate and chance in the
-game is written in seconds and converted to ticks there), and one VIEW
+game is written in seconds and converted to ticks there; `Sim.ticks`
+counts these base ticks), and one VIEW
 per tick, flow-controlled by VIEW_ACK (at most 3 in flight), so the
 calculator gets as many frames as it can draw and the picture is never
 stale. Each VIEW shows the world as that tick left it. Steering
@@ -519,6 +690,18 @@ second) sets the rate:
 The rate drops at once to the lowest step the load reaches and climbs back
 one step per reading (once a second), each when the load is 5 % under that
 step. Changes are logged. Outside a container nothing is cut.
+
+**Dynamic tick rate.** If a tick's work fills 90 % of the tick (averaged
+over 2 s) the server drops from 16 to 14 ticks a second, then 12, then 10,
+at most one step every 3 s; each drop is a WARNING in the log and an alert
+to every pilot. It climbs back a step once the work has stayed under 65 %
+of the faster rate's tick for 10 s (an INFO line and a system message).
+Struggling at 10 it cannot go lower: it logs an overload ERROR every 10 s
+and tells pilots once to expect lag. Game time does not change: each step
+advances `Sim.n` base ticks (1 or 2, by an accumulator, averaging
+16 / rate), counters count down by `n`, rates
+use `Sim.dt` and chances `Sim.per_step`, and periodic work uses
+`Sim.every`, so flight, weapons and timers keep real time at any rate.
 
 Views are rendered on the other CPU cores (render_pool.py): worker
 processes each hold a copy of the world, replaced after every tick, and

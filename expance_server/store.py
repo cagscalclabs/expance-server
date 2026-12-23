@@ -6,7 +6,9 @@ case), and the record also holds the account's callsign, which binds it to
 that account; without sign-in, the lower-cased callsign.
 
 Record: {"design": {"frame": .., "slots": [..]} | null, "credits": int,
-"cargo": {item: count}, "callsign": str (account records)}.
+"cargo": {item: count}, "missions": int (patrols flown), "stored": {station
+key: {item: count}} (items left at stations), "callsign": str (account
+records)}.
 Pre-1.3 files stored the design itself as the record; those still load
 (with the starting credits).
 """
@@ -82,9 +84,42 @@ class PilotStore:
                     out[item] = n
         return out
 
+    def missions(self, name: str) -> int:
+        """Patrols the pilot has flown."""
+        try:
+            return max(0, int(self._record(name).get("missions", 0)))
+        except (TypeError, ValueError):
+            return 0
+
+    def stored(self, name: str) -> dict[str, dict[int, int]]:
+        """Items the pilot keeps at stations: {station key: {item: count}}."""
+        raw = self._record(name).get("stored")
+        out: dict[str, dict[int, int]] = {}
+        if isinstance(raw, dict):
+            for key, items in raw.items():
+                if not isinstance(key, str) or not isinstance(items, dict):
+                    continue
+                got = {}
+                for k, v in items.items():
+                    try:
+                        item, n = int(k), int(v)
+                    except (TypeError, ValueError):
+                        continue
+                    if item in ITEMS and n > 0:
+                        got[item] = min(n, 1_000_000)
+                if got:
+                    out[key] = got
+        return out
+
     def put(self, name: str, design: Design | None = None, credits: int | None = None,
-            cargo: dict[int, int] | None = None) -> None:
+            cargo: dict[int, int] | None = None, missions: int | None = None,
+            stored: dict[str, dict[int, int]] | None = None) -> None:
         rec = dict(self._record(name))
+        if missions is not None:
+            rec["missions"] = int(missions)
+        if stored is not None:
+            rec["stored"] = {k: {str(i): int(n) for i, n in v.items() if n > 0}
+                             for k, v in stored.items() if any(n > 0 for n in v.values())}
         if design is not None:
             rec["design"] = design.to_json()
         if credits is not None:

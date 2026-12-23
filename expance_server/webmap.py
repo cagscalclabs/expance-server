@@ -40,14 +40,16 @@ from collections import deque
 
 from .galaxy import HOME
 from .protocol import BodyKind
-from .sim import PLAYER, Sim
+from .sim import PLAYER, STARBASE, Sim
+from .stations import STATION_RADIUS
 
 DELAY = 120           # s the map runs behind the game
 SAMPLE = 5.0          # s between samples (also how stale a served map can be beyond DELAY)
 POLL = 15             # s the page waits between fetches
 log = logging.getLogger(__name__)
 KINDS = {BodyKind.STAR: "star", BodyKind.PLANET: "planet", BodyKind.STATION: "station",
-         BodyKind.ASTEROIDS: "asteroids", BodyKind.NEBULA: "nebula"}
+         BodyKind.ASTEROIDS: "asteroids", BodyKind.NEBULA: "nebula",
+         BodyKind.BLACK_HOLE: "blackhole"}
 
 
 def _ship_kind(s) -> str:
@@ -57,8 +59,9 @@ def _ship_kind(s) -> str:
 
 
 def snapshot(sim: Sim, world: str, now: float, with_ships: bool = True) -> dict:
-    ships = [s for s in sim.ships.values() if not s.destroyed] if with_ships else []
-    keys = {HOME} | {(s.sx, s.sy) for s in ships}
+    ships = [s for s in sim.ships.values() if not s.destroyed and s.kind != STARBASE] \
+        if with_ships else []
+    keys = {HOME} | {(s.sx, s.sy) for s in ships} | {(st.sx, st.sy) for st in sim.book.charted_all()}
     alive: dict[tuple[int, int, int], int] = {}
     for s in ships:
         if s.garrison is not None:
@@ -68,11 +71,17 @@ def snapshot(sim: Sim, world: str, now: float, with_ships: bool = True) -> dict:
         if not sim.galaxy.valid(sx, sy):
             continue
         info = sim.galaxy.sector(sx, sy)
+        where = sim.where(sx, sy)                     # where the bodies are now
         sectors.append({
             "sx": sx, "sy": sy, "home": (sx, sy) == HOME,
             "bodies": [{"name": b.name, "kind": KINDS.get(b.kind, "body"),
-                        "x": round(b.pos[0]), "y": round(b.pos[1]), "z": round(b.pos[2]),
-                        "r": round(b.radius), "look": b.look} for b in info.bodies],
+                        "x": round(w[0]), "y": round(w[1]), "z": round(w[2]),
+                        "r": round(b.radius), "look": b.look}
+                       for b, w in zip(info.bodies, where)]
+            # finished player stations (a site under construction does not show)
+            + [{"name": st.name, "kind": "station", "x": round(st.pos[0]), "y": round(st.pos[1]),
+                "z": round(st.pos[2]), "r": round(STATION_RADIUS), "look": 0, "owner": st.owner}
+               for st in sim.charted(sx, sy)],
             "posts": [{"body": g.body, "ships": g.count, "level": g.level,
                        "alive": alive.get((sx, sy, g.body), 0) if with_ships else None}
                       for g in info.garrisons],

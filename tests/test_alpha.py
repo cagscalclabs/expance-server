@@ -22,7 +22,7 @@ def alpha():
 
 def undock_to(sim, s, pos):
     s.docked, s.orbit, s.course = None, None, None
-    s.pos, s.vel, s.set_speed = pos, V.ZERO, 0.0
+    s.pos, s.vel, s.set_speed, s.ref = pos, V.ZERO, 0.0, -2
 
 
 # ---- the world ------------------------------------------------------------
@@ -139,7 +139,10 @@ def duel(alpha, gap=2000.0):
     clear_vex(alpha)
     a, sa = pilot(alpha, name="A")
     b, sb = pilot(alpha, name="B")
-    far = (MOON_DIST * 0.5, -MOON_DIST * 0.5, 0.0)
+    info = alpha.galaxy.sector(*HOME)
+    earth = next(i for i, x in enumerate(info.bodies) if x.name == "Earth")
+    # out between Earth and the Moon's orbit (clear of Earth's gravity well)
+    far = V.add(alpha.body_pos(info, earth), (MOON_DIST * 0.5, -MOON_DIST * 0.5, 0.0))
     undock_to(alpha, sa, far)
     sa.frame = V.Frame((1.0, 0.0, 0.0))
     undock_to(alpha, sb, V.add(far, (gap, 0.0, 0.0)))
@@ -179,7 +182,10 @@ def test_rockets_lock_and_hit_another_player(alpha):
     assert not alpha.rockets and sb.last_hit > 0
 
 
-def test_no_pvp_damage_near_the_station(alpha):
+def test_no_combat_near_the_waypoint(alpha):
+    """The Waypoint's no-combat zone: no damage to or from anything in it
+    (players or Vex), and the Vex do not go after pilots there; training
+    drones are the exception (they are there to be fought)."""
     clear_vex(alpha)
     a, sa = pilot(alpha, name="A")
     b, sb = pilot(alpha, name="B")
@@ -188,7 +194,14 @@ def test_no_pvp_damage_near_the_station(alpha):
     assert alpha.damage(sb, alpha.rel(sb, sa), Damage(kinetic=50), a) is None
     assert any("no fighting" in t for t in texts(alpha.drain(a)))
     v = alpha.spawn_vex(sb.sx, sb.sy, ahead(sb, 3000))
-    assert alpha.damage(sb, alpha.rel(sb, v), Damage(kinetic=5), v.id) is not None
+    assert alpha.damage(sb, alpha.rel(sb, v), Damage(kinetic=5), v.id) is None
+    assert alpha.damage(v, alpha.rel(v, sb), Damage(kinetic=5), b) is None
+    v.hostile.add(b)
+    alpha._step_vex(v)
+    assert v.target != b                       # it does not see pilots in the zone
+    d = alpha.spawn_vex(sb.sx, sb.sy, ahead(sb, 3000), training=True)
+    assert alpha.damage(sb, alpha.rel(sb, d), Damage(kinetic=5), d.id) is not None
+    assert alpha.damage(d, alpha.rel(d, sb), Damage(kinetic=5), b) is not None
 
 
 # ---- weapons and shields ----------------------------------------------------

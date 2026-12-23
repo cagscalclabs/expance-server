@@ -405,10 +405,14 @@ Not affiliated with Texas Instruments.</small></p></section></div></main></body>
 
     # ---- chat (chat.py)
     def chat_json(self, req: Request) -> Response:
-        """The pilots' latest lines: ?after=<the last id seen>."""
+        """The pilots' latest lines: ?after=<the last id seen>; or
+        ?history=1, everything said lately (pilots' and the website's)."""
         if self.chat_feed is None:
             raise HttpError(404, "no chat on this server")
-        after = urllib.parse.parse_qs(req.query).get("after", ["0"])[0]
+        q = urllib.parse.parse_qs(req.query)
+        if q.get("history", ["0"])[0] == "1":
+            return Response(200, self.chat_feed(0, True), "application/json")
+        after = q.get("after", ["0"])[0]
         after = int(after) if after.isdigit() and len(after) < 10 else 0
         return Response(200, self.chat_feed(after), "application/json")
 

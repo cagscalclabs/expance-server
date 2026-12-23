@@ -259,12 +259,12 @@ class Hull:
         self.dead = False
         self.cause = ""
 
-    def repair_step(self, rate: float) -> None:
-        """Dock repair: fraction of max restored per tick."""
+    def repair_step(self, rate: float, dt: float = TICK) -> None:
+        """Dock repair: fraction of max restored this step (dt s long)."""
         for st in self.sections:
             st.structure = min(st.max_structure, st.structure + st.max_structure * rate)
             st.armor = min(st.max_armor, st.armor + st.max_armor * rate)
-            st.heat = max(0.0, st.heat - 20.0 * TICK)
+            st.heat = max(0.0, st.heat - 20.0 * dt)
         for m in self.modules:
             m.hp = min(m.max_hp, m.hp + m.max_hp * rate)
         self.keel = min(self.max_keel, self.keel + self.max_keel * rate)
@@ -347,17 +347,18 @@ class Hull:
         if self.keel <= 0:
             self.keel = 0.0
             self.cause = self.cause or "keel collapse"
-        if self.keel <= 0 or not any(m.online for m in self.modules
-                                     if m.part == PartId.BRIDGE):
+        if self.keel <= 0 or (self.frame.bridge_fatal and not any(
+                m.online for m in self.modules if m.part == PartId.BRIDGE)):
             self.dead = True
             self.cause = self.cause or "bridge lost"
             rep.destroyed = True
 
     # ---- per-tick thermal simulation
-    def step_heat(self, cooling_level: float = 1.0) -> HitReport | None:
-        """Cooling, conduction and overheat burn. cooling_level (0..1) is the
-        power the radiators get. Returns a report if the burn did structure
-        damage (so the sim can announce losses)."""
+    def step_heat(self, cooling_level: float = 1.0, dt: float = TICK) -> HitReport | None:
+        """Cooling, conduction and overheat burn over dt s. cooling_level
+        (0..1) is the power the radiators get. Returns a report if the burn
+        did structure damage (so the sim can announce losses)."""
+        TICK = dt                                     # noqa: N806 (the step)
         if self.dead:
             return None
         secs = self.sections
@@ -391,6 +392,17 @@ class Hull:
             self._check_dead(rep)
         return rep
 
+
+    def strain(self, amount: float, kind: str = "kinetic") -> HitReport | None:
+        """Structure damage to every section at once (tidal stress: the
+        whole frame is pulled apart). A report if anything was done."""
+        if amount <= 0 or self.dead:
+            return None
+        rep = HitReport(0, DK_KINETIC)
+        for i in range(NSECT):
+            self._structure(i, amount, rep, kind)
+        self._check_dead(rep)
+        return rep
 
 
 def section_hit(body_dir: tuple[float, float, float]) -> int:

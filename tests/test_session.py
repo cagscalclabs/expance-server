@@ -197,7 +197,7 @@ def test_refit_while_docked():
         clear_vex(sim)
         s = next(x for x in sim.ships.values() if x.name == "Refit")
         info, idx, station = sim.galaxy.nearest_station(s.sx, s.sy)
-        s.pos = V.add(station.pos, (station.radius + 100, 0, 0))
+        s.pos = V.add(sim.body_pos(info, idx), (station.radius + 100, 0, 0))
         s.vel, s.set_speed = V.ZERO, 0.0
         c.send(P.ActionMsg(Action.DOCK_ORBIT))
         await c.until(lambda m: isinstance(m, P.Event) and m.kind == EventKind.DOCKED)
@@ -229,7 +229,7 @@ def test_hardpoint_resends_the_saved_design():
         clear_vex(sim)
         s = next(x for x in sim.ships.values() if x.name == "Bay")
         info, idx, station = sim.galaxy.nearest_station(s.sx, s.sy)
-        s.pos = V.add(station.pos, (station.radius + 100, 0, 0))
+        s.pos = V.add(sim.body_pos(info, idx), (station.radius + 100, 0, 0))
         s.vel, s.set_speed = V.ZERO, 0.0
         c.send(P.ActionMsg(Action.DOCK_ORBIT))
         await c.until(lambda m: isinstance(m, P.Event) and m.kind == EventKind.DOCKED)
@@ -489,6 +489,7 @@ def test_warp_flow():
     async def t(server, port):
         c = await Client.connect(port)
         await c.play(design=COURIER)
+        _clear_of_wells(server)             # (no warp in the planet's gravity well)
         c.send(P.ActionMsg(Action.WARP))
         ev, _ = await c.until(lambda m: isinstance(m, P.Event)
                               and m.kind == EventKind.WARP_ENGAGED)
@@ -630,6 +631,7 @@ def test_combat_kills_vex():
         c = await Client.connect(port)
         w = await c.play()
         me = sim.ships[w.player_id]
+        me.pos = V.add(me.pos, V.mul(me.frame.up, 50_000.0))   # out of the no-combat zone
         vex = sim.spawn_vex(me.sx, me.sy, V.add(me.pos, V.mul(me.frame.fwd, 500.0)))
         for sec in vex.hull.sections:          # nearly dead already
             sec.armor = 0
@@ -676,6 +678,7 @@ def test_idle_timeout_in_warp_says_what_went_quiet(caplog):
     async def t(server, port):
         c = await Client.connect(port)
         await c.play(design=COURIER)
+        _clear_of_wells(server)
         c.send(P.ActionMsg(Action.WARP))
         await c.until(lambda m: isinstance(m, P.Event) and m.kind == EventKind.WARP_ENGAGED)
         c.auto_ack = False               # an uplink gone quiet: not even VIEW_ACKs
@@ -838,7 +841,7 @@ def test_trade_answers_with_market_and_cargo_is_saved(tmp_path):
         assert m.station == 0xFF and "Dock" in m.text
         s = server.sim.ships[w.player_id]
         info, idx, station = server.galaxy.nearest_station(s.sx, s.sy)
-        s.pos = (station.pos[0] + station.radius + 100, station.pos[1], station.pos[2])
+        s.pos = V.add(server.sim.body_pos(info, idx), (station.radius + 100, 0.0, 0.0))
         s.vel, s.set_speed, s.course = (0.0, 0.0, 0.0), 0.0, None
         c.send(P.ActionMsg(P.Action.DOCK_ORBIT))
         await c.until(lambda x: isinstance(x, P.Event) and x.kind == EventKind.DOCKED)
@@ -896,19 +899,45 @@ def _player_ship(server):
     return next(x for x in server.sim.ships.values() if x.is_player)
 
 
-def _damage_and_move(s):
+def _clear_of_wells(server):
+    """Move the pilot's ship out past its planet's gravity well (where it may warp)."""
+    sim = server.sim
+    s = _player_ship(server)
+    s.docked = None
+    for _ in range(8):
+        i = sim.well_at(s.sx, s.sy, s.pos)
+        if i is None:
+            return s
+        info = sim.galaxy.sector(s.sx, s.sy)
+        c = sim.body_pos(info, i)
+        out = V.norm(V.sub(s.pos, c))
+        s.pos = V.add(c, V.mul(out, info.wells[i] * 1.2))
+        s.frame = V.Frame(out)               # facing out, not back into it
+        s.ref = -2
+    return s
+
+
+def _rel(server, s):
+    """Where s is relative to the body it moves with (Earth, as it moves on)."""
+    ref = server.sim.ref_of(s)
+    return V.sub(s.pos, server.sim.where(s.sx, s.sy)[ref]) if ref >= 0 else s.pos
+
+
+def _damage_and_move(server):
+    s = _player_ship(server)
     s.docked, s.vel = None, V.ZERO
     s.pos = V.add(s.pos, (5_000_000.0, 0.0, 0.0))
+    s.ref = -2
     s.hull.sections[1].structure *= 0.5
     s.hull.keel *= 0.8
-    return s.pos, [x.structure for x in s.hull.sections], s.hull.keel
+    return _rel(server, s), [x.structure for x in s.hull.sections], s.hull.keel
 
 
 def test_the_ship_is_where_and_as_the_pilot_left_it(tmp_path):
     async def t(server, port):
         a = await Client.connect(port)
         await a.play("Kai", WARDEN)
-        pos, hull, keel = _damage_and_move(_player_ship(server))
+        pos, hull, keel = _damage_and_move(server)
         a.send(P.Bye())
         assert await a.closed()
         while server.player_count():
@@ -916,7 +945,7 @@ def test_the_ship_is_where_and_as_the_pilot_left_it(tmp_path):
         b = await Client.connect(port)
         seen = await b.play("Kai", WARDEN)
         s = _player_ship(server)
-        assert V.dist(s.pos, pos) < 1.0 and s.hull.keel == pytest.approx(keel)
+        assert V.dist(_rel(server, s), pos) < 1.0 and s.hull.keel == pytest.approx(keel)
         assert [x.structure for x in s.hull.sections] == pytest.approx(hull, abs=0.5)
         await b.until(lambda m: isinstance(m, P.Msg) and "left off" in m.text)
     run(t, data_dir=str(tmp_path))
@@ -926,7 +955,7 @@ def test_the_ship_survives_a_server_restart(tmp_path):
     async def first(server, port):
         a = await Client.connect(port)
         await a.play("Kai", WARDEN)
-        first.saved = _damage_and_move(_player_ship(server))
+        first.saved = _damage_and_move(server)
         await asyncio.sleep(0.05)          # still connected when the server stops
 
     async def second(server, port):
@@ -934,7 +963,7 @@ def test_the_ship_survives_a_server_restart(tmp_path):
         await b.play("Kai", WARDEN)
         s = _player_ship(server)
         pos, hull, keel = first.saved
-        assert V.dist(s.pos, pos) < 1.0 and s.hull.keel == pytest.approx(keel)
+        assert V.dist(_rel(server, s), pos) < 1.0 and s.hull.keel == pytest.approx(keel)
     run(first, data_dir=str(tmp_path))
     run(second, data_dir=str(tmp_path))
 

@@ -26,6 +26,8 @@ PILOT_BURST = 3           # a pilot's chat: lines at once ...
 PILOT_RATE = 0.5          # ... then one every 2 s
 FEED_KEEP = 40            # lines the website's feed holds
 FEED_AGE = 120.0          # s a line stays in the feed
+HISTORY_KEEP = 200        # lines the history holds (pilots' and the website's)
+HISTORY_AGE = 6 * 3600.0  # s a line stays in it (and it starts empty with the server)
 WEB_NAME = "WEB"
 
 
@@ -54,17 +56,30 @@ class Bucket:
 
 
 class ChatFeed:
-    """The pilots' latest lines, for the World Map page."""
+    """The pilots' latest lines, for the World Map page (bubbles at their
+    markers), and the history of everything said (the page's History)."""
 
     def __init__(self, clock=time.time) -> None:
         self.clock = clock
         self.lines: deque[dict] = deque(maxlen=FEED_KEEP)
+        self.history: deque[dict] = deque(maxlen=HISTORY_KEEP)
         self.next_id = 1
 
-    def add(self, sender: str, text: str) -> None:
-        self.lines.append({"id": self.next_id, "t": round(self.clock(), 1),
-                           "from": sender, "text": text})
+    def add(self, sender: str, text: str, web: bool = False) -> None:
+        """A line said: a pilot's goes to the feed too, the website's
+        (web) only to the history."""
+        line = {"id": self.next_id, "t": round(self.clock(), 1), "from": sender, "text": text}
         self.next_id += 1
+        self.history.append({**line, "web": web})
+        if not web:
+            self.lines.append(line)
+
+    def history_body(self, enabled: bool = True) -> bytes:
+        """The history (HISTORY_AGE), oldest first."""
+        now = self.clock()
+        lines = [x for x in self.history if now - x["t"] < HISTORY_AGE]
+        return json.dumps({"enabled": enabled, "last": self.next_id - 1, "lines": lines},
+                          separators=(",", ":")).encode()
 
     def body(self, after: int = 0, enabled: bool = True) -> bytes:
         """Lines newer than id `after` (and FEED_AGE), oldest first. `last`

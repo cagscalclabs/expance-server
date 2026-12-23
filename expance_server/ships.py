@@ -27,7 +27,7 @@ from . import actions as A
 from .clock import fticks, ticks
 from .tech import (ArmorPlate, Bridge, Capacitor, Drive, Emitter, Family, Fit, Generator, Hold,
                    Launcher, Munition, Radiator, Rcs, Sensor, Shield, StatId, STATS, Tech,
-                   stack_warp)
+                   max_level, stack_warp)
 
 ARC = A.WEAPON_ARC   # every weapon's half-angle (dorsal/ventral mounts see wider: A.mount_arc)
 
@@ -441,6 +441,7 @@ class HullFrame:
     model: int          # wireframe id for rendering
     capacitor: float    # built-in capacitor, PU
     player: bool = True
+    bridge_fatal: bool = True   # losing the bridge destroys it (a station: only its keel)
 
 
 class FrameId(IntEnum):
@@ -449,6 +450,7 @@ class FrameId(IntEnum):
     VEX_RAIDER = 100
     VEX_CHAMPION = 101   # boss: Pluto's champion
     VEX_CORONA = 102     # boss: in orbit around the Sun
+    STARBASE = 200       # a player station (stations.py; never a pilot's design)
 
 
 FRAMES: dict[int, HullFrame] = {f.id: f for f in (
@@ -462,6 +464,14 @@ FRAMES: dict[int, HullFrame] = {f.id: f for f in (
               80.0, player=False),
     HullFrame(FrameId.VEX_CORONA, "Vex corona", (4, 3, 3, 3, 2, 2), 90, 180, 280, 0, 10, 5,
               120.0, player=False),
+    # a player station: a control hub and up to 12 modules round six sections;
+    # 2,500 t of prefabricated modules (the founding price) skinned in the
+    # steel plates its owner brings (stations.py). Built to take a siege:
+    # 50 corvettes' structure a section, its keel 136 corvettes' and the hub
+    # is not its life (only the keel is): a Lancer alone takes about four
+    # minutes to bring down a bare one, four Lancers three
+    HullFrame(FrameId.STARBASE, "Starbase", (3, 3, 3, 2, 2, 2), 3000, 15000, 2500, 0, 120, 1,
+              400.0, player=False, bridge_fatal=False),
 )}
 
 MAX_SLOTS = 4                 # per section, wire limit (hardpoint kits stop there)
@@ -600,7 +610,7 @@ class Design:
                 s, i, stat, lvl = m
                 if 0 <= s < len(slots) and 0 <= i < len(slots[s]) and slots[s][i] in PARTS \
                         and stat in PARTS[slots[s][i]].tech.upgrades \
-                        and 1 <= lvl <= STATS[stat].max_level:
+                        and 1 <= lvl <= max_level(stat):
                     mods.append((s, i, stat, lvl))
         return cls(int(d["frame"]), slots, alloys, hull, extra, tuple(sorted(mods)) or None)
 

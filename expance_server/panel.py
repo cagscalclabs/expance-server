@@ -1,0 +1,900 @@
+"""PANEL screens (1.21): list screens the server lays out and the client
+draws, sending back the keys pressed (PANEL_OP). One renderer on the
+calculator covers every station screen, so new ones cost it nothing.
+
+Panels and their tabs ([left]/[right] on the calculator):
+
+* STATION ([y=] docked). At a Waypoint: Buy | Sell | Store | Refit. At a
+  player station (only its owner and members dock): Store | Refit |
+  Station.
+  - Buy and Sell are carts: +/- put things in and take them out, nothing
+    changes hands until [enter] (so a torpedo too many costs nothing).
+  - Store moves items between the hold and the station's storage
+    (+ into storage, - back aboard; [enter] does it). Stored items are
+    the pilot's at that station and are not lost with the ship (a player
+    station's storage goes with the station). At a player station it
+    also shows the station's stock of rounds and its daily supply budget
+    (the owner sets it); - marks rounds to take aboard (free for the
+    owner, half price for members), [enter] takes them.
+  - Refit opens the shipyard (PANEL_REFIT).
+  - Station: the pool (give credits and steel), slots, modules and their
+    upgrade levels, members, the name (stations.py has the rules).
+* CARGO (Systems [left]/[right]): Systems | Cargo; the hold.
+* SPACE ([y=] in space with nothing in range, PANEL_SHOW): found a
+  station, or deliver steel to your construction site.
+
+Rows are rebuilt for every key, so the row index the client sends is
+looked up against what the pilot was shown (a list that changed under
+them acts on the row now at that index, which is the same kind of thing).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+from . import protocol as P
+from . import stations as SN
+from .protocol import PanelId, PanelKey
+from .ships import (ITEMS, MODULE_ITEM, PARTS, PRACTICE_ITEM, STATION_MODULES, ItemCat, ItemId,
+                    cargo_kg, fit_module)
+from .tech import STATS, max_level, upgrade_cost
+
+WINDOW = 10                  # rows sent at a time (what the calculator shows)
+GIVE_STEP = 1_000            # cr a press when giving credits to a station
+STEEL_STEP = 10              # plates a press when giving steel
+
+HEAD, DIM, GOOD, WARN, TEXT = (P.PANEL_ROW_HEAD, P.PANEL_ROW_DIM, P.PANEL_ROW_GOOD,
+                               P.PANEL_ROW_WARN, P.PANEL_ROW_TEXT)
+CAT_NAMES = {ItemCat.MATERIALS: "Materials", ItemCat.MODULES: "Modules",
+             ItemCat.AMMUNITION: "Ammunition", ItemCat.UPGRADES: "Upgrades",
+             ItemCat.SERVICES: "Services"}
+
+
+@dataclass
+class Row:
+    flags: int
+    cells: str
+    act: tuple = ()          # what the keys on it do (see the _keys_* handlers)
+    detail: str = ""
+
+
+@dataclass
+class UiState:
+    """What a pilot has open, and the carts on it (kept while they are docked)."""
+    panel: int = PanelId.NONE
+    tab: int = 0
+    sel: int = 0
+    cart: dict = field(default_factory=dict)      # Buy: ("item", id) / ("mod", part) -> n
+    sell: dict = field(default_factory=dict)      # Sell: the same keys
+    moves: dict = field(default_factory=dict)     # Store: item -> n (+ into storage)
+    take: dict = field(default_factory=dict)      # Store: stock item -> n to take aboard
+    budget: int | None = None                     # Store: the daily budget being set
+    give_cr: int = 0
+    give_steel: int = 0
+    where: object = None                          # the berth these carts are for
+
+
+def _fmt(n: int) -> str:
+    return f"{n:,}"
+
+
+def _plural(n: int, name: str) -> str:
+    return f"{n} {name.lower()}{'s' if n != 1 else ''}"
+
+
+# ---- where the pilot is ---------------------------------------------------------------
+
+
+def _berth(sim, s):
+    """('w', info, idx) docked at a Waypoint, ('p', station) at a player
+    station, None if not docked."""
+    if s is None or s.docked is None:
+        return None
+    info = sim.galaxy.sector(s.sx, s.sy)
+    if s.docked < len(info.bodies):
+        return ("w", info, s.docked)
+    st = sim.station_at(info, s.docked)
+    return ("p", st) if st is not None else None
+
+
+def store_key(sim, s) -> str | None:
+    b = _berth(sim, s)
+    if b is None:
+        return None
+    if b[0] == "w":
+        return f"w:{b[1].sx},{b[1].sy},{b[2]}"
+    return SN.store_key(b[1])
+
+
+def _tabs(sim, s) -> list[tuple[str, str]]:
+    b = _berth(sim, s)
+    if b is None:
+        return []
+    if b[0] == "w":
+        return [("buy", "Buy"), ("sell", "Sell"), ("store", "Store"), ("refit", "Refit")]
+    return [("store", "Store"), ("refit", "Refit"), ("station", "Station")]
+
+
+def _ui(sim, pid) -> UiState:
+    st = sim.players[pid]
+    if st.ui is None:
+        st.ui = UiState()
+    s = sim.ships.get(pid)
+    here = (s.sx, s.sy, s.docked) if s is not None else None
+    if st.ui.where != here:                  # a new berth: empty carts
+        st.ui = UiState(st.ui.panel, st.ui.tab, 0, where=here)
+    return st.ui
+
+
+# ---- entry points (Sim.panel_op, Sim._dock_or_orbit) -----------------------------------
+
+
+def op(sim, pid: int, msg: P.PanelOp) -> P.Panel | None:
+    st = sim.players.get(pid)
+    s = sim.ships.get(pid)
+    if st is None or s is None:
+        return None
+    ui = _ui(sim, pid)
+    key = msg.key
+    if key == PanelKey.CLOSE:
+        ui.panel = PanelId.NONE
+        return None
+    if key == PanelKey.OPEN:
+        if msg.panel not in (PanelId.STATION, PanelId.CARGO, PanelId.SPACE):
+            return None
+        if ui.panel != msg.panel:
+            ui.sel = 0
+        ui.panel = msg.panel
+        if msg.panel == PanelId.CARGO:
+            ui.tab = 1
+        elif msg.panel == PanelId.STATION and (ui.tab >= len(_tabs(sim, s)) or msg.tab == 0xFF):
+            ui.tab = 0
+        if msg.panel == PanelId.SPACE:
+            return space_panel(sim, s, show=False)
+        return build(sim, pid)
+    if msg.panel != ui.panel:
+        return build(sim, pid, "!That screen is closed.") if ui.panel else None
+    if ui.panel == PanelId.SPACE:
+        return space_op(sim, pid, msg)
+    if key == PanelKey.TAB:
+        n = len(_tabs(sim, s)) if ui.panel == PanelId.STATION else \
+            2 if ui.panel == PanelId.CARGO else 1
+        if 0 <= msg.tab < n:
+            ui.tab, ui.sel = msg.tab, 0
+        return build(sim, pid)
+    rows = _rows(sim, pid)
+    if not rows:
+        return build(sim, pid)
+    if key == PanelKey.SELECT:
+        ui.sel = _selectable(rows, msg.row, 1 if msg.row >= ui.sel else -1)
+        return build(sim, pid)
+    i = min(msg.row, len(rows) - 1)
+    ui.sel = _selectable(rows, i, 1)
+    row = rows[ui.sel]
+    if row.act == ("refit",) and key == PanelKey.ENTER:
+        # the client opens the shipyard; [y=] brings it back here after
+        return P.Panel(PanelId.STATION, ui.tab, [], 0, P.PANEL_REFIT, "Refit")
+    note = _act(sim, pid, ui, row, key, msg.text)
+    return build(sim, pid, note or "")
+
+
+def _selectable(rows: list[Row], i: int, step: int) -> int:
+    i = max(0, min(len(rows) - 1, i))
+    j = i
+    while 0 <= j < len(rows) and rows[j].flags & HEAD:
+        j += step
+    if not 0 <= j < len(rows):
+        j = i
+        while 0 <= j < len(rows) and rows[j].flags & HEAD:
+            j -= step
+    return max(0, min(len(rows) - 1, j))
+
+
+def build(sim, pid: int, note: str = "", flags: int = 0) -> P.Panel:
+    """The panel the pilot has open, as it stands."""
+    st = sim.players[pid]
+    s = sim.ships.get(pid)
+    ui = _ui(sim, pid)
+    if ui.panel == PanelId.SPACE:
+        return space_panel(sim, s, note=note, show=False)
+    if ui.panel == PanelId.STATION and _berth(sim, s) is None:
+        ui.panel = PanelId.NONE
+        return P.Panel(PanelId.STATION, 0, [], 0, 0, "Not docked", "", "", note="!Not docked.")
+    rows = _rows(sim, pid)
+    ui.sel = _selectable(rows, ui.sel, 1) if rows else 0
+    if ui.panel == PanelId.CARGO:
+        tabs = ["Systems", "Cargo"]
+        title, cols, heads = "Cargo hold", [104, 0], "Item|Qty|kg"
+        keys = "[<][>] tabs  [clear] back"
+    else:
+        tabs = [t for _, t in _tabs(sim, s)]
+        kind = _tabs(sim, s)[ui.tab][0]
+        title, cols, heads, keys = _layout(sim, s, kind)
+        if kind == "refit":
+            keys = "[enter] shipyard  [<][>] tabs"
+    corner, info = _header(sim, pid, ui)
+    total = len(rows)
+    first = max(0, min(ui.sel - WINDOW // 2, total - WINDOW))
+    window = rows[first:first + WINDOW]
+    detail = rows[ui.sel].detail if rows else ""
+    return P.Panel(ui.panel, ui.tab, tabs, min(255, ui.sel), flags | P.PANEL_SEL, title[:26],
+                   corner[:18], info[:52], cols, heads,
+                   min(255, total), min(255, first),
+                   [P.PanelRow(r.flags, r.cells[:P.PANEL_CELL]) for r in window],
+                   detail[:104], note[:52], keys[:120])
+
+
+def _layout(sim, s, kind: str) -> tuple[str, list[int], str, str]:
+    b = _berth(sim, s)
+    name = sim.galaxy.sector(s.sx, s.sy).bodies[b[2]].name or "Waypoint" if b[0] == "w" \
+        else b[1].name
+    if kind == "buy":
+        return (f"{name}: buy", [96, 118, 140], "Item|Price|Have|Cart",
+                "[+][-] cart  [enter] buy|[del] empty cart  [<][>] tabs")
+    if kind == "sell":
+        return (f"{name}: sell", [96, 118, 140], "Item|Pays|Have|Sell",
+                "[+][-] cart  [enter] sell|[del] empty cart  [<][>] tabs")
+    if kind == "store":
+        return (f"{name}: store", [100, 124, 144], "Item|Ship|Stored|Move",
+                "[+] to storage  [-] aboard|[enter] move  [del] clear  [<][>] tabs")
+    if kind == "station":
+        return (f"{name}: station", [92, 0], "|Level|Cost",
+                "[+][-] amount / level  [enter] do it|[del] detach / remove  [<][>] tabs")
+    return (f"{name}: refit", [], "", "")
+
+
+def _header(sim, pid: int, ui: UiState) -> tuple[str, str]:
+    st = sim.players[pid]
+    s = sim.ships.get(pid)
+    cap = sim.hold_capacity(s)
+    used = cargo_kg(s.cargo)
+    info = f"Credits {_fmt(st.credits)}  Hold {_fmt(used)}/{_fmt(cap)} kg"
+    corner = ""
+    if ui.panel == PanelId.STATION:
+        kind = _tabs(sim, s)[ui.tab][0]
+        if kind == "buy":
+            cr, kg = _cart_total(sim, s, ui.cart)
+            corner = f"Cart {_fmt(cr)} cr"
+        elif kind == "sell":
+            corner = f"Pays {_fmt(_sell_total(sim, s, ui.sell))} cr"
+        elif kind == "station" or _berth(sim, s)[0] == "p":
+            stn = _berth(sim, s)[1]
+            corner = f"Pool {_fmt(stn.credits)} cr"
+        elif _berth(sim, s)[0] == "w":
+            corner = "Unaligned"
+    return corner, info
+
+
+# ---- the rows of each tab --------------------------------------------------------------
+
+
+def _rows(sim, pid: int) -> list[Row]:
+    st = sim.players[pid]
+    s = sim.ships.get(pid)
+    ui = st.ui
+    if ui.panel == PanelId.CARGO:
+        return _rows_cargo(sim, s)
+    if ui.panel != PanelId.STATION or _berth(sim, s) is None:
+        return []
+    tabs = _tabs(sim, s)
+    ui.tab = min(ui.tab, len(tabs) - 1)
+    kind = tabs[ui.tab][0]
+    return {"buy": _rows_buy, "sell": _rows_sell, "store": _rows_store,
+            "refit": _rows_refit, "station": _rows_station}[kind](sim, pid, s, ui)
+
+
+def _item_detail(it) -> str:
+    what = "explosive" if it.explosive else "not explosive"
+    return f"{it.mass_kg} kg each, {what}.|Sells back at half price."
+
+
+def _rows_cargo(sim, s) -> list[Row]:
+    rows = []
+    for it in sorted(ITEMS.values(), key=lambda i: (i.cat, i.id)):
+        n = s.cargo.get(it.id, 0)
+        if n > 0:
+            rows.append(Row(0, f"{it.name}|{n}|{_fmt(n * it.mass_kg)}", (), _item_detail(it)))
+    if not rows:
+        rows.append(Row(DIM, "The hold is empty.", ()))
+    return rows
+
+
+def _cart_total(sim, s, cart: dict) -> tuple[int, int]:
+    cr = kg = 0
+    for (kind, k), n in cart.items():
+        if kind == "item":
+            cr += ITEMS[k].price * n
+            kg += ITEMS[k].mass_kg * n
+        else:
+            cr += PARTS[k].cost * n
+    return cr, kg
+
+
+def _sell_total(sim, s, cart: dict) -> int:
+    from .ships import SELL_RATE
+    out = 0
+    for (kind, k), n in cart.items():
+        out += int((ITEMS[k].price if kind == "item" else PARTS[k].cost) * SELL_RATE) * n
+    return out
+
+
+def _rows_buy(sim, pid, s, ui) -> list[Row]:
+    st = sim.players[pid]
+    rows: list[Row] = []
+    cat = None
+    for it in sorted(ITEMS.values(), key=lambda i: (i.cat, i.id)):
+        if not it.stocked:
+            continue
+        if it.cat != cat:
+            cat = it.cat
+            rows.append(Row(HEAD, CAT_NAMES.get(cat, "Items")))
+        n = ui.cart.get(("item", it.id), 0)
+        rows.append(Row(GOOD if n else 0,
+                        f"{it.name}|{_fmt(it.price)}|{s.cargo.get(it.id, 0)}|{n or ''}",
+                        ("item", it.id), _item_detail(it)))
+    rows.append(Row(HEAD, "Modules (fitted on the spot)"))
+    for part in STATION_MODULES:
+        pt = PARTS[part]
+        n = ui.cart.get(("mod", part), 0)
+        rows.append(Row(GOOD if n else 0,
+                        f"{pt.name}|{_fmt(pt.cost)}|{s.design.count(part)}|{n or ''}",
+                        ("mod", part), f"{pt.blurb}|{pt.mass} t, into a free slot."))
+    rows.append(Row(HEAD, "Services"))
+    booked = st.practice is not None
+    rows.append(Row(GOOD if booked else 0,
+                    f"Practice drone|free|{'booked' if booked else ''}|",
+                    ("practice",), "A drone to fight once clear of the|station. [enter] books or cancels it."))
+    return rows
+
+
+def _rows_sell(sim, pid, s, ui) -> list[Row]:
+    from .ships import SELL_RATE
+    rows: list[Row] = []
+    cat = None
+    for it in sorted(ITEMS.values(), key=lambda i: (i.cat, i.id)):
+        have = s.cargo.get(it.id, 0)
+        if have <= 0:
+            continue
+        if it.cat != cat:
+            cat = it.cat
+            rows.append(Row(HEAD, CAT_NAMES.get(cat, "Items")))
+        n = ui.sell.get(("item", it.id), 0)
+        rows.append(Row(WARN if n else 0,
+                        f"{it.name}|{_fmt(int(it.price * SELL_RATE))}|{have}|{n or ''}",
+                        ("item", it.id), _item_detail(it)))
+    mods = [p for p in STATION_MODULES if s.design.count(p)]
+    if mods:
+        rows.append(Row(HEAD, "Modules fitted"))
+    for part in mods:
+        pt = PARTS[part]
+        n = ui.sell.get(("mod", part), 0)
+        rows.append(Row(WARN if n else 0,
+                        f"{pt.name}|{_fmt(int(pt.cost * SELL_RATE))}|{s.design.count(part)}|"
+                        f"{n or ''}", ("mod", part), f"{pt.blurb}|Taken out of its slot."))
+    if not rows:
+        rows.append(Row(DIM, "Nothing aboard to sell."))
+    return rows
+
+
+def _rows_store(sim, pid, s, ui) -> list[Row]:
+    st = sim.players[pid]
+    stored = st.stored.get(store_key(sim, s), {})
+    rows = []
+    for it in sorted(ITEMS.values(), key=lambda i: (i.cat, i.id)):
+        have, kept = s.cargo.get(it.id, 0), stored.get(it.id, 0)
+        if have <= 0 and kept <= 0:
+            continue
+        m = ui.moves.get(it.id, 0)
+        move = f"+{m}" if m > 0 else str(m) if m < 0 else ""
+        rows.append(Row(GOOD if m else 0, f"{it.name}|{have}|{kept}|{move}", ("store", it.id),
+                        f"{it.mass_kg} kg each. Stored items stay|here if the ship is lost."))
+    if not rows:
+        rows.append(Row(DIM, "Nothing aboard or in storage."))
+    b = _berth(sim, s)
+    if b[0] == "p":
+        rows += _rows_stock(sim, st, s, ui, b[1])
+    return rows
+
+
+def _rows_stock(sim, st, s, ui, stn) -> list[Row]:
+    """The station's stock of rounds and its daily supply run."""
+    owner = stn.owned_by(st.name)
+    rows = [Row(HEAD, "Station stock")]
+    budget = stn.budget if ui.budget is None else ui.budget
+    pend = ui.budget is not None and ui.budget != stn.budget
+    if owner:
+        rows.append(Row(GOOD if pend else 0, f"Daily supply|{_fmt(budget)}|cr/day|"
+                        f"{'set' if pend else ''}", ("budget",),
+                        f"[+][-] {_fmt(SN.SUPPLY_STEP)} cr, [enter] sets it.|"
+                        "The pool buys rounds once a day."))
+    else:
+        rows.append(Row(DIM, f"Daily supply|{_fmt(stn.budget)}|cr/day|", ("budget",),
+                        "The owner sets what the pool spends|on rounds each day."))
+    if stn.budget and stn.restock_at:
+        h = max(0.0, stn.restock_at - sim.book.now()) / 3600
+        rows.append(Row(DIM, f"Next run in {h:.0f} h" if h >= 1 else "Next run within the hour"))
+    have = SN.stock_kg(stn.stock)
+    rows.append(Row(DIM, f"Stock {_fmt(have)}/{_fmt(SN.stock_capacity(sim, stn))} kg"))
+    for it in sorted(stn.stock):
+        n = stn.stock[it]
+        if n <= 0:
+            continue
+        k = ui.take.get(it, 0)
+        price = stn.price_for(st.name, it)
+        cost = "Free for you, the owner." if not price else f"{_fmt(price)} cr each (half price)."
+        rows.append(Row(GOOD if k else 0, f"{ITEMS[it].name}|{s.cargo.get(it, 0)}|{n}|"
+                        f"{f'-{k}' if k else ''}", ("take", it),
+                        f"[-] take one aboard, [enter] takes.|{cost}"))
+    return rows
+
+
+def _rows_refit(sim, pid, s, ui) -> list[Row]:
+    return [Row(0, "Refit in the shipyard", ("refit",),
+                "Change the frame and the parts; parts|that stay keep their alloy and levels."),
+            Row(DIM, "Docked ships are repaired as they wait.")]
+
+
+def _rows_station(sim, pid, s, ui) -> list[Row]:
+    st = sim.players[pid]
+    stn = _berth(sim, s)[1]
+    owner = stn.owned_by(st.name)
+    rows = [Row(HEAD, f"{stn.name}: {stn.owner}'s")]
+    rows.append(Row(GOOD if ui.give_cr else 0, f"Give credits|pool {_fmt(stn.credits)}|"
+                    f"{_fmt(ui.give_cr) if ui.give_cr else ''}", ("give_cr",),
+                    f"[+][-] {_fmt(GIVE_STEP)} cr, [enter] gives.|"
+                    "The pool pays for slots and modules."))
+    rows.append(Row(GOOD if ui.give_steel else 0, f"Give steel|stores {stn.steel}|"
+                    f"{ui.give_steel or ''}", ("give_steel",),
+                    f"[+][-] {STEEL_STEP} plates, [enter] gives.|"
+                    "Slots and modules take it from stores."))
+    if stn.slots < SN.STATION_MAX_SLOTS:
+        cr, steel = stn.slot_price()
+        rows.append(Row(0, f"Open a slot|{stn.slots}/{SN.STATION_MAX_SLOTS}|"
+                        f"{_fmt(cr)}+{steel}st", ("slot",),
+                        f"[enter]: one more module slot for|{_fmt(cr)} cr and {steel} steel plates."))
+    rows.append(Row(HEAD, f"Modules {len(stn.modules)}/{stn.slots}"))
+    ship = sim.ships.get(stn.ship)
+    for k, (part, levels) in enumerate(stn.modules):
+        pt = PARTS[part]
+        m = ship.hull.modules[k + 1] if ship is not None and k + 1 < len(ship.hull.modules) else None
+        hp = f"{round(100 * m.hp / m.max_hp)}%" if m is not None and m.max_hp else ""
+        rows.append(Row(0, f"{pt.name}|{hp}|", ("module", k),
+                        f"{pt.blurb}|" + ("[del] detaches it." if owner else "Upgrade its stats below.")))
+        for stat in pt.tech.upgrades:
+            lvl = levels.get(stat, 0)
+            top = max_level(stat, base=True)
+            cost = "top" if lvl >= top else _fmt(upgrade_cost(pt.cost, lvl + 1))
+            rows.append(Row(GOOD if lvl else 0, f"  {STATS[stat].name}|{lvl}/{top}|{cost}",
+                            ("stat", k, stat),
+                            "[+] upgrades it from the pool." + ("|[-] takes a level off (half back)."
+                                                               if owner else "")))
+    if len(stn.modules) < stn.slots:
+        rows.append(Row(HEAD, "Fit a module"))
+        for part in SN.STATION_PARTS:
+            cr, steel = SN.module_price(part)
+            pt = PARTS[part]
+            rows.append(Row(0, f"{pt.name}||{_fmt(cr)}+{steel}st", ("fit", part),
+                            f"{pt.blurb}|[enter] fits it: {_fmt(cr)} cr, {steel} steel."))
+    rows.append(Row(HEAD, f"Members {len(stn.members)}/{SN.MAX_MEMBERS}"))
+    for k, name in enumerate(stn.members):
+        rows.append(Row(0, name, ("member", k), "[del] removes them." if owner else ""))
+    if owner:
+        rows.append(Row(TEXT, "Add a member...", ("add_member",),
+                        "[enter], type their callsign, [enter].|Members dock, refit, "
+                        "give and upgrade."))
+        rows.append(Row(TEXT, "Rename the station...", ("rename",),
+                        "[enter], type a name (at most 12),|then [enter]."))
+    return rows
+
+
+# ---- the keys ---------------------------------------------------------------------------
+
+
+def _act(sim, pid: int, ui: UiState, row: Row, key: int, text: str) -> str:
+    s = sim.ships.get(pid)
+    st = sim.players[pid]
+    if ui.panel == PanelId.CARGO:
+        return ""
+    kind = _tabs(sim, s)[ui.tab][0]
+    if kind == "buy":
+        return _keys_buy(sim, pid, s, st, ui, row, key)
+    if kind == "sell":
+        return _keys_sell(sim, pid, s, ui, row, key)
+    if kind == "store":
+        return _keys_store(sim, pid, s, st, ui, row, key)
+    if kind == "station":
+        return _keys_station(sim, pid, s, st, ui, row, key, text)
+    return ""
+
+
+def _keys_buy(sim, pid, s, st, ui, row, key) -> str:
+    if key == PanelKey.DEL:
+        ui.cart.clear()
+        return "Cart emptied."
+    if row.act == ("practice",):
+        if key != PanelKey.ENTER:
+            return ""
+        return sim.trade(pid, PRACTICE_ITEM, -1 if st.practice is not None else 1).text
+    if key in (PanelKey.ADD, PanelKey.SUB) and row.act:
+        n = ui.cart.get(row.act, 0)
+        if key == PanelKey.SUB:
+            if n:
+                ui.cart[row.act] = n - 1
+                if n == 1:
+                    del ui.cart[row.act]
+            return ""
+        cr, kg = _cart_total(sim, s, ui.cart)
+        kind, k = row.act
+        price = ITEMS[k].price if kind == "item" else PARTS[k].cost
+        if cr + price > st.credits:
+            return "!Not enough credits for more."
+        if kind == "item" and kg + ITEMS[k].mass_kg > sim.hold_capacity(s) - cargo_kg(s.cargo):
+            return "!No more room in the hold."
+        if kind == "mod":
+            d = s.design
+            for (ck, cp), cn in ui.cart.items():
+                for _ in range(cn if ck == "mod" else 0):
+                    d = fit_module(d, cp) if d is not None else None
+            if d is None or fit_module(d, k) is None:
+                return "!No free slot for another."
+        ui.cart[row.act] = n + 1
+        return ""
+    if key == PanelKey.ENTER:
+        if not ui.cart:
+            return "!The cart is empty: [+] adds."
+        out = []
+        for (kind, k), n in list(ui.cart.items()):
+            if kind == "item":
+                out.append(sim.trade(pid, k, n).text)
+            else:
+                for _ in range(n):
+                    out.append(sim.trade(pid, MODULE_ITEM | k, 1).text)
+        ui.cart.clear()
+        return out[-1] if len(out) == 1 else f"Bought {len(out)} lines. Credits {_fmt(st.credits)}."
+    return ""
+
+
+def _keys_sell(sim, pid, s, ui, row, key) -> str:
+    if key == PanelKey.DEL:
+        ui.sell.clear()
+        return "Cart emptied."
+    if key in (PanelKey.ADD, PanelKey.SUB) and row.act:
+        kind, k = row.act
+        have = s.cargo.get(k, 0) if kind == "item" else s.design.count(k)
+        n = ui.sell.get(row.act, 0)
+        n = min(have, n + 1) if key == PanelKey.ADD else max(0, n - 1)
+        if n:
+            ui.sell[row.act] = n
+        else:
+            ui.sell.pop(row.act, None)
+        return ""
+    if key == PanelKey.ENTER:
+        if not ui.sell:
+            return "!Nothing to sell: [+] adds."
+        out = []
+        for (kind, k), n in list(ui.sell.items()):
+            if kind == "item":
+                out.append(sim.trade(pid, k, -n).text)
+            else:
+                for _ in range(n):
+                    out.append(sim.trade(pid, MODULE_ITEM | k, -1).text)
+        ui.sell.clear()
+        return out[-1] if len(out) == 1 else f"Sold {len(out)} lines."
+    return ""
+
+
+def _keys_store(sim, pid, s, st, ui, row, key) -> str:
+    if key == PanelKey.DEL:
+        ui.moves.clear()
+        ui.take.clear()
+        ui.budget = None
+        return "Moves cleared."
+    if row.act and row.act[0] in ("budget", "take"):
+        return _keys_stock(sim, pid, s, st, ui, row, key)
+    if not row.act or row.act[0] != "store":
+        return ""
+    item = row.act[1]
+    skey = store_key(sim, s)
+    stored = st.stored.get(skey, {})
+    if key in (PanelKey.ADD, PanelKey.SUB):
+        m = ui.moves.get(item, 0) + (1 if key == PanelKey.ADD else -1)
+        m = max(-stored.get(item, 0), min(s.cargo.get(item, 0), m))
+        if m:
+            ui.moves[item] = m
+        else:
+            ui.moves.pop(item, None)
+        return ""
+    if key != PanelKey.ENTER:
+        return ""
+    if not ui.moves:
+        return "!Nothing to move: [+] / [-] first."
+    room = sim.hold_capacity(s) - cargo_kg(s.cargo)
+    done, short = 0, False
+    # into storage first: that frees room in the hold for what comes aboard
+    for it, m in sorted(ui.moves.items(), key=lambda kv: -kv[1]):
+        if m > 0:
+            n = min(m, s.cargo.get(it, 0))
+            s.cargo[it] = s.cargo.get(it, 0) - n
+            if not s.cargo[it]:
+                del s.cargo[it]
+            stored[it] = stored.get(it, 0) + n
+            room += n * ITEMS[it].mass_kg
+        else:
+            n = min(-m, stored.get(it, 0), max(0, room) // ITEMS[it].mass_kg)
+            short = short or n < -m
+            stored[it] = stored.get(it, 0) - n
+            if not stored[it]:
+                del stored[it]
+            s.cargo[it] = s.cargo.get(it, 0) + n
+            room -= n * ITEMS[it].mass_kg
+        done += n
+    if stored:
+        st.stored[skey] = stored
+    else:
+        st.stored.pop(skey, None)
+    ui.moves.clear()
+    st.record_dirty = True
+    sim._cargo_changed(s)
+    return "!The hold is full: some stayed in storage." if short else \
+        f"Moved {_plural(done, 'item')}."
+
+
+def _keys_stock(sim, pid, s, st, ui, row, key) -> str:
+    stn = _berth(sim, s)[1]
+    if row.act == ("budget",):
+        if not stn.owned_by(st.name):
+            return "!Only the owner sets the supply."
+        cur = stn.budget if ui.budget is None else ui.budget
+        if key in (PanelKey.ADD, PanelKey.SUB):
+            step = SN.SUPPLY_STEP if key == PanelKey.ADD else -SN.SUPPLY_STEP
+            ui.budget = max(0, min(SN.SUPPLY_MAX, cur + step))
+            return ""
+        if key == PanelKey.ENTER:
+            ui.budget = None
+            note = stn.set_budget(cur, sim.book.now())
+            sim.book.dirty = True
+            return note
+        return ""
+    item = row.act[1]
+    if key in (PanelKey.ADD, PanelKey.SUB):
+        k = ui.take.get(item, 0) + (1 if key == PanelKey.SUB else -1)
+        k = max(0, min(stn.stock.get(item, 0), k))
+        if k:
+            ui.take[item] = k
+        else:
+            ui.take.pop(item, None)
+        return ""
+    if key != PanelKey.ENTER:
+        return ""
+    if not ui.take:
+        return "!Nothing to take: [-] first."
+    note = SN.take_stock(sim, stn, pid, dict(ui.take))
+    ui.take.clear()
+    return note
+
+
+def _keys_station(sim, pid, s, st, ui, row, key, text) -> str:
+    stn = _berth(sim, s)[1]
+    owner = stn.owned_by(st.name)
+    act = row.act
+    if not act:
+        return ""
+    try:
+        if act == ("give_cr",):
+            if key in (PanelKey.ADD, PanelKey.SUB):
+                step = GIVE_STEP if key == PanelKey.ADD else -GIVE_STEP
+                ui.give_cr = max(0, min(st.credits, ui.give_cr + step))
+                return ""
+            if key == PanelKey.ENTER and ui.give_cr:
+                n = min(ui.give_cr, st.credits)
+                st.credits -= n
+                st.credits_dirty = True
+                stn.give(credits=n)
+                ui.give_cr = 0
+                return _changed(sim, stn, f"Gave {_fmt(n)} cr to {stn.name}.", refit=False)
+            return ""
+        if act == ("give_steel",):
+            have = s.cargo.get(ItemId.STEEL, 0)
+            if key in (PanelKey.ADD, PanelKey.SUB):
+                step = STEEL_STEP if key == PanelKey.ADD else -STEEL_STEP
+                ui.give_steel = max(0, min(have, ui.give_steel + step))
+                if key == PanelKey.ADD and ui.give_steel < STEEL_STEP and have:
+                    ui.give_steel = have          # fewer than a step aboard: all of them
+                return ""
+            if key == PanelKey.ENTER and ui.give_steel:
+                n = min(ui.give_steel, have)
+                _take(sim, s, ItemId.STEEL, n)
+                stn.give(steel=n)
+                ui.give_steel = 0
+                return _changed(sim, stn, f"Gave {n} steel plates.", refit=False)
+            return ""
+        if act == ("slot",) and key == PanelKey.ENTER:
+            return _changed(sim, stn, stn.buy_slot(), refit=False)
+        if act[0] == "fit" and key == PanelKey.ENTER:
+            return _changed(sim, stn, stn.add_module(act[1]))
+        if act[0] == "module" and key == PanelKey.DEL:
+            if not owner:
+                return "!Only the owner detaches modules."
+            return _changed(sim, stn, stn.detach(act[1]))
+        if act[0] == "stat":
+            if key == PanelKey.ADD or key == PanelKey.ENTER:
+                return _changed(sim, stn, stn.upgrade(act[1], act[2]))
+            if key == PanelKey.SUB:
+                if not owner:
+                    return "!Only the owner downgrades."
+                return _changed(sim, stn, stn.downgrade(act[1], act[2]))
+            if key == PanelKey.DEL:
+                return "![del] on the module detaches it." if owner else ""
+            return ""
+        if act[0] == "member" and key == PanelKey.DEL:
+            if not owner:
+                return "!Only the owner removes members."
+            return _changed(sim, stn, stn.remove_member(act[1]), refit=False)
+        if act == ("add_member",) and key == PanelKey.TEXT and owner:
+            return _changed(sim, stn, stn.add_member(text), refit=False)
+        if act == ("rename",) and key == PanelKey.TEXT and owner:
+            note = stn.rename(text)
+            ship = sim.ships.get(stn.ship)
+            if ship is not None:
+                ship.name = stn.name
+            sim.chart_changed(stn.sx, stn.sy)
+            return _changed(sim, stn, note, refit=False)
+    except SN.StationError as e:
+        return "!" + str(e)
+    return ""
+
+
+def _changed(sim, stn, note: str, refit: bool = True) -> str:
+    sim.book.dirty = True
+    if refit:
+        SN.refit(sim, stn)
+    return note
+
+
+def _take(sim, s, item: int, n: int) -> None:
+    s.cargo[item] = s.cargo.get(item, 0) - n
+    if s.cargo[item] <= 0:
+        del s.cargo[item]
+    sim._cargo_changed(s)
+
+
+# ---- [y=] in space: found a station, or bring steel to the site --------------------------
+
+
+def space_panel(sim, s, note: str = "", show: bool = True) -> P.Panel:
+    pid = s.id
+    st = sim.players[pid]
+    ui = _ui(sim, pid)
+    ui.panel, ui.tab = PanelId.SPACE, 0
+    rows = _rows_space(sim, s, st)
+    ui.sel = _selectable(rows, ui.sel, 1)
+    cap = sim.hold_capacity(s)
+    info = f"Credits {_fmt(st.credits)}  Steel aboard {s.cargo.get(ItemId.STEEL, 0)}"
+    return P.Panel(PanelId.SPACE, 0, ["Station"], ui.sel,
+                   P.PANEL_SEL | (P.PANEL_SHOW if show else 0), "Nothing in range",
+                   "", info[:52], [0], "", len(rows), 0,
+                   [P.PanelRow(r.flags, r.cells[:P.PANEL_CELL]) for r in rows[:WINDOW]],
+                   rows[ui.sel].detail[:104] if rows else "",
+                   note[:52], "[enter] choose  [clear] back")
+
+
+def _rows_space(sim, s, st) -> list[Row]:
+    stn = sim.book.of_owner(st.name)
+    rows = []
+    if stn is None:
+        why = site_problem(sim, s)
+        rows.append(Row(TEXT | (DIM if why else 0),
+                        f"Found a station here|{_fmt(SN.STATION_COST)} cr", ("found",),
+                        (f"!{why}" if why else
+                         f"[enter], name it, [enter]: {_fmt(SN.STATION_COST)} cr.") +
+                        f"|Then {SN.STATION_STEEL} steel plates finish it."))
+        return rows
+    ship = sim.ships.get(stn.ship)
+    near = ship is not None and sim.near(s, ship.sx, ship.sy) and \
+        sim.dist(s, ship) <= SN.STATION_NEAR
+    now = sim.book.now()
+    if stn.complete(now):
+        rows.append(Row(DIM, f"{stn.name}: finished|{stn.sx},{stn.sy}", (),
+                        "Fly to it on the chart and [y=] to dock."))
+    elif stn.done_at:
+        left = max(0, round((stn.done_at - now) / 60))
+        rows.append(Row(DIM, f"{stn.name}: building|{left} min", (),
+                        "All the steel is in: it is being finished."))
+    else:
+        rows.append(Row(0 if near else DIM,
+                        f"Deliver steel|{stn.built}/{SN.STATION_STEEL}", ("deliver",),
+                        ("[enter] unloads the steel aboard." if near else
+                         f"!Within {SN.STATION_NEAR / 1000:.0f} km of {stn.name} to deliver.")
+                        + f"|{stn.steel_wanted()} more plates to go."))
+    return rows
+
+
+def site_problem(sim, s) -> str:
+    """Why a station cannot be founded where s is ('' if it can)."""
+    from . import physics as PH
+    from . import vec as V
+    from .protocol import BodyKind
+    st = sim.players.get(s.id)
+    if st is None:
+        return "No pilot."
+    if sim.book.of_owner(st.name) is not None:
+        return "You have a station already."
+    if s.warp or s.docked is not None or s.orbit is not None:
+        return "Not in warp, orbit or docked."
+    if st.credits < SN.STATION_COST:
+        return f"It costs {_fmt(SN.STATION_COST)} cr."
+    site = station_site(s)
+    info = sim.galaxy.sector(s.sx, s.sy)
+    where = sim.where(s.sx, s.sy)
+    for i, b in enumerate(info.bodies):
+        d = V.dist(site, where[i])
+        if b.kind == BodyKind.STATION and d < SN.STATION_MIN_SEP:
+            return f"Too near {b.name or 'a Waypoint'}."
+        if b.lum > 0 and d < PH.hot_radius(b.lum):
+            return "Too hot here (starlight)."
+        if b.kind == BodyKind.ASTEROIDS and d < sim.field_core(info, i):
+            return "Inside an asteroid field."
+        if d < b.radius * 1.05 and b.kind in (BodyKind.PLANET, BodyKind.STAR,
+                                              BodyKind.BLACK_HOLE):
+            return "Inside a body."
+    for other in sim.book.in_sector(s.sx, s.sy):
+        o = sim.ships.get(other.ship)
+        if o is not None and V.dist(site, o.pos) < SN.STATION_MIN_SEP:
+            return f"Too near {other.name}."
+    probe = _Probe(s.sx, s.sy, site)
+    pull, inside = sim.gravity(probe)
+    if inside is not None or V.length(pull) > SN.STATION_G_MAX:
+        return "Gravity too strong to hold station."
+    return ""
+
+
+@dataclass
+class _Probe:
+    sx: int
+    sy: int
+    pos: tuple
+    ref: int = -2
+
+
+def station_site(s) -> tuple:
+    from . import vec as V
+    return V.add(s.pos, V.mul(s.frame.fwd, SN.STATION_DEPLOY))
+
+
+def space_op(sim, pid: int, msg: P.PanelOp) -> P.Panel | None:
+    s = sim.ships.get(pid)
+    st = sim.players.get(pid)
+    if s is None or st is None:
+        return None
+    rows = _rows_space(sim, s, st)
+    if not rows:
+        return space_panel(sim, s, show=False)
+    ui = _ui(sim, pid)
+    ui.sel = _selectable(rows, min(msg.row, len(rows) - 1), 1)
+    act = rows[ui.sel].act
+    if act == ("found",) and msg.key == PanelKey.TEXT:
+        why = site_problem(sim, s)
+        if why:
+            return space_panel(sim, s, "!" + why, show=False)
+        name = msg.text.strip()[:SN.NAME_MAX]
+        if not name or not P.is_valid_text(name):
+            return space_panel(sim, s, "!Name: 1-12 characters.", show=False)
+        st.credits -= SN.STATION_COST
+        st.credits_dirty = True
+        stn = sim.book.found(name, st.name, s.sx, s.sy, station_site(s))
+        SN.spawn(sim, stn)
+        return space_panel(sim, s, f"{name} founded: bring {SN.STATION_STEEL} steel.",
+                           show=False)
+    if act == ("deliver",) and msg.key == PanelKey.ENTER:
+        stn = sim.book.of_owner(st.name)
+        ship = sim.ships.get(stn.ship) if stn is not None else None
+        if ship is None or not sim.near(s, ship.sx, ship.sy) or \
+                sim.dist(s, ship) > SN.STATION_NEAR:
+            return space_panel(sim, s, f"!Fly within {SN.STATION_NEAR / 1000:.0f} km first.",
+                               show=False)
+        n = sim.book.deliver(stn, s.cargo.get(ItemId.STEEL, 0))
+        if not n:
+            return space_panel(sim, s, "!No steel plates aboard.", show=False)
+        _take(sim, s, ItemId.STEEL, n)
+        done = f" It is finished in {SN.STATION_BUILD_S // 60} min." if stn.done_at else ""
+        return space_panel(sim, s, f"Delivered {n} plates.{done}", show=False)
+    return space_panel(sim, s, show=False)

@@ -10,12 +10,22 @@ at the sector edge). Typical system: a star at the centre (0.5-5 ls radius),
 planets on orbits of 60-4000 ls, a Waypoint station in high orbit of a
 planet, asteroid fields, the odd nebula. Vex garrisons sit at planets or
 asteroid fields at least 100 ls from any station.
+
+Bodies move: each has a mass and a parent it circles (planets the star,
+moons their planet) on a circular rail at the rate gravity gives it, or
+holds a fixed offset from its parent (stations, high-orbit points). The
+galaxy is placed for the moment the server starts (``start``, unix time),
+so every restart finds the planets where they have got to; positions(t)
+gives every body t seconds after that.
 """
 from __future__ import annotations
 
+import dataclasses
+import functools
 import math
 from dataclasses import dataclass
 
+from . import physics as PH
 from .protocol import BODY_NAME_MAX, GALAXY_SIZE, MAX_BODIES, Body, BodyKind, to_fix
 
 MASK32 = 0xFFFFFFFF
@@ -29,6 +39,10 @@ BLOCK = 4                          # every 4x4 block of sectors has >= 1 station
 STATION_RADIUS = 1000.0            # m
 HIGH_ORBIT = 3.0                   # station / garrison distance, planet radii
 GARRISON_MIN_LS = 100.0            # garrisons keep this far from stations
+HEAT_CLEAR = 1.05                  # x the hot radius: where warp drops out by a star
+FRAME_RADII = 1.5 * 3.0            # a body carries along what is within this many of its radii, at least
+BLACK_HOLE_PERCENT = 2             # of generated stars (never home)
+BLACK_HOLE_MASS = (5, 30)          # solar masses
 
 
 def mix32(*vals: int) -> int:
@@ -72,13 +86,25 @@ Vec = tuple[float, float, float]
 
 @dataclass(frozen=True)
 class SBody:
-    """A static body (simulation view): metres from the sector centre."""
+    """A body (simulation view): metres from the sector centre, where it
+    is when the server starts. Its motion: `parent` (an index into the
+    sector's bodies, -1: fixed in the sector) and, relative to the
+    parent, dist * (p cos(phase + rate t) + q sin(phase + rate t))."""
     kind: int
     pos: Vec
     radius: float                  # m
-    orbit: Vec | None = None       # planets: the high-orbit point
+    orbit: Vec | None = None       # planets: the high-orbit point (moves with the planet)
     name: str = ""                 # a proper name (the alpha world: Earth, Moon...)
     look: str = ""                 # planets: defaults.PLANET_KINDS entry ("": from the seed)
+    mass: float = 0.0              # kg (0: no pull worth having: stations, fields, nebulae)
+    lum: float = 0.0               # W radiated (stars)
+    parent: int = -1
+    dist: float = 0.0              # m from the parent
+    p: Vec = (1.0, 0.0, 0.0)       # orbital plane (unit vectors)
+    q: Vec = (0.0, 1.0, 0.0)
+    phase: float = 0.0             # rad at the start
+    rate: float = 0.0              # rad/s (0: a fixed offset, dist along p)
+    frame: float = 0.0             # m: things this close move with it (sphere of influence)
 
     def wire(self) -> Body:
         name = self.name if len(self.name) <= BODY_NAME_MAX else ""
@@ -114,8 +140,84 @@ class SectorInfo:
     def count(self, kind: int) -> int:
         return sum(1 for b in self.bodies if b.kind == kind)
 
-    def wire_bodies(self) -> list[Body]:
-        return [b.wire() for b in self.bodies]
+    def wire_bodies(self, where: list[Vec] | None = None) -> list[Body]:
+        """The bodies on the wire, at `where` (positions(t)) or the start."""
+        if where is None:
+            return [b.wire() for b in self.bodies]
+        return [dataclasses.replace(b, pos=w).wire() for b, w in zip(self.bodies, where)]
+
+    def positions(self, t: float) -> list[Vec]:
+        """Where every body is t seconds after the start."""
+        out: list[Vec] = []
+        for b in self.bodies:
+            if b.parent < 0:
+                out.append(b.pos)
+                continue
+            o = out[b.parent]
+            a = b.phase + b.rate * t
+            c, sn, d = math.cos(a), math.sin(a), b.dist
+            p, q = b.p, b.q
+            out.append((o[0] + d * (p[0] * c + q[0] * sn), o[1] + d * (p[1] * c + q[1] * sn),
+                        o[2] + d * (p[2] * c + q[2] * sn)))
+        return out
+
+    def arrival(self, i: int, where: list[Vec]) -> Vec:
+        """Body i's arrival point (high orbit for planets) with the bodies at `where`."""
+        b = self.bodies[i]
+        w = where[i]
+        if b.orbit is None:
+            return w
+        return (w[0] + b.orbit[0] - b.pos[0], w[1] + b.orbit[1] - b.pos[1],
+                w[2] + b.orbit[2] - b.pos[2])
+
+    @functools.cached_property
+    def moving(self) -> tuple[bool, ...]:
+        """Which bodies move (on a rail, or riding one that does)."""
+        out: list[bool] = []
+        for b in self.bodies:
+            out.append(b.rate != 0.0 or (b.parent >= 0 and out[b.parent]))
+        return tuple(out)
+
+    @functools.cached_property
+    def massive(self) -> tuple[int, ...]:
+        """Indices of the bodies with a pull."""
+        return tuple(i for i, b in enumerate(self.bodies) if b.mass > 0)
+
+    @functools.cached_property
+    def holes(self) -> tuple[int, ...]:
+        """Indices of the black holes (their tides crush)."""
+        return tuple(i for i, b in enumerate(self.bodies) if b.kind == BodyKind.BLACK_HOLE)
+
+    @functools.cached_property
+    def fields(self) -> tuple[int, ...]:
+        """Indices of the asteroid fields."""
+        return tuple(i for i, b in enumerate(self.bodies) if b.kind == BodyKind.ASTEROIDS)
+
+    @functools.cached_property
+    def hot(self) -> tuple[int, ...]:
+        """Indices of the bodies that shine (stars)."""
+        return tuple(i for i, b in enumerate(self.bodies) if b.lum > 0)
+
+    @functools.cached_property
+    def wells(self) -> tuple[float, ...]:
+        """Each body's warp cut-off radius: its gravity well, and never less
+        than twice its own radius (a warp bubble never meets a surface)."""
+        return tuple(max(PH.well_radius(b.mass), 2.0 * b.radius) if b.mass > 0 else 0.0
+                     for b in self.bodies)
+
+    @functools.cached_property
+    def safe(self) -> tuple[float, ...]:
+        """Each body's warp drop-out radius: its well, or (a star) further
+        out, HEAT_CLEAR x where its light starts to heat a ship, so a ship
+        coming out of warp toward it is safe where it stops."""
+        return tuple(max(w, PH.hot_radius(b.lum) * HEAT_CLEAR) if b.lum > 0 else w
+                     for w, b in zip(self.wells, self.bodies))
+
+    @functools.cached_property
+    def frames(self) -> tuple[int, ...]:
+        """Indices of the moving bodies things ride with, smallest reach first."""
+        idx = [i for i, b in enumerate(self.bodies) if b.frame > 0 and self.moving[i]]
+        return tuple(sorted(idx, key=lambda i: self.bodies[i].frame))
 
 
 def _dist(a: Vec, b: Vec) -> float:
@@ -148,7 +250,8 @@ def block_station(seed: int, sx: int, sy: int) -> tuple[int, int]:
     return bx + (h & 3), by + ((h >> 2) & 3)
 
 
-def generate_sector(seed: int, sx: int, sy: int) -> SectorInfo:
+def generate_sector(seed: int, sx: int, sy: int, dt: float = 0.0) -> SectorInfo:
+    """Sector (sx, sy) dt seconds after ALPHA_EPOCH."""
     rng = Rng(mix32(seed, sx, sy, 0xE1))
     seed16 = mix32(seed, sx, sy, 0x5EED) & 0xFFFF
     home = (sx, sy) == HOME
@@ -225,7 +328,133 @@ def generate_sector(seed: int, sx: int, sy: int) -> SectorInfo:
             if any(g.body == i for g in garrisons):
                 continue
             garrisons.append(Garrison(i, site, 1 + rng.randint(0, min(2, ring // 4))))
+    host = bodies.index(planets[0]) if station is not None else None
+    near = bodies.index(fields[0]) if home else None
+    # now and then the star is a black hole (its own roll: the layout stays)
+    h = mix32(seed, sx, sy, 0xB1AC)
+    hole = None if home or h % 100 >= BLACK_HOLE_PERCENT else \
+        PH.M_SUN * (BLACK_HOLE_MASS[0] + (h >> 8) % (BLACK_HOLE_MASS[1] - BLACK_HOLE_MASS[0] + 1))
+    bodies = _animate(bodies, host, near, dt, hole)
+    garrisons = [dataclasses.replace(g, pos=bodies[g.body].arrival) for g in garrisons]
     return SectorInfo(sx, sy, seed16, tuple(bodies), tuple(garrisons))
+
+
+def _sub(a: Vec, b: Vec) -> Vec:
+    return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+
+def _scale(a: Vec, k: float) -> Vec:
+    return (a[0] * k, a[1] * k, a[2] * k)
+
+
+def _len(a: Vec) -> float:
+    return math.sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2])
+
+
+def _plane(rel: Vec) -> tuple[Vec, Vec]:
+    """An orbital plane through the direction `rel`: (p along it, q the
+    prograde direction, level with the sector's x-y plane)."""
+    d = _len(rel) or 1.0
+    p = _scale(rel, 1.0 / d)
+    q = (-p[1], p[0], 0.0)
+    n = _len(q)
+    return p, (_scale(q, 1.0 / n) if n > 1e-9 else (0.0, 1.0, 0.0))
+
+
+def _rail(b: SBody, pi: int, parent: SBody, dt: float) -> SBody:
+    """b circling `parent` (index pi) from where it is now, advanced dt s."""
+    rel = _sub(b.pos, parent.pos)
+    d = _len(rel)
+    p, q = _plane(rel)
+    rate = PH.circular_rate(parent.mass, b.mass, d)
+    frame = max(PH.soi(d, b.mass, parent.mass), b.radius * FRAME_RADII) if b.mass > 0 else (
+        b.radius * 1.2 if b.kind == BodyKind.ASTEROIDS else 0.0)
+    return dataclasses.replace(b, parent=pi, dist=d, p=p, q=q, phase=rate * dt, rate=rate,
+                               frame=frame)
+
+
+def _fixed(b: SBody, pi: int, parent: SBody) -> SBody:
+    """b holding its offset from `parent` (index pi)."""
+    rel = _sub(b.pos, parent.pos)
+    p, q = _plane(rel)
+    frame = b.radius * 1.2 if b.kind == BodyKind.ASTEROIDS else 0.0
+    return dataclasses.replace(b, parent=pi, dist=_len(rel), p=p, q=q, phase=0.0, rate=0.0,
+                               frame=frame)
+
+
+def _settle(bodies: list[SBody]) -> list[SBody]:
+    """Put each body where its elements say it is at the start (t = 0);
+    its high-orbit point keeps its offset."""
+    out: list[SBody] = []
+    for b in bodies:
+        if b.parent < 0:
+            out.append(b)
+            continue
+        o = out[b.parent].pos
+        c, sn, d = math.cos(b.phase), math.sin(b.phase), b.dist
+        pos = (o[0] + d * (b.p[0] * c + b.q[0] * sn), o[1] + d * (b.p[1] * c + b.q[1] * sn),
+               o[2] + d * (b.p[2] * c + b.q[2] * sn))
+        orbit = None if b.orbit is None else _add(pos, _sub(b.orbit, b.pos))
+        out.append(dataclasses.replace(b, pos=pos, orbit=orbit))
+    return out
+
+
+def _animate(bodies: list[SBody], host: int | None, near: int | None, dt: float,
+             hole: float | None = None) -> list[SBody]:
+    """A generated sector's bodies (as laid out at ALPHA_EPOCH) given
+    masses and motion, dt seconds on: planets and fields circle the star
+    (pushed out of its gravity well and its heat if they were in them), the
+    station holds its place off its planet (at least where the pull drops
+    to STATION_G_MAX), the field by the home station holds its place off
+    the same planet. Without a star nothing circles. `hole`: the star is
+    a black hole of that mass instead (dark, its radius the event horizon)."""
+    bodies = list(bodies)
+    star = 0 if bodies and bodies[0].kind == BodyKind.STAR else None
+    for i, b in enumerate(bodies):
+        if b.kind == BodyKind.STAR and hole is not None:
+            bodies[i] = dataclasses.replace(b, kind=BodyKind.BLACK_HOLE, mass=hole, lum=0.0,
+                                            radius=PH.schwarzschild(hole))
+        elif b.kind == BodyKind.STAR:
+            m = PH.star_mass(b.radius)
+            bodies[i] = dataclasses.replace(b, mass=m, lum=PH.star_luminosity(m))
+        elif b.kind == BodyKind.PLANET:
+            bodies[i] = dataclasses.replace(b, mass=PH.planet_mass(b.radius))
+    # offsets of what rides the station's planet, before anything moves
+    riders = {}
+    if host is not None:
+        for i, b in enumerate(bodies):
+            if b.kind == BodyKind.STATION or i == near:
+                riders[i] = _sub(b.pos, bodies[host].pos)
+    if star is not None:
+        s = bodies[star]
+        keep = max(PH.well_radius(s.mass), PH.hot_radius(s.lum),
+                   (2.0 * PH.G * s.mass * 100.0 / PH.TIDAL_SAFE) ** (1 / 3)) * 1.15
+        for i, b in enumerate(bodies):
+            if b.kind not in (BodyKind.PLANET, BodyKind.ASTEROIDS) or i in riders:
+                continue
+            r = _len(b.pos)
+            if 0 < r < keep:
+                k = (keep + 0.2 * r) / r
+                moved = _scale(b.pos, k)
+                orbit = None if b.orbit is None else _add(moved, _sub(b.orbit, b.pos))
+                bodies[i] = dataclasses.replace(b, pos=moved, orbit=orbit)
+    if host is not None:
+        hp = bodies[host]
+        need = PH.hold_radius(hp.mass, PH.STATION_G_MAX)
+        for i, off in riders.items():
+            b = bodies[i]
+            if b.kind == BodyKind.STATION and _len(off) < need:
+                off = _scale(off, need / _len(off))
+            bodies[i] = dataclasses.replace(b, pos=_add(hp.pos, off))
+    out: list[SBody] = []
+    for i, b in enumerate(bodies):
+        if i in riders:
+            out.append(_fixed(b, host, bodies[host]))
+        elif star is not None and i != star and b.kind in (BodyKind.PLANET, BodyKind.ASTEROIDS):
+            out.append(_rail(b, star, bodies[star], dt))
+        else:
+            out.append(b)
+    return _settle(out)
 
 
 # ---- the alpha world: one sector, the solar system ---------------------------
@@ -287,8 +516,30 @@ VEX_POSTS = {
 }
 
 
-def _heliocentric(a_au: float, l0: float, rate: float, inc: float, node: float) -> Vec:
-    t = (ALPHA_EPOCH_JD - _J2000) / 36525.0
+# kg: the planets, the larger moons, Ceres and Pluto
+MASSES = {
+    "Sun": PH.M_SUN, "Mercury": 3.301e23, "Venus": 4.867e24, "Earth": 5.972e24,
+    "Mars": 6.417e23, "Ceres": 9.39e20, "Jupiter": 1.898e27, "Saturn": 5.683e26,
+    "Uranus": 8.681e25, "Neptune": 1.024e26, "Pluto": 1.303e22, "Moon": 7.342e22,
+    "Phobos": 1.066e16, "Deimos": 1.476e15, "Io": 8.932e22, "Europa": 4.800e22,
+    "Ganymede": 1.482e23, "Callisto": 1.076e23, "Titan": 1.345e23, "Triton": 2.14e22,
+}
+RETROGRADE = {"Triton"}
+MOON_INC = math.radians(5.145)     # the Moon's orbit to the ecliptic
+JD_UNIX = 2440587.5                # Julian day of the unix epoch
+ALPHA_EPOCH_UNIX = (ALPHA_EPOCH_JD - JD_UNIX) * 86400.0
+
+
+def _heliocentric_plane(inc: float, node: float) -> tuple[Vec, Vec]:
+    """(p, q) of an orbit with inclination `inc` and ascending node `node`
+    (radians): p toward the node, q 90 degrees on along the orbit."""
+    return ((math.cos(node), math.sin(node), 0.0),
+            (-math.sin(node) * math.cos(inc), math.cos(node) * math.cos(inc), math.sin(inc)))
+
+
+def _heliocentric(a_au: float, l0: float, rate: float, inc: float, node: float,
+                  jd: float = ALPHA_EPOCH_JD) -> Vec:
+    t = (jd - _J2000) / 36525.0
     lon = math.radians((l0 + rate * t) % 360.0)
     i, om = math.radians(inc), math.radians(node)
     u = lon - om                                    # argument of latitude (circular orbit)
@@ -302,9 +553,12 @@ def _add(a: Vec, b: Vec) -> Vec:
     return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
 
 
-def generate_alpha() -> SectorInfo:
+def generate_alpha(start: float = ALPHA_EPOCH_UNIX) -> SectorInfo:
+    """The solar system as it is at `start` (unix time)."""
     sx, sy = HOME
-    sun = SBody(BodyKind.STAR, (0.0, 0.0, 0.0), SUN_R, None, "Sun")
+    jd = start / 86400.0 + JD_UNIX
+    zero = (0.0, 0.0, 0.0)
+    sun = SBody(BodyKind.STAR, zero, SUN_R, None, "Sun", mass=PH.M_SUN, lum=PH.L_SUN)
     bodies: list[SBody] = [sun]
     where: dict[str, int] = {}
 
@@ -313,42 +567,71 @@ def generate_alpha() -> SectorInfo:
         bodies.append(b)
         return b
 
-    origin = (0.0, 0.0, 0.0)
+    def ring(name: str, kind: int, radius: float, parent: str, dist: float, p: Vec, q: Vec,
+             phase: float, look: str = "", high: Vec | None = None) -> SBody:
+        """A body circling `parent`; `high`: its high-orbit point's offset.
+        Positions are filled in by _settle (pos is the origin, so the
+        orbit field holds the offset until then)."""
+        pi = where.get(parent, 0)
+        m = MASSES.get(name, 0.0)
+        mp = bodies[pi].mass
+        rate = PH.circular_rate(mp, m, dist) * (-1.0 if name in RETROGRADE else 1.0)
+        frame = max(PH.soi(dist, m, mp), radius * FRAME_RADII) if m > 0 else radius * 1.2
+        return add(SBody(kind, zero, radius, high, name, look, mass=m, parent=pi, dist=dist,
+                         p=p, q=q, phase=phase, rate=rate, frame=frame))
+
+    def sun_dir(pos: Vec, d: float) -> Vec:
+        """d metres from a body at heliocentric `pos` toward the Sun."""
+        return _scale(pos, -d / (_len(pos) or 1.0))
+
     for name, (a, l0, rate, inc, node, r_km, look) in PLANETS.items():
-        pos = _heliocentric(a, l0, rate, inc, node)
+        i, om = math.radians(inc), math.radians(node)
+        p, q = _heliocentric_plane(i, om)
+        t = (jd - _J2000) / 36525.0
+        u = math.radians((l0 + rate * t) % 360.0) - om
+        pos = _heliocentric(a, l0, rate, inc, node, jd)
         r = r_km * 1000.0
         # high orbit on the day side (the Sun behind a ship arriving there)
-        planet = add(SBody(BodyKind.PLANET, pos, r, _toward(pos, origin, HIGH_ORBIT * r),
-                           name, look))
+        planet = ring(name, BodyKind.PLANET, r, "Sun", a * AU, p, q, u, look,
+                      sun_dir(pos, HIGH_ORBIT * r))
         if name == "Earth":
-            earth = planet
-            add(SBody(BodyKind.STATION, earth.orbit, STATION_RADIUS, None, "Waypoint"))
-            # the Moon where it is on the epoch (mean longitude), and the
-            # Trojan points 60 degrees ahead of and behind it
-            d = ALPHA_EPOCH_JD - _J2000
+            # Waypoint holds its place in Earth's high orbit
+            off = planet.orbit
+            add(SBody(BodyKind.STATION, zero, STATION_RADIUS, None, "Waypoint",
+                      parent=where["Earth"], dist=_len(off), p=_scale(off, 1.0 / _len(off)),
+                      q=_plane(off)[1]))
+            # the Moon where it is (mean longitude), and the Trojan points
+            # 60 degrees ahead of and behind it
+            d = jd - _J2000
             a_m = math.radians((218.316 + 13.176396 * d) % 360.0)
-            moon_pos = _add(pos, (MOON_DIST * math.cos(a_m), MOON_DIST * math.sin(a_m),
-                                  MOON_DIST * 0.05))
-            add(SBody(BodyKind.PLANET, moon_pos, MOON_R, _toward(moon_pos, pos, HIGH_ORBIT * MOON_R),
-                      "Moon", "barren"))
+            mp, mq = (1.0, 0.0, 0.0), (0.0, math.cos(MOON_INC), math.sin(MOON_INC))
+            moon_at = _add(pos, _add(_scale(mp, MOON_DIST * math.cos(a_m)),
+                                     _scale(mq, MOON_DIST * math.sin(a_m))))
+            ring("Moon", BodyKind.PLANET, MOON_R, "Earth", MOON_DIST, mp, mq, a_m, "barren",
+                 _scale(_sub(pos, moon_at), HIGH_ORBIT * MOON_R / MOON_DIST))
             for tag, da in (("L4 cloud", math.pi / 3), ("L5 cloud", -math.pi / 3)):
-                lp = _add(pos, (MOON_DIST * math.cos(a_m + da), MOON_DIST * math.sin(a_m + da), 0.0))
-                add(SBody(BodyKind.ASTEROIDS, lp, L_CLOUD_R, None, tag))
+                b = ring(tag, BodyKind.ASTEROIDS, L_CLOUD_R, "Earth", MOON_DIST, mp, mq, a_m + da)
+                bodies[-1] = dataclasses.replace(b, rate=bodies[where["Moon"]].rate)
         if name == "Ceres":
-            # the main belt's densest stretch, around Ceres
-            off = _toward(pos, origin, -0.02 * AU)
-            add(SBody(BodyKind.ASTEROIDS, off, 3_000_000e3, None, "Main belt"))
+            # the main belt's densest stretch, around Ceres, a little further out
+            b = ring("Main belt", BodyKind.ASTEROIDS, 3_000_000e3, "Sun", a * AU + 0.02 * AU,
+                     p, q, u)
+            bodies[-1] = dataclasses.replace(b, rate=bodies[where["Ceres"]].rate)
+    dt = start - ALPHA_EPOCH_UNIX
     for name, (host, d_km, r_km, look) in MOONS.items():
         if name == "Moon":
             continue
-        h = bodies[where[host]]
         ang = (mix32(0x3005, sum(map(ord, name))) & 0xFFFF) / 65536.0 * math.tau
         d = d_km * 1000.0
-        pos = _add(h.pos, (d * math.cos(ang), d * math.sin(ang), 0.0))
         r = r_km * 1000.0
-        add(SBody(BodyKind.PLANET, pos, r, _toward(pos, h.pos, HIGH_ORBIT * r) if d > HIGH_ORBIT * r * 2
-                  else None, name, look))
+        b = ring(name, BodyKind.PLANET, r, host, d, (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), ang, look,
+                 None)
+        if d > HIGH_ORBIT * r * 2:      # high orbit on the planet's side
+            high = (-HIGH_ORBIT * r * math.cos(ang), -HIGH_ORBIT * r * math.sin(ang), 0.0)
+            b = dataclasses.replace(b, orbit=high)
+        bodies[-1] = dataclasses.replace(b, phase=ang + b.rate * dt)
     assert len(bodies) <= MAX_BODIES, len(bodies)
+    bodies = _settle(bodies)
     garrisons = tuple(Garrison(where[n], bodies[where[n]].arrival, c, lvl)
                       for n, (c, lvl) in VEX_POSTS.items())
     return SectorInfo(sx, sy, mix32(0xA1FA, sx, sy) & 0xFFFF, tuple(bodies), garrisons)
@@ -365,11 +648,15 @@ class Galaxy:
     """world "galaxy": 256 x 256 generated sectors; "alpha": the one HOME
     sector with Earth at its centre (a small world for testing combat)."""
 
-    def __init__(self, seed: int, world: str = "galaxy") -> None:
+    def __init__(self, seed: int, world: str = "galaxy",
+                 start: float = ALPHA_EPOCH_UNIX) -> None:
+        """`start`: the unix time the server starts (where the bodies are
+        then); by default the alpha release."""
         if world not in WORLDS:
             raise ValueError(f"unknown world {world!r}")
         self.seed = seed & MASK32
         self.world = world
+        self.start = float(start)
         self.sectors: dict[tuple[int, int], SectorInfo] = {}
 
     @property
@@ -387,8 +674,9 @@ class Galaxy:
         if info is None:
             if not self.valid(sx, sy):
                 raise KeyError(key)
-            info = self.sectors[key] = (generate_alpha() if self.single
-                                        else generate_sector(self.seed, sx, sy))
+            info = self.sectors[key] = (
+                generate_alpha(self.start) if self.single
+                else generate_sector(self.seed, sx, sy, self.start - ALPHA_EPOCH_UNIX))
         return info
 
     def nearest_station(self, sx: int, sy: int) -> tuple[SectorInfo, int, SBody]:

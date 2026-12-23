@@ -60,7 +60,10 @@
     return `${(v / C).toFixed(3)}c`;
   }
   const tier = lvl => lvl < 1 ? 't1' : lvl < 1.6 ? 't2' : lvl < 2.3 ? 't3' : 't4';
-  const label = b => b.name || ({ star: 'Star', planet: 'Planet', station: 'Station', asteroids: 'Asteroids', nebula: 'Nebula' })[b.kind] || 'Body';
+  const label = b => b.name || ({ star: 'Star', planet: 'Planet', station: 'Station', asteroids: 'Asteroids', nebula: 'Nebula',
+                                   blackhole: 'Black hole' })[b.kind] || 'Body';
+  // what a system turns around: its star, or a black hole where the star should be
+  const central = b => b.kind === 'star' || b.kind === 'blackhole';
   // alive is null while the server's map is still pending (nothing old enough to show)
   const vexText = (alive, ships, lo, hi) =>
     `VEX ${alive == null ? ships : `${alive}/${ships}`} · ${lo === hi ? lo : `${lo}–${hi}`}x`;
@@ -121,7 +124,7 @@
   const homeStation = sec => sec.bodies.find(b => b.kind === 'station') || sec.bodies[0];
   // bodies that orbit something other than the star (moons, stations, Trojan clouds)
   function hosts(sec) {
-    const star = sec.bodies.find(b => b.kind === 'star') || { x: 0, y: 0, z: 0 };
+    const star = sec.bodies.find(central) || { x: 0, y: 0, z: 0 };
     const planets = sec.bodies.filter(b => b.kind === 'planet');
     const host = new Map();
     for (const b of sec.bodies) {
@@ -138,7 +141,7 @@
   function nearestBody(sec, p) {
     let best = null, bd = Infinity;
     for (const b of sec.bodies) {
-      if (b.kind === 'star') continue;
+      if (central(b)) continue;
       const d = Math.max(0, d3(b, p) - b.r);
       if (d < bd) { bd = d; best = b; }
     }
@@ -169,8 +172,13 @@
     // the star
     const sun = el('g', {}, svg);
     el('title', {}, sun, label(star));
-    el('circle', { cx: c, cy: c, r: 24, fill: '#ffcf7a', 'fill-opacity': .18 }, sun);
-    el('circle', { cx: c, cy: c, r: 6, fill: '#fff6dc' }, sun);
+    if (star.kind === 'blackhole') {                      // dark, ringed by what falls in
+      el('circle', { cx: c, cy: c, r: 14, fill: 'none', stroke: '#e0794a', 'stroke-opacity': .45, 'stroke-width': 4 }, sun);
+      el('circle', { cx: c, cy: c, r: 7, fill: '#000', stroke: '#f0b24a', 'stroke-width': 1.5 }, sun);
+    } else {
+      el('circle', { cx: c, cy: c, r: 24, fill: '#ffcf7a', 'fill-opacity': .18 }, sun);
+      el('circle', { cx: c, cy: c, r: 6, fill: '#fff6dc' }, sun);
+    }
     pl.block(c, c, 10);
     // posts, gathered onto the body they guard (moons' posts count for their planet)
     const posts = new Map();
@@ -291,6 +299,10 @@
         rr = Math.max(6, r);
         el('circle', { cx: f1(x), cy: f1(y), r: f1(rr * 1.8), fill: '#ffcf7a', 'fill-opacity': .15 }, g);
         el('circle', { cx: f1(x), cy: f1(y), r: f1(rr), fill: '#fff1cc' }, g);
+      } else if (b.kind === 'blackhole') {
+        rr = Math.max(4, r);
+        el('circle', { cx: f1(x), cy: f1(y), r: f1(rr * 2.2), fill: 'none', stroke: '#e0794a', 'stroke-opacity': .45, 'stroke-width': 3 }, g);
+        el('circle', { cx: f1(x), cy: f1(y), r: f1(rr), fill: '#000', stroke: '#f0b24a', 'stroke-width': 1.5 }, g);
       } else if (b.kind === 'station') {
         rr = 5;
         el('rect', { class: 'station', x: f1(x - 3.5), y: f1(y - 3.5), width: 7, height: 7, transform: `rotate(45 ${f1(x)} ${f1(y)})` }, g);
@@ -359,7 +371,7 @@
   function where(s) {
     const sec = data.sectors.find(q => q.sx === s.sx && q.sy === s.sy);
     if (!sec) return `sector ${s.sx}.${s.sy}`;
-    const [b, d] = nearestBody(sec, s), star = sec.bodies.find(q => q.kind === 'star');
+    const [b, d] = nearestBody(sec, s), star = sec.bodies.find(central);
     if (s.docked && b) return `Docked at ${label(b)}`;
     if (b && d === 0 && b.kind !== 'planet') return `In ${label(b)}`;
     if (b && d < .05 * AU) return `Near ${label(b)} · ${dist(d)}`;
@@ -428,6 +440,30 @@
     placeBubbles();
   }
   const input = $('chat-text'), count = $('chat-count'), sent = $('chat-sent'), send = $('chat-send');
+  // History: everything said lately (pilots' and this page's), newest at the bottom
+  const hist = $('chat-hist'), histLog = $('chat-log'), histLines = $('chat-lines');
+  const hhmm = t => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  async function loadHistory() {
+    try {
+      const r = await fetch(`${CHAT_FEED}?history=1`, { cache: 'no-store' });
+      if (!r.ok) throw new Error(r.status);
+      const j = await r.json();
+      histLines.replaceChildren();
+      for (const l of j.lines) {
+        const li = html('li', l.web ? 'web' : '', histLines);
+        const tm = html('time', '', li, hhmm(l.t)); tm.dateTime = new Date(l.t * 1000).toISOString();
+        html('b', '', li, l.from); html('span', '', li, l.text);
+      }
+      $('chat-none').hidden = j.lines.length > 0;
+      histLog.scrollTop = histLog.scrollHeight;
+    } catch { $('chat-none').hidden = false; $('chat-none').textContent = "Couldn't load the history."; }
+  }
+  hist.addEventListener('click', () => {
+    const open = histLog.hidden;
+    histLog.hidden = !open;
+    hist.setAttribute('aria-expanded', String(open));
+    if (open) loadHistory();
+  });
   function chatOpen(on) {
     input.disabled = !on;
     send.disabled = !on;
@@ -445,6 +481,7 @@
           chatOpen(!!j.enabled);
           if (j.last < chatLast) chatLast = j.last;          // the server restarted
           else if (chatLast >= 0) j.lines.forEach(bubble);   // (not what was said before we came)
+          if (!histLog.hidden && j.last !== chatLast) loadHistory();   // keep an open history current
           chatLast = j.last;
         }
       } catch { /* next poll */ }

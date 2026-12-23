@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""ExpanCE fake client for manual debugging (protocol 1.3).
+"""ExpanCE fake client for manual debugging (current protocol).
 
 Connects, sends HELLO, commissions a ship (a starter template, or the saved
 design with --saved), prints every decoded server message, and drives the
@@ -19,6 +19,10 @@ Commands (script items separated by ';', or one per stdin line):
   scan                 request LONGSCAN
   trade ITEM COUNT     TRADE while docked (1 = homing rocket; COUNT < 0 sells,
                        0 just asks for the MARKET)
+  panel KEY [TAB [ROW [TEXT]]]
+                       PANEL_OP on the open panel (KEY open, select, tab, add,
+                       sub, enter, del, second, text, close; `panel open` at
+                       a station, `panel open space` in empty space)
   ping                 send PING
   chat TEXT...         CHAT: a line for everyone on the server
   wait SECONDS         (script only) pause
@@ -120,6 +124,12 @@ def fmt(msg: P.Message) -> str:
         return f"MESSAGE [{_name(P.Channel, msg.channel)}] {msg.text}"
     if isinstance(msg, P.Parts):
         return "PARTS " + ", ".join(f"{p.abbr}:{p.name}" for p in msg.parts)
+    if isinstance(msg, P.Panel):
+        rows = "\n".join(f"  {'>' if msg.first + i == msg.sel else ' '} {r.cells}"
+                          for i, r in enumerate(msg.rows))
+        tabs = " | ".join(f"[{t}]" if i == msg.tab else t for i, t in enumerate(msg.tabs))
+        return (f"PANEL {_name(P.PanelId, msg.panel)} {tabs} flags={msg.flags} "
+                f"'{msg.title}' '{msg.corner}' {msg.info} note='{msg.note}'\n{rows}")
     if isinstance(msg, P.Templates):
         cur = " (+saved design)" if msg.current else ""
         return "TEMPLATES " + ", ".join(t.name for t in msg.templates) + cur
@@ -145,6 +155,7 @@ class Client:
         self.done = asyncio.Event()
         self.saved: P.WireDesign | None = None
         self.launched = asyncio.Event()
+        self.panel = P.Panel()      # the last PANEL (its id and tab)
 
     def send(self, msg: P.Message) -> None:
         self.writer.write(P.encode(msg))
@@ -178,6 +189,15 @@ class Client:
             self.send(P.Scan())
         elif cmd == "trade" and len(parts) == 3:
             self.send(P.Trade(int(parts[1]), int(parts[2])))
+        elif cmd == "panel" and len(parts) >= 2 and parts[1].upper() in P.PanelKey.__members__:
+            key = P.PanelKey[parts[1].upper()]
+            if key == P.PanelKey.OPEN:
+                pid = P.PanelId.SPACE if parts[2:3] == ["space"] else P.PanelId.STATION
+                self.send(P.PanelOp(pid, 0, 0, key))
+            else:
+                tab = int(parts[2]) if len(parts) > 2 else self.panel.tab
+                row = int(parts[3]) if len(parts) > 3 else self.panel.sel
+                self.send(P.PanelOp(self.panel.panel, tab, row, key, " ".join(parts[4:])))
         elif cmd == "chat" and len(parts) > 1:
             self.send(P.ChatSend(line.strip()[4:].strip()))
         elif cmd == "ping":
@@ -220,6 +240,8 @@ class Client:
                     self.commission()
                 elif isinstance(msg, P.Event) and msg.kind == P.EventKind.LAUNCHED:
                     self.launched.set()
+                elif isinstance(msg, P.Panel):
+                    self.panel = msg
                 elif isinstance(msg, P.View) and not a.no_ack:
                     self.send(P.ViewAck(msg.tick))
                 if (isinstance(msg, P.View) and a.quiet_view) or \

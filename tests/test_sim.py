@@ -33,6 +33,11 @@ def world():
     return S.Sim(Galaxy(7470))
 
 
+@pytest.fixture
+def alpha():
+    return S.Sim(Galaxy(7470, "alpha"))
+
+
 def garrisons(sim):
     """Spawn every post in the sectors pilots have been near, as if a pilot
     had flown past each one (they spawn on approach: Sim._spawn_posts)."""
@@ -100,6 +105,16 @@ def kill(sim, v, pid, s):
     for sec in v.hull.sections:
         sec.armor, sec.structure = 0, 0.1
     sim.damage(v, sim.rel(v, s), Damage(kinetic=5), pid)
+
+
+def clear_of_waypoint(sim, s):
+    """Out of the Waypoint's no-combat zone (Sim._no_combat), facing on:
+    for the fights staged at the spawn point."""
+    info, idx, station = sim.galaxy.nearest_station(s.sx, s.sy)
+    out = V.norm(V.sub(s.pos, sim.body_pos(info, idx)))
+    s.pos = V.add(s.pos, V.mul(out, S.SAFE_ZONE * 2))
+    s.docked = None
+    sim.ref_of(s)
 
 
 def undock(sim, pid, s):
@@ -438,8 +453,10 @@ def test_capacitor_buffers_then_blackout(world):
                for m in world.drain(pid))
     assert world._turn_rate(s) == 0.0
     heading, vel = s.frame.fwd, s.vel
+    pull = V.length(world.gravity(s)[0])
     world.step()
-    assert s.frame.fwd == heading and s.vel == vel                  # no turning, no thrust
+    # no turning, no thrust: only the star's and planets' pull on it
+    assert s.frame.fwd == heading and V.dist(s.vel, vel) <= pull * S.TICK * 1.01 + 1e-9
     # the generators refill the capacitor; at 25 % everything comes back
     for _ in range(3000):
         world.step()
@@ -596,7 +613,7 @@ def test_autopilot_reaches_planet_orbits_and_docks_back(world):
     assert s.course is None
     msgs = world.drain(pid)
     assert events(msgs, EventKind.COURSE_COMPLETE)[0].a == target
-    assert V.dist(s.pos, info.bodies[target].arrival) < S.AP_STOP_POINT + S.AP_DONE + 50
+    assert V.dist(s.pos, world.body_arrival(info, target)) < S.AP_STOP_POINT + S.AP_DONE + 50
     assert s.set_speed == 0.0 and not s.warp
     assert "Autopilot: arrived. [y=] orbit." in texts(msgs)
     # high orbit is in orbit range: [y=]
@@ -661,6 +678,7 @@ def test_course_to_neighbour_sector(world):
 def test_laser_hits_target_in_cone_and_uses_capacitor(world):
     clear_vex(world)
     pid, s = pilot(world)
+    clear_of_waypoint(world, s)
     v = world.spawn_vex(s.sx, s.sy, ahead(s, 600, right=20))
     world.set_input(pid, 1, Controls.FIRE)
     world.step()
@@ -841,6 +859,7 @@ def test_laser_misses_outside_cone_and_range(world):
 def test_weapon_groups_and_rocket_kill(world):
     clear_vex(world)
     pid, s = pilot(world, WARDEN)
+    clear_of_waypoint(world, s)
     v = world.spawn_vex(s.sx, s.sy, ahead(s, 2500))
     s.target = v.id
     world.action(pid, Action.NEXT_WEAPON)
@@ -1005,12 +1024,14 @@ def test_orbit_a_planet(world):
     assert o.radius == pytest.approx(3 * b.radius)
     assert world.status_msg(pid).flags & StatusFlags.ORBIT
     assert any(t.startswith("Orbit: Planet 1, ") for t in texts(world.drain(pid)))
-    start = s.pos
+    info = world.galaxy.sector(s.sx, s.sy)
+    start = V.sub(s.pos, world.body_pos(info, idx))     # (the planet moves on: so does the orbit)
     run(world, ticks(10.0))                   # a short arc at constant height
-    assert V.dist(s.pos, b.pos) == pytest.approx(o.radius, rel=1e-6)
-    assert V.dist(s.pos, start) == pytest.approx(o.speed * 10.0, rel=0.01)
+    now = V.sub(s.pos, world.body_pos(info, idx))
+    assert V.length(now) == pytest.approx(o.radius, rel=1e-6)
+    assert V.dist(now, start) == pytest.approx(o.speed * 10.0, rel=0.01)
     assert s.speed == pytest.approx(o.speed)
-    assert V.dot(s.vel, V.sub(s.pos, b.pos)) == pytest.approx(0.0, abs=1e-3 * o.speed * o.radius)
+    assert V.dot(s.vel, now) == pytest.approx(0.0, abs=1e-3 * o.speed * o.radius)
     # the pilot can look around without leaving orbit
     world.set_input(pid, 1, Controls.YAW_LEFT)
     run(world, 5)
@@ -1034,9 +1055,11 @@ def test_flying_off_leaves_orbit(world, leave):
     elif leave == "all_stop":
         world.action(pid, Action.ALL_STOP)
         assert s.set_speed == 0.0
-    elif leave == "warp":
+    elif leave == "warp":                    # high orbit is inside the planet's gravity well
         world.action(pid, Action.WARP)
-        assert s.warp
+        assert not s.warp and s.orbit is not None
+        assert any(t.startswith("Gravity well: Planet 1") for t in texts(world.drain(pid)))
+        return
     else:
         assert world.set_course(pid, s.sx, s.sy, 0xFF)
     assert s.orbit is None
@@ -1048,7 +1071,9 @@ def test_nothing_to_dock_with_or_orbit(world):
     _near_planet(world, s, radii=S.ORBIT_RANGE + 0.5)
     world.action(pid, Action.DOCK_ORBIT)
     assert s.orbit is None and s.docked is None
-    assert "Nothing in range to dock with or orbit." in texts(world.drain(pid))
+    # nothing to dock with: the station screen for space (found one here)
+    (p,) = [m for m in world.drain(pid) if isinstance(m, P.Panel)]
+    assert p.panel == P.PanelId.SPACE and p.flags & P.PANEL_SHOW
 
 
 def test_orbit_needs_sublight(world):
@@ -1075,6 +1100,7 @@ def test_respawn_clears_orbit(world):
 def test_vex_pursues_and_fires(world):
     clear_vex(world)
     pid, s = pilot(world)
+    clear_of_waypoint(world, s)
     v = world.spawn_vex(s.sx, s.sy, ahead(s, -6000))
     v.hostile.add(pid)                       # (it has already made up its mind)
     d0 = world.dist(v, s)
@@ -1201,6 +1227,7 @@ def test_mission_orders_name_a_body(world):
 
 def test_bounty_and_mission_pay(world):
     pid, s = pilot(world)
+    clear_of_waypoint(world, s)
     garrisons(world)
     st = world.players[pid]
     m = st.mission
@@ -1212,18 +1239,22 @@ def test_bounty_and_mission_pay(world):
     msgs = world.drain(pid)
     reasons = [p.b for p in events(msgs, EventKind.CREDITS)]
     assert reasons == [CreditReason.BOUNTY] * m.required + [CreditReason.MISSION]
-    bounty = st.credits - c0 - S.MISSION_PAY
+    level = targets[0].level
+    pay = max(S.MISSION_PAY_MIN, round(S.MISSION_PAY_PER_LEVEL * level * m.required))
+    bounty = st.credits - c0 - pay
     assert (S.BOUNTY - S.BOUNTY_SPREAD) * m.required <= bounty \
         <= (S.BOUNTY + S.BOUNTY_SPREAD) * m.required
     assert st.credits_dirty
     assert any("MISSION COMPLETE" in t for t in texts(msgs))
-    assert st.missions_done == 1 and st.mission is None
+    assert st.missions_done == 1 and st.mission is None and st.record_dirty
+    assert any(f"MISSION COMPLETE: {pay} cr" in x for x in texts(msgs))
     assert world.status_msg(pid).credits == st.credits
 
 
 def test_kills_outside_the_mission_pay_only_bounty(world):
     clear_vex(world)
     pid, s = pilot(world)
+    clear_of_waypoint(world, s)
     st = world.players[pid]
     c0 = st.credits
     v = world.spawn_vex(s.sx, s.sy, ahead(s, 5000))
@@ -1646,6 +1677,7 @@ def test_commissioning_a_smaller_hold_sells_the_excess(world):
 def test_destroyed_ship_loses_its_cargo(world):
     clear_vex(world)
     pid, s = pilot(world)
+    clear_of_waypoint(world, s)
     s.cargo[SH.ItemId.ROCKET] = 10
     v = world.spawn_vex(s.sx, s.sy, ahead(s, 500))
     kill(world, s, v.id, v)
@@ -1655,6 +1687,7 @@ def test_destroyed_ship_loses_its_cargo(world):
 def test_lasers_gimbal_onto_the_selected_target(world):
     clear_vex(world)
     pid, s = pilot(world)
+    clear_of_waypoint(world, s)
     s.docked = None
     v = world.spawn_vex(s.sx, s.sy, ahead(s, 800, right=800 * math.tan(math.radians(9))))
     laser = next(w for w in s.weapons if w.part == PartId.LASER)
@@ -1695,12 +1728,19 @@ def test_a_post_spawns_only_when_a_pilot_comes_near(world):
     assert world.reinforce[key] > world.ticks
 
 
+def still(info):
+    """The sector with its bodies stopped (for tests that jump the clock)."""
+    import dataclasses
+    return dataclasses.replace(info, bodies=tuple(dataclasses.replace(b, rate=0.0)
+                                                  for b in info.bodies))
+
+
 def post_near(world, cap=4):
     """A pilot parked at the home garrison (its cap raised to `cap`), which
-    wakes with one Vex."""
+    wakes with one Vex. The bodies stand still (the test jumps the clock)."""
     import dataclasses
     real = world.galaxy.sector
-    info = real(*HOME)
+    info = still(real(*HOME))
     big = dataclasses.replace(info, garrisons=(dataclasses.replace(info.garrisons[0], count=cap),)
                               + info.garrisons[1:])
     world.galaxy.sector = lambda sx, sy: big if (sx, sy) == HOME else real(sx, sy)
@@ -1783,9 +1823,10 @@ def test_a_vex_nobody_is_near_stops_and_wakes_when_one_comes(world):
     s.pos = V.add(s.pos, (world.wake_range(s) * 2, 0.0, 0.0))   # gone far away
     run(world, S.VEX_WAKE_TICKS)
     assert not v.awake and v.vel == V.ZERO and not v.hostile and v.target == 0
-    parked = v.pos
+    info = world.galaxy.sector(v.sx, v.sy)
+    parked = V.sub(v.pos, world.where(v.sx, v.sy)[v.ref])
     run(world, 50)
-    assert v.pos == parked                          # not stepped at all
+    assert V.dist(V.sub(v.pos, world.where(v.sx, v.sy)[v.ref]), parked) < 1e-3   # only carried along
     s.pos = V.add(v.pos, (2000.0, 0.0, 0.0))        # back
     run(world, S.VEX_WAKE_TICKS + 30)
     assert v.awake and v.pos != parked
@@ -1834,3 +1875,42 @@ def test_market_in_space_lists_only_the_hold(world):
     # buying in space still changes nothing
     m = world.trade(pid, SH.ItemId.ROCKET, 1)
     assert m.text.startswith("Dock") and s.cargo[SH.ItemId.ROCKET] == 3
+
+
+def test_patrols_go_to_every_post_but_pluto_as_the_pilot_earns_it(alpha):
+    pid, s = pilot(alpha)
+    st = alpha.players[pid]
+    info = alpha.galaxy.sector(*HOME)
+    seen = set()
+    for done in range(0, 12):
+        st.missions_done = done
+        for _ in range(12):
+            st.mission = None
+            alpha.assign_mission(pid)
+            m = st.mission
+            name = info.bodies[m.body].name
+            gar = next(g for g in info.garrisons if g.body == m.body)
+            assert name != "Pluto"
+            if done:
+                assert gar.level <= S.MISSION_LEVEL_START + S.MISSION_LEVEL_STEP * done + 1e-9 \
+                    or gar.level == min(g.level for g in info.garrisons)
+            seen.add(name)
+    posts = {info.bodies[g.body].name for g in info.garrisons} - {"Pluto"}
+    assert seen == posts and {"Jupiter", "Neptune", "Mars", "Venus"} <= seen
+
+
+def test_patrol_pay_follows_the_vex_destroyed(alpha):
+    pid, s = pilot(alpha)
+    clear_of_waypoint(alpha, s)
+    st = alpha.players[pid]
+    garrisons(alpha)
+    info = alpha.galaxy.sector(*HOME)
+    nep = next(g for g in info.garrisons if info.bodies[g.body].name == "Neptune")
+    st.mission = S.Mission(HOME, nep.body, 2)
+    targets = [v for v in alpha.ships.values() if v.garrison == (*HOME, nep.body)][:2]
+    c0 = st.credits
+    for v in targets:
+        kill(alpha, v, pid, s)
+    pay = round(S.MISSION_PAY_PER_LEVEL * nep.level * 2)
+    assert any(f"MISSION COMPLETE: {pay} cr" in t for t in texts(alpha.drain(pid)))
+    assert st.credits - c0 >= pay and pay > 5 * S.MISSION_PAY_MIN

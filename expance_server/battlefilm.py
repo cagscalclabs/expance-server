@@ -128,6 +128,20 @@ def _rows(rows: list, cols: int) -> np.ndarray:
     return out
 
 
+def _every_tick(frames: list[dict]) -> list[dict]:
+    """One line a base tick: a server running slower under load records a
+    line every 1-2 ticks, so a gap is filled with the line before it (its
+    positions held; one-off effects not repeated)."""
+    out: list[dict] = []
+    for fr in frames:
+        if out:
+            prev = out[-1]
+            for t in range(int(prev["t"]) + 1, int(fr["t"])):
+                out.append({**prev, "t": t, "e": []})
+        out.append(fr)
+    return out
+
+
 def load(path: str) -> Recording:
     header, trailer, frames = None, None, []
     with gzip.open(path, "rt", encoding="ascii") as f:
@@ -148,7 +162,7 @@ def load(path: str) -> Recording:
         raise ValueError("recording has a bad tick rate")
     use_rate(rate)
     end = trailer.get("end", frames[-1]["t"] if frames else 0)
-    frames = [fr for fr in frames if fr["t"] <= end]
+    frames = _every_tick([fr for fr in frames if fr["t"] <= end])
     if len(frames) < 2:
         raise ValueError("recording too short")
     n = len(frames)

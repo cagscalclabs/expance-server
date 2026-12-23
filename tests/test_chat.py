@@ -48,6 +48,24 @@ def test_feed_newer_than_and_recent_only():
     assert [x["from"] for x in json.loads(f.body(0))["lines"]] == ["BOB"]
 
 
+def test_history_keeps_everything_said_lately():
+    t = [1000.0]
+    f = CH.ChatFeed(clock=lambda: t[0])
+    f.add("ACE", "one")
+    f.add("WEB", "hi pilots", web=True)
+    t[0] += CH.FEED_AGE + 10                   # gone from the bubbles' feed ...
+    f.add("BOB", "two")
+    assert [x["text"] for x in json.loads(f.body(0))["lines"]] == ["two"]
+    h = json.loads(f.history_body())           # ... not from the history
+    assert [(x["from"], x["text"], x["web"]) for x in h["lines"]] == [
+        ("ACE", "one", False), ("WEB", "hi pilots", True), ("BOB", "two", False)]
+    t[0] += CH.HISTORY_AGE
+    assert json.loads(f.history_body())["lines"] == []
+    for i in range(CH.HISTORY_KEEP + 5):
+        f.add("ACE", str(i))
+    assert len(json.loads(f.history_body())["lines"]) == CH.HISTORY_KEEP
+
+
 # ---------------------------------------------------------------- in game
 def test_a_pilots_line_reaches_everyone_and_the_feed():
     async def t(server, port):
@@ -96,6 +114,8 @@ def test_a_web_line_reaches_pilots_as_web_and_stays_off_the_feed():
         m, _ = await a.until(lambda m: isinstance(m, P.Chat))
         assert (m.flags, m.sender, m.text) == (P.CHAT_WEB, "WEB", "Hi from the web")
         assert json.loads(server.chat_json(0))["lines"] == []
+        hist = json.loads(server.chat_json(0, history=True))["lines"]
+        assert [(x["from"], x["text"], x["web"]) for x in hist] == [("WEB", "Hi from the web", True)]
     run(t)
 
 
@@ -129,7 +149,8 @@ def chat_site(clock=None):
             posted.append((text, ip))
         return text
     s = W.Site(W.SiteInfo(), None, lambda: {}, clock=clock or Clock(),
-               chat_post=post, chat_feed=lambda after: json.dumps({"after": after}).encode())
+               chat_post=post, chat_feed=lambda after, history=False: json.dumps(
+                   {"after": after, "history": history}).encode())
     return s, posted
 
 
@@ -179,9 +200,11 @@ def test_web_post_refuses_empty_and_unprintable():
 def test_web_chat_json_and_off():
     s, _ = chat_site()
     r = s.handle(W.Request("GET", "/chat.json", "after=7", {}, b"", "1.2.3.4"))
-    assert r.status == 200 and json.loads(r.body) == {"after": 7}
+    assert r.status == 200 and json.loads(r.body) == {"after": 7, "history": False}
     r = s.handle(W.Request("GET", "/chat.json", "after=x", {}, b"", "1.2.3.4"))
-    assert json.loads(r.body) == {"after": 0}
+    assert json.loads(r.body) == {"after": 0, "history": False}
+    r = s.handle(W.Request("GET", "/chat.json", "history=1", {}, b"", "1.2.3.4"))
+    assert json.loads(r.body) == {"after": 0, "history": True}
     off = W.Site(W.SiteInfo(), None, lambda: {})
     with pytest.raises(W.HttpError):
         chat_post(off, "hi")

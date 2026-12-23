@@ -40,7 +40,7 @@ def sprite_calls():
         for third in (False, True):
             s.third_person = third
             for i in range(30):
-                sim.view_msgs(pid, 0.03 * (i % 3))
+                sim.view_msgs(pid)
                 sim.step()
     finally:
         R.mesh_rgba, R.sphere_rgba = real_mesh, real_sphere

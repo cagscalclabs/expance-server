@@ -92,7 +92,7 @@ def test_upgrades_boost_the_stat_they_name():
 
 def test_engine_max_warp_upgrade_adds_a_quarter_a_half_then_one():
     fusion = SH.PARTS[P_.FUSION_DRIVE].tech
-    assert StatId.WARP in fusion.upgrades and T.STATS[StatId.WARP].max_level == 3
+    assert StatId.WARP in fusion.upgrades and T.max_level(StatId.WARP) == 3
     got = [fusion.upgraded({StatId.WARP: n}).warp for n in (1, 2, 3)]
     assert got == pytest.approx([2.25, 2.75, 3.75])
     assert fusion.upgraded({StatId.WARP: 2, StatId.THRUST: 1}).thrust == \

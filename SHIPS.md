@@ -45,6 +45,19 @@ callsign; later the OIDC subject). A saved design that no longer validates
 | Skiff | 2/2/2/2/1/1 | 40 | 70 | 60 t | 40 PU | 1,000 cr | 8 |
 | Corvette | 3/3/2/2/2/2 | 60 | 110 | 140 t | 60 PU | 2,500 cr | 8 |
 | Vex raider (AI only) | 2/2/1/1/1/1 | 45 | 60 | 70 t | 40 PU | — | 5 |
+| Starbase (player stations only) | 3/3/3/2/2/2 | 3,000 | 15,000 | 2,500 t | 400 PU | 50,000 cr founding | 120 |
+
+The **Starbase** frame is a player station's hull (`stations.py`), never in
+the shipyard: it does not move (no engine; it turns its emitters, not
+itself), its slots are only the bookkeeping for where modules are drawn,
+and its modules are bought from the station's pool (see Upgrades). It is
+built for a siege: 50 corvettes' structure a section, a keel 136 times a
+corvette's, and losing its hub (the bridge) does not destroy it, only its
+keel does (`HullFrame.bridge_fatal`). Measured: a bare one takes a lone
+Lancer about 4.3 minutes, a Warden 4.9, four Lancers 3. Mass
+2,500 t: about six times the ISS (about 420 t, 109 m across) for a
+pressurised ring and spine some 300 m across, built of 250 steel plates
+(24.5 t) of skin over a frame and fittings shipped up with it.
 
 ### Parts
 
@@ -154,13 +167,13 @@ a launcher its magazine.
 | Heavy shield | 100 | 6 /s | 7 PU/s |
 | Light shield | 15 | 2 /s | 1.5 PU/s |
 
-The **light shield** is sold at a docked Waypoint station on the Supplies
-screen (MARKET item 0x95), not in the shipyard. Buying it fits it into the
+The **light shield** is sold at a docked Waypoint station on the Buy tab
+(item 0x95), not in the shipyard. Buying it fits it into the
 first free slot at once; selling removes it for half price. It is weak on
 purpose: 15 points stops one pulse-laser hit, not a fight. Mass 4 t: half an
 emitter, a single small projector coil and its power conditioning.
 
-The Supplies screen also fits the other station modules on the spot: the
+The Buy tab also fits the other station modules on the spot: the
 radiator, sensor, capacitor, RCS thrusters and armor plate, and the
 launchers (rocket pod, torpedo tube and dart rack, any section but aft), so
 the rockets, torpedoes and darts sold there have something to fire them. A
@@ -192,8 +205,12 @@ every part, frame and item has one.
 - Cargo lives in **Cargo holds** (10 t each, any section). Capacity counts
   only working holds; when a hold is knocked out, cargo beyond what the rest
   carry is lost (heaviest items first).
-- Cargo is bought and sold at a docked Waypoint station (TRADE / MARKET;
-  the client's [y=] Supplies screen). Stations pay back half the price.
+- Cargo is bought and sold at a docked Waypoint station (PANEL: the
+  client's [y=] Buy and Sell tabs, carts committed with [enter]). Stations
+  pay back half the price. Items put in a station's **Store** tab stay
+  there (per station, saved with the pilot) and are not lost with the
+  ship; a player station's store is lost with the
+  station.
 - Cargo is saved with the pilot (`designs.json`) and lost with the ship.
   So is the ship itself between sessions: where it is and its damage
   (DESIGN.md, Credits).
@@ -391,6 +408,14 @@ through refits that keep it in its slot.
 | RCS cluster | turning +10 % |
 
 Bridge and armor plates have none (armor improves with its alloy).
+
+The caps are `tech.SHIP_MAX_UPGRADE_LEVELS` (3, ships) and
+`tech.BASE_MAX_UPGRADE_LEVELS` (10, a player station's modules; max warp,
+a fixed list of steps, is capped by its list). Levels add the same factor
+each (a station generator at level 10: output × 2); "less" stats
+(cooldown, PU a shot, reload) stop at 25 % of the base (`LESS_FLOOR`).
+Station upgrades are paid from the station's pool at the same cost per
+level and need no station time.
 
 ### Hardpoints
 

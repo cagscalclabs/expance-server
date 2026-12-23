@@ -19,7 +19,8 @@ Python 3.12+ with numpy and Pillow (the sprite renderer, `expance_server/raster.
 ```
 expance_server/
   protocol.py   framing + encode/decode for every message
-  galaxy.py     lazy, deterministic 256x256 galaxy of continuous sectors
+  galaxy.py     lazy, deterministic 256x256 galaxy of continuous sectors; bodies on orbits
+  physics.py    G, masses, orbits, gravity wells, starlight and tides
   vec.py        3-D vectors and ship orientation frames
   ships.py      sections, parts, frames, templates, design validation, derived stats
   combat.py     section damage model: heat, armor, blast, modules, keel
@@ -31,9 +32,11 @@ expance_server/
   accel.py      numba-compiled rasteriser and encoder (no GPU)
   defaults.py   the default art set (palette, ships, station, planets...), CC0
   clock.py      the game clock: 16 ticks/s, seconds to ticks and per-second chances
-  sim.py        16 Hz simulation: flight, warp, autopilot, power, weapons, docking, orbit,
-                Vex AI, missions, credits, client assets
+  sim.py        16 Hz simulation: flight, gravity, warp, autopilot, power, weapons, hazards,
+                docking, orbit, Vex AI, missions, credits, client assets
   store.py      per-pilot records: saved design + credits (JSON file)
+  stations.py   player stations: founding, building, pool, modules, members, turrets (stations.json)
+  panel.py      station screens (PANEL): Buy / Sell / Store / Refit / Station tabs, founding
   policy.py     takedown strikes / repeat-infringer records + operator CLI
   web.py        website on HTTP: serves site/ (home, world map, pilot's guide, legal) and
                 the contact form
@@ -45,7 +48,7 @@ expance_server/
   session.py    per-connection state machine, shipyard, VIEW flow control, rate limit,
                 idle drop; GameServer + tick loop
   __main__.py   CLI
-tools/fakeclient.py   debugging client (protocol 1.3)
+tools/fakeclient.py   debugging client (current protocol; PANEL screens too)
 tools/balance.py      headless duels for combat balance
 tools/viewpreview.py  render VIEW lists to PNG (dev only)
 tools/combat_report.py  totals the log's per-fight lines (weapons, accuracy, outcomes)

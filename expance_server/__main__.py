@@ -6,6 +6,7 @@ import asyncio
 import logging
 import os
 import signal
+import time
 import urllib.parse
 
 from . import __version__
@@ -166,7 +167,8 @@ async def amain(args: argparse.Namespace) -> None:
                         oidc=args.oidc, render_workers=args.render_workers,
                         raster=args.raster, battle_films=args.battle_films,
                         battle_quota=args.battle_films_quota_mb << 20,
-                        web_chat=args.web_chat == "on" and not args.no_http)
+                        web_chat=args.web_chat == "on" and not args.no_http,
+                        start=time.time())      # the planets where they are today
     port = await server.start(args.host, args.port)
     log.info("ExpanCE server %s listening on %s:%d (%s world, seed %d, max %d players%s)",
              __version__, args.host, port, args.world, args.seed, args.max_players,

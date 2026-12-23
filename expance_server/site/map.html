@@ -40,8 +40,13 @@
         <input id="chat-text" name="text" maxlength="64" spellcheck="false" placeholder="Hail every pilot in the system" aria-label="Message to every pilot">
         <span class="chat-count" id="chat-count" aria-hidden="true">0/64</span>
         <button class="chat-send" id="chat-send" type="submit">Send</button>
+        <button class="chat-hist" id="chat-hist" type="button" aria-expanded="false" aria-controls="chat-log">History</button>
       </form>
       <p class="chat-sent" id="chat-sent" role="status" aria-live="polite"></p>
+      <div class="chat-log" id="chat-log" hidden>
+        <ol id="chat-lines" aria-label="Chat history, oldest first"></ol>
+        <p class="chat-none" id="chat-none" hidden>Nothing said yet since the server started.</p>
+      </div>
       <div class="foot"><span>Pilots read it on their calculators as WEB</span><span>Their replies appear on the chart</span></div>
     </section>
     </div>

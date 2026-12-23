@@ -1,0 +1,745 @@
+"""Player stations (stations.py) and the PANEL screens (panel.py): founding
+and finishing one, docking, modules and their levels, the pool, members,
+attacks; the Buy / Sell carts and storage at the Waypoint."""
+import json
+
+import pytest
+
+from expance_server import panel as PN
+from expance_server import protocol as P
+from expance_server import ships as SH
+from expance_server import sim as S
+from expance_server import stations as SN
+from expance_server import tech as T
+from expance_server import vec as V
+from expance_server import webmap as WM
+from expance_server.combat import Damage
+from expance_server.galaxy import HOME, LS, Galaxy
+from expance_server.protocol import Action, ContactKind, PanelId, PanelKey
+from expance_server.ships import ItemId, PartId
+
+PATROL = SH.TEMPLATES[0].design
+WARDEN = SH.TEMPLATES[3].design
+
+
+class Clock:
+    def __init__(self, t=1_000_000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def world(clock):
+    return S.Sim(Galaxy(7470), stations=SN.StationBook(None, clock))
+
+
+def pilot(sim, name="Ann", design=PATROL, credits=200_000):
+    pid = sim.add_player(name, credits)
+    s = sim.launch(pid, design)
+    sim.drain(pid)
+    return pid, s
+
+
+def out_in_space(sim, s, x=1000.0):
+    """Empty space in the home sector, far from everything, at rest."""
+    s.docked, s.berth, s.orbit = None, 0, None
+    s.pos = (x * LS, -3000 * LS, 0.0)
+    s.frame = V.Frame((1.0, 0.0, 0.0))
+    s.vel, s.set_speed = V.ZERO, 0.0
+    s.ref = sim.frame_at(s.sx, s.sy, s.pos)
+
+
+def key(sim, pid, panel, k, row=0, tab=0, text=""):
+    return sim.panel_op(pid, P.PanelOp(panel, tab, row, k, text))
+
+
+def row_of(sim, pid, text):
+    """Index of the first row of the open panel whose cells start with text."""
+    rows = PN._rows(sim, pid)
+    return next(i for i, r in enumerate(rows) if r.cells.startswith(text))
+
+
+def found(sim, pid, s, name="Kestrel"):
+    sim.action(pid, Action.DOCK_ORBIT)
+    (p,) = [m for m in sim.drain(pid) if isinstance(m, P.Panel)]
+    assert p.panel == PanelId.SPACE and p.flags & P.PANEL_SHOW
+    p = key(sim, pid, PanelId.SPACE, PanelKey.TEXT, 0, text=name)
+    st = sim.book.of_owner(sim.players[pid].name)
+    assert st is not None, p.note
+    return st
+
+
+def finish(sim, clock, pid, s, st):
+    s.cargo[ItemId.STEEL] = SN.STATION_STEEL
+    key(sim, pid, PanelId.SPACE, PanelKey.ENTER, 0)
+    assert st.built == SN.STATION_STEEL and st.done_at
+    clock.t = st.done_at + 1
+    for _ in range(S.CK.TICK_RATE):
+        sim.step()
+    assert st.complete(clock.t) and st.modules
+
+
+def dock_at(sim, pid, s, st):
+    o = sim.ships[st.ship]
+    s.pos = V.add(o.pos, (SN.STATION_RADIUS + 100, 0.0, 0.0))
+    s.vel, s.set_speed = V.ZERO, 0.0
+    sim.action(pid, Action.DOCK_ORBIT)
+
+
+def open_station(sim, pid, tab=0):
+    p = key(sim, pid, PanelId.STATION, PanelKey.OPEN, 0, tab=0xFF)
+    if tab:
+        p = key(sim, pid, PanelId.STATION, PanelKey.TAB, tab=tab)
+    return p
+
+
+# ---- upgrade levels ---------------------------------------------------------------------
+
+def test_ships_take_three_levels_and_stations_ten():
+    assert T.SHIP_MAX_UPGRADE_LEVELS == 3 and T.BASE_MAX_UPGRADE_LEVELS == 10
+    assert T.max_level(T.StatId.DAMAGE) == 3
+    assert T.max_level(T.StatId.DAMAGE, base=True) == 10
+    assert T.max_level(T.StatId.WARP, base=True) == len(T.WARP_STEPS)   # no more than its steps
+    # a "less" stat bottoms out at LESS_FLOOR however high it goes
+    assert T.boosted(1.0, T.StatId.RATE, 10) == pytest.approx(T.LESS_FLOOR)
+
+
+def test_the_starbase_frame_has_a_realistic_mass():
+    f = SH.FRAMES[SH.FrameId.STARBASE]
+    # bigger than the ISS (about 420 t), well short of a carrier (100,000 t)
+    assert 1_000 <= f.mass <= 10_000 and not f.player
+
+
+# ---- founding and finishing ---------------------------------------------------------------
+
+def test_founding_charges_and_puts_a_site_in_space_but_not_on_the_chart(world):
+    pid, s = pilot(world)
+    out_in_space(world, s)
+    c0 = world.players[pid].credits
+    st = found(world, pid, s)
+    assert world.players[pid].credits == c0 - SN.STATION_COST
+    o = world.ships[st.ship]
+    assert o.kind == ContactKind.STARBASE and o.radius == SN.STATION_RADIUS
+    assert V.dist(o.pos, V.add(s.pos, (SN.STATION_DEPLOY, 0, 0))) < 1.0
+    info = world.galaxy.sector(s.sx, s.sy)
+    assert len(world.sector_msg(pid).bodies) == len(info.bodies)       # not charted yet
+    assert any(c.id == o.id for c in world.contacts_msg(pid).contacts)  # but there in space
+    snap = WM.snapshot(world, "galaxy", 0)
+    assert not any(b["kind"] == "station" and b["name"] == "Kestrel"
+                   for sec in snap["sectors"] for b in sec["bodies"])
+    assert not any(x["id"] == o.id for x in snap["ships"])
+    # one each
+    assert "already" in PN.site_problem(world, s)
+
+
+@pytest.mark.parametrize("where,why", [("waypoint", "Too near"), ("sun", "hot"),
+                                       ("credits", "costs")])
+def test_a_site_is_refused_where_it_cannot_stand(world, where, why):
+    pid, s = pilot(world, credits=10 if where == "credits" else 200_000)
+    if where == "waypoint":
+        pass                                     # launched beside it
+    elif where == "sun":
+        info = world.galaxy.sector(*HOME)
+        sun = next(i for i, b in enumerate(info.bodies) if b.kind == P.BodyKind.STAR)
+        out_in_space(world, s)
+        s.pos = V.add(world.body_pos(info, sun), (info.bodies[sun].radius * 3, 0, 0))
+    else:
+        out_in_space(world, s)
+    assert why in PN.site_problem(world, s)
+    p = key(world, pid, PanelId.SPACE, PanelKey.OPEN)
+    p = key(world, pid, PanelId.SPACE, PanelKey.TEXT, 0, text="Nope")
+    assert p.note.startswith("!") and world.book.of_owner("Ann") is None
+
+
+def test_steel_finishes_it_after_the_build_time(world, clock):
+    pid, s = pilot(world)
+    out_in_space(world, s)
+    st = found(world, pid, s)
+    s.cargo[ItemId.STEEL] = 100
+    p = key(world, pid, PanelId.SPACE, PanelKey.ENTER, 0)
+    assert st.built == 100 and not st.done_at and ItemId.STEEL not in s.cargo
+    s.cargo[ItemId.STEEL] = SN.STATION_STEEL                 # more than it still wants
+    key(world, pid, PanelId.SPACE, PanelKey.ENTER, 0)
+    assert st.built == SN.STATION_STEEL
+    assert s.cargo[ItemId.STEEL] == 100                      # the rest stays aboard
+    assert st.done_at == clock.t + SN.STATION_BUILD_S
+    world.drain(pid)
+    clock.t = st.done_at + 1
+    for _ in range(S.CK.TICK_RATE):
+        world.step()
+    assert st.modules == [[SN.FIRST_GENERATOR, {}]]          # it comes with a generator
+    msgs = world.drain(pid)
+    sec = [m for m in msgs if isinstance(m, P.Sector)][-1]
+    b = sec.bodies[-1]
+    assert b.kind == P.BodyKind.STATION and b.name == "Kestrel"
+    snap = WM.snapshot(world, "galaxy", 0)
+    assert any(x["name"] == "Kestrel" and x["owner"] == "Ann"
+               for sec in snap["sectors"] for x in sec["bodies"])
+
+
+def test_a_course_to_a_station_flies_to_it(world, clock):
+    pid, s = pilot(world, design=WARDEN)
+    out_in_space(world, s)
+    st = found(world, pid, s)
+    finish(world, clock, pid, s, st)
+    idx = len(world.galaxy.sector(s.sx, s.sy).bodies)
+    s.pos = V.add(s.pos, (-200_000.0, 0, 0))
+    assert world.set_course(pid, s.sx, s.sy, idx)
+    assert s.course.ship == st.ship
+    for _ in range(S.ticks(120)):
+        world.step()
+        if s.course is None:
+            break
+    assert s.course is None
+    assert world.dist(s, world.ships[st.ship]) < SN.STATION_RADIUS + SN.STATION_DOCK
+
+
+# ---- docking and members ---------------------------------------------------------------
+
+def test_owner_and_members_dock_and_others_are_refused(world, clock):
+    pid, s = pilot(world)
+    out_in_space(world, s)
+    st = found(world, pid, s)
+    dock_at(world, pid, s, st)
+    assert s.docked is None and any("under construction" in m.text for m in world.drain(pid)
+                                    if isinstance(m, P.Msg))
+    finish(world, clock, pid, s, st)
+    dock_at(world, pid, s, st)
+    assert s.docked == len(world.galaxy.sector(s.sx, s.sy).bodies) and s.berth == st.id
+    bob, sb = pilot(world, "Bob")
+    out_in_space(world, sb)
+    dock_at(world, bob, sb, st)
+    assert sb.docked is None
+    assert any("members only" in m.text for m in world.drain(bob) if isinstance(m, P.Msg))
+    # Ann names Bob a member (the Station tab)
+    p = open_station(world, pid, 2)
+    assert p.tabs == ["Store", "Refit", "Station"]
+    r = row_of(world, pid, "Add a member")
+    p = key(world, pid, PanelId.STATION, PanelKey.TEXT, r, 2, "Bob")
+    assert st.member("bob"), p.note
+    dock_at(world, bob, sb, st)
+    assert sb.docked == s.docked
+
+
+def test_a_docked_ship_saves_and_comes_back_to_its_berth(world, clock):
+    pid, s = pilot(world)
+    out_in_space(world, s)
+    st = found(world, pid, s)
+    finish(world, clock, pid, s, st)
+    dock_at(world, pid, s, st)
+    saved = world.ship_state(pid)
+    assert saved["berth"] == st.id
+    world.remove_player(pid)
+    pid2 = world.add_player("Ann", 1000)
+    s2 = world.launch(pid2, PATROL, saved)
+    assert s2.docked == s.docked and s2.berth == st.id
+
+
+# ---- the Station tab: pool, slots, modules, levels --------------------------------------
+
+def test_the_pool_pays_for_slots_modules_and_ten_levels(world, clock):
+    pid, s = pilot(world, credits=900_000)
+    out_in_space(world, s)
+    st = found(world, pid, s)
+    finish(world, clock, pid, s, st)
+    dock_at(world, pid, s, st)
+    open_station(world, pid, 2)
+    c0 = world.players[pid].credits
+    r = row_of(world, pid, "Give credits")
+    for _ in range(50):
+        key(world, pid, PanelId.STATION, PanelKey.ADD, r, 2)
+    assert st.credits == 0                                     # nothing until [enter]
+    key(world, pid, PanelId.STATION, PanelKey.SUB, r, 2)
+    key(world, pid, PanelId.STATION, PanelKey.ENTER, r, 2)
+    assert st.credits == 49_000 and world.players[pid].credits == c0 - 49_000
+    s.cargo[ItemId.STEEL] = 60
+    r = row_of(world, pid, "Give steel")
+    for _ in range(6):
+        key(world, pid, PanelId.STATION, PanelKey.ADD, r, 2)
+    key(world, pid, PanelId.STATION, PanelKey.ENTER, r, 2)
+    assert st.steel == 60 and ItemId.STEEL not in s.cargo
+    # a laser: credits and steel from the station, not the pilot
+    c1 = world.players[pid].credits
+    r = row_of(world, pid, "Pulse laser")
+    p = key(world, pid, PanelId.STATION, PanelKey.ENTER, r, 2)
+    assert [m[0] for m in st.modules] == [PartId.FISSION, PartId.LASER], p.note
+    cr, steel = SN.module_price(PartId.LASER)
+    assert st.credits == 49_000 - cr and st.steel == 60 - steel
+    assert world.players[pid].credits == c1
+    ship = world.ships[st.ship]
+    assert any(w.part == PartId.LASER for w in ship.weapons)
+    # its damage, to level 10 and no further
+    st.credits = 10_000_000
+    r = row_of(world, pid, "  Damage")
+    for _ in range(12):
+        p = key(world, pid, PanelId.STATION, PanelKey.ADD, r, 2)
+    assert st.modules[1][1][T.StatId.DAMAGE] == T.BASE_MAX_UPGRADE_LEVELS
+    assert "top level" in p.note
+    laser = next(w for w in ship.weapons if w.part == PartId.LASER)
+    assert laser.tech.damage == pytest.approx(SH.PARTS[PartId.LASER].tech.damage * 2.0)
+    # a slot
+    n = st.slots
+    st.steel = 1000
+    key(world, pid, PanelId.STATION, PanelKey.ENTER, row_of(world, pid, "Open a slot"), 2)
+    assert st.slots == n + 1
+
+
+def test_members_upgrade_but_only_the_owner_takes_away(world, clock):
+    pid, s = pilot(world)
+    out_in_space(world, s)
+    st = found(world, pid, s)
+    finish(world, clock, pid, s, st)
+    st.members.append("Bob")
+    st.credits, st.steel = 1_000_000, 1_000
+    st.modules.append([PartId.LASER, {}])
+    SN.refit(world, st)
+    bob, sb = pilot(world, "Bob")
+    out_in_space(world, sb)
+    dock_at(world, bob, sb, st)
+    open_station(world, bob, 2)
+    r = row_of(world, bob, "  Damage")
+    key(world, bob, PanelId.STATION, PanelKey.ADD, r, 2)
+    assert st.modules[1][1] == {T.StatId.DAMAGE: 1}
+    p = key(world, bob, PanelId.STATION, PanelKey.SUB, r, 2)
+    assert st.modules[1][1] == {T.StatId.DAMAGE: 1} and "owner" in p.note
+    p = key(world, bob, PanelId.STATION, PanelKey.DEL, row_of(world, bob, "Pulse laser"), 2)
+    assert len(st.modules) == 2 and "owner" in p.note
+    assert not any(r.act == ("add_member",) for r in PN._rows(world, bob))
+    # the owner can
+    dock_at(world, pid, s, st)
+    open_station(world, pid, 2)
+    key(world, pid, PanelId.STATION, PanelKey.SUB, row_of(world, pid, "  Damage"), 2)
+    assert st.modules[1][1] == {}
+    key(world, pid, PanelId.STATION, PanelKey.DEL, row_of(world, pid, "Pulse laser"), 2)
+    assert [m[0] for m in st.modules] == [PartId.FISSION]
+    # the last generator stays
+    p = key(world, pid, PanelId.STATION, PanelKey.DEL, row_of(world, pid, "Fission"), 2)
+    assert st.modules and "generator" in p.note
+
+
+# ---- attacks ---------------------------------------------------------------------------
+
+def test_others_may_attack_it_and_it_shoots_back(world, clock):
+    pid, s = pilot(world)
+    out_in_space(world, s)
+    st = found(world, pid, s)
+    finish(world, clock, pid, s, st)
+    st.modules.append([PartId.LASER, {}])
+    SN.refit(world, st)
+    o = world.ships[st.ship]
+    # the owner's fire does nothing; the Vex leave it alone
+    assert world.damage(o, (1.0, 0, 0), Damage(kinetic=50), pid) is None
+    v = world.spawn_vex(o.sx, o.sy, V.add(o.pos, (2000.0, 0, 0)))
+    assert not world._hostile_to(v, o) and not world._hostile_to(o, v)
+    del world.ships[v.id]
+    bob, sb = pilot(world, "Bob", WARDEN)
+    out_in_space(world, sb)
+    sb.pos = V.add(o.pos, (2000.0, 0, 0))
+    assert world._hostile_to(sb, o) and not world._hostile_to(o, sb)
+    world.drain(pid)
+    assert world.damage(o, (1.0, 0, 0), Damage(kinetic=20), bob) is not None
+    assert world._hostile_to(o, sb)
+    assert any("under attack by Bob" in m.text for m in world.drain(pid) if isinstance(m, P.Msg))
+    assert world.disposition(sb, o) == ContactKind.HOSTILE
+    h0 = sb.hull.integrity
+    for _ in range(S.ticks(5)):
+        world.step()
+    assert o.target == bob and (sb.hull.integrity < h0 or sb.shield < world.shield_max(sb))
+
+
+def test_a_destroyed_station_is_gone_with_what_was_in_it(world, clock):
+    pid, s = pilot(world)
+    out_in_space(world, s)
+    st = found(world, pid, s)
+    finish(world, clock, pid, s, st)
+    dock_at(world, pid, s, st)
+    world.players[pid].stored[SN.store_key(st)] = {ItemId.TORPEDO: 2}
+    bob, sb = pilot(world, "Bob")
+    out_in_space(world, sb, 1000.1)          # (from the Waypoint's zone it could not)
+    o = world.ships[st.ship]
+    o.hull.keel = 0.5
+    for x in o.hull.sections:
+        x.armor, x.structure = 0, 0.1
+    world.drain(pid)
+    world.damage(o, (1.0, 0, 0), Damage(kinetic=500), bob)
+    assert st.ship not in world.ships and st.id not in world.book.stations
+    assert s.docked is None and s.berth == 0
+    assert SN.store_key(st) not in world.players[pid].stored
+    msgs = world.drain(pid)
+    assert any("destroyed by Bob" in m.text for m in msgs if isinstance(m, P.Msg))
+    sec = [m for m in msgs if isinstance(m, P.Sector)][-1]
+    assert len(sec.bodies) == len(world.galaxy.sector(s.sx, s.sy).bodies)
+
+
+# ---- the file ----------------------------------------------------------------------------
+
+def test_stations_are_saved_and_come_back(tmp_path, clock):
+    path = tmp_path / "stations.json"
+    world = S.Sim(Galaxy(7470), stations=SN.StationBook(path, clock))
+    pid, s = pilot(world)
+    out_in_space(world, s)
+    st = found(world, pid, s)
+    finish(world, clock, pid, s, st)
+    st.members.append("Bob")
+    st.credits = 1234
+    st.modules.append([PartId.LASER, {T.StatId.DAMAGE: 4}])
+    SN.refit(world, st)
+    o = world.ships[st.ship]
+    o.hull.keel *= 0.5
+    SN.save_hulls(world)
+    world.book.save()
+    raw = json.loads(path.read_text())
+    assert raw["stations"][0]["owner"] == "Ann"
+    again = S.Sim(Galaxy(7470), stations=SN.StationBook(path, clock))
+    (st2,) = again.book.stations.values()
+    assert (st2.name, st2.credits, st2.members) == ("Kestrel", 1234, ["Bob"])
+    assert st2.modules[1] == [PartId.LASER, {T.StatId.DAMAGE: 4}]
+    o2 = again.ships[st2.ship]
+    assert o2.kind == ContactKind.STARBASE
+    assert o2.hull.keel == pytest.approx(o2.hull.max_keel * 0.5, rel=1e-3)
+    assert V.dist(o2.pos, o.pos) < 1.0
+
+
+def test_a_bad_station_file_is_survived(tmp_path):
+    path = tmp_path / "stations.json"
+    path.write_text(json.dumps({"next": 5, "stations": [
+        {"id": 1, "name": "X", "owner": "A", "sector": [128, 128], "pos": [0, 0, 0],
+         "modules": [[999, {}], [PartId.LASER, {"1": 99}]], "slots": 400},
+        {"id": "two"}, "junk"]}))
+    book = SN.StationBook(path)
+    (st,) = book.stations.values()
+    assert st.modules == [[PartId.LASER, {}]] and st.slots == SN.STATION_MAX_SLOTS
+    assert book.next_id == 5
+
+
+# ---- Buy / Sell / Store at the Waypoint ------------------------------------------------
+
+def waypoint(world, credits=10_000):
+    pid, s = pilot(world, credits=credits)
+    info, idx, station = world.galaxy.nearest_station(s.sx, s.sy)
+    s.pos = V.add(station.pos, (station.radius + 100, 0, 0))
+    s.vel, s.set_speed = V.ZERO, 0.0
+    world.action(pid, Action.DOCK_ORBIT)
+    world.step()
+    assert s.docked == idx
+    return pid, s
+
+
+def test_the_waypoint_tabs_and_its_unaligned(world):
+    pid, s = waypoint(world)
+    p = open_station(world, pid)
+    assert p.tabs == ["Buy", "Sell", "Store", "Refit"] and p.corner.startswith("Cart")
+    p = key(world, pid, PanelId.STATION, PanelKey.TAB, tab=3)
+    assert p.corner == "Unaligned"
+    p = key(world, pid, PanelId.STATION, PanelKey.ENTER, 0, 3)
+    assert p.flags & P.PANEL_REFIT
+
+
+def test_the_buy_cart_charges_nothing_until_enter(world):
+    pid, s = waypoint(world)
+    st = world.players[pid]
+    open_station(world, pid)
+    r = row_of(world, pid, "Torpedo")
+    c0 = st.credits
+    for _ in range(5):
+        key(world, pid, PanelId.STATION, PanelKey.ADD, r)
+    key(world, pid, PanelId.STATION, PanelKey.SUB, r)          # changed my mind: 4
+    assert st.credits == c0 and not s.cargo.get(ItemId.TORPEDO)
+    p = key(world, pid, PanelId.STATION, PanelKey.ENTER, r)
+    price = SH.ITEMS[ItemId.TORPEDO].price
+    assert s.cargo[ItemId.TORPEDO] == 4 and st.credits == c0 - 4 * price, p.note
+    # the cart cannot hold more than the credits pay for
+    st.credits = price
+    key(world, pid, PanelId.STATION, PanelKey.ADD, r)
+    p = key(world, pid, PanelId.STATION, PanelKey.ADD, r)
+    assert "credits" in p.note
+    key(world, pid, PanelId.STATION, PanelKey.DEL, r)
+    p = key(world, pid, PanelId.STATION, PanelKey.ENTER, r)
+    assert "empty" in p.note and st.credits == price
+
+
+def test_the_sell_cart_sells_on_enter(world):
+    pid, s = waypoint(world)
+    st = world.players[pid]
+    s.cargo[ItemId.STEEL] = 10
+    open_station(world, pid, 1)
+    r = row_of(world, pid, "Steel plate")
+    for _ in range(3):
+        key(world, pid, PanelId.STATION, PanelKey.ADD, r, 1)
+    c0 = st.credits
+    assert s.cargo[ItemId.STEEL] == 10
+    key(world, pid, PanelId.STATION, PanelKey.ENTER, r, 1)
+    assert s.cargo[ItemId.STEEL] == 7
+    assert st.credits == c0 + 3 * int(SH.ITEMS[ItemId.STEEL].price * SH.SELL_RATE)
+
+
+def test_stored_items_survive_the_ship(world):
+    pid, s = waypoint(world)
+    st = world.players[pid]
+    s.cargo[ItemId.TORPEDO] = 3
+    open_station(world, pid, 2)
+    r = row_of(world, pid, "Torpedo")
+    for _ in range(5):                                        # no more than there are
+        key(world, pid, PanelId.STATION, PanelKey.ADD, r, 2)
+    key(world, pid, PanelId.STATION, PanelKey.ENTER, r, 2)
+    skey = PN.store_key(world, s)
+    assert st.stored[skey] == {ItemId.TORPEDO: 3} and ItemId.TORPEDO not in s.cargo
+    assert st.record_dirty
+    world._destroy(s, 0)
+    assert st.stored[skey] == {ItemId.TORPEDO: 3}
+    s.destroyed_ticks = 1
+    world.step()                                 # a new ship at the Waypoint
+    assert not s.destroyed and not s.cargo.get(ItemId.TORPEDO)
+    info, idx, station = world.galaxy.nearest_station(s.sx, s.sy)
+    s.pos = V.add(world.body_pos(info, idx), (station.radius + 100, 0, 0))
+    s.vel, s.set_speed = V.ZERO, 0.0
+    world.action(pid, Action.DOCK_ORBIT)
+    world.step()
+    open_station(world, pid, 2)
+    r = row_of(world, pid, "Torpedo")
+    key(world, pid, PanelId.STATION, PanelKey.SUB, r, 2)
+    key(world, pid, PanelId.STATION, PanelKey.SUB, r, 2)
+    key(world, pid, PanelId.STATION, PanelKey.ENTER, r, 2)
+    assert s.cargo[ItemId.TORPEDO] == 2 and st.stored[skey] == {ItemId.TORPEDO: 1}
+
+
+def test_a_full_station_tab_fits_one_frame(world, clock):
+    pid, s = pilot(world, credits=900_000)
+    out_in_space(world, s)
+    st = found(world, pid, s)
+    finish(world, clock, pid, s, st)
+    st.slots = SN.STATION_MAX_SLOTS
+    st.modules = [[PartId.FISSION, {}]] + [[PartId.BEAM_LASER, {T.StatId.DAMAGE: 3}]] * 11
+    st.members = [f"PILOT{k:02d}" for k in range(SN.MAX_MEMBERS)]
+    SN.refit(world, st)
+    dock_at(world, pid, s, st)
+    p = open_station(world, pid, 2)
+    rows = PN._rows(world, pid)
+    for i in range(0, len(rows), 5):
+        p = key(world, pid, PanelId.STATION, PanelKey.SELECT, i, 2)
+        frame = P.encode(p)
+        assert len(frame) <= P.MAX_FRAME
+        assert P.decode_frame(frame) == p
+        assert p.first <= p.sel < p.first + len(p.rows)
+
+
+def test_every_panel_line_fits_the_calculator(world, clock):
+    """Detail and key lines are drawn at the left on a 320 px screen
+    (about 40 characters of its font): none may run past 38."""
+    def check(p):
+        for line in p.detail.split("|") + p.keys.split("|"):
+            assert len(line) <= 38, line
+        assert len(p.note) <= 40, p.note
+    pid, s = waypoint(world, 100_000)
+    s.cargo[ItemId.TORPEDO] = 2
+    for tab in range(4):
+        open_station(world, pid, tab)
+        for i in range(len(PN._rows(world, pid))):
+            check(key(world, pid, PanelId.STATION, PanelKey.SELECT, i, tab))
+    bo, sb = pilot(world, "Bo", credits=900_000)
+    out_in_space(world, sb)
+    check(PN.space_panel(world, sb))
+    st = found(world, bo, sb)
+    check(PN.space_panel(world, sb))
+    finish(world, clock, bo, sb, st)
+    st.modules += [[PartId.SHIELD, {}], [PartId.LASER, {}]]
+    st.members = ["ALICE"]
+    SN.refit(world, st)
+    dock_at(world, bo, sb, st)
+    st.budget, st.restock_at = 2500, clock.t + 5000
+    st.stock = {i: 3 for i in SN.SUPPLY_ITEMS}
+    sb.cargo[ItemId.DART] = 1
+    for tab in (0, 2):
+        open_station(world, bo, tab)
+        for i in range(len(PN._rows(world, bo))):
+            check(key(world, bo, PanelId.STATION, PanelKey.SELECT, i, tab))
+    open_station(world, bo, 0)
+    check(key(world, bo, PanelId.STATION, PanelKey.SUB, row_of(world, bo, "Torpedo")))
+    check(key(world, bo, PanelId.STATION, PanelKey.ENTER, row_of(world, bo, "Torpedo")))
+    check(key(world, bo, PanelId.CARGO, PanelKey.OPEN))
+
+
+# ---- the station's stock, its spoils, and telling its people ----------------------------
+
+def owned_station(world, clock, credits=0):
+    """Ann's finished station with Ann docked at it, its pool `credits`."""
+    pid, s = pilot(world)
+    out_in_space(world, s)
+    st = found(world, pid, s)
+    finish(world, clock, pid, s, st)
+    st.credits = credits
+    dock_at(world, pid, s, st)
+    world.step()
+    assert s.berth == st.id
+    return pid, s, st
+
+
+def test_the_daily_supply_buys_rounds_from_the_pool_once_a_day(world, clock):
+    pid, s, st = owned_station(world, clock, credits=10_000)
+    open_station(world, pid, 0)                       # Store
+    i = row_of(world, pid, "Daily supply")
+    for _ in range(4):
+        key(world, pid, PanelId.STATION, PanelKey.ADD, i)
+    assert st.budget == 0                             # nothing until [enter]
+    p = key(world, pid, PanelId.STATION, PanelKey.ENTER, i)
+    assert st.budget == 2000 and "2,000 cr a day" in p.note
+    world.drain(pid)
+    for _ in range(S.CK.TICK_RATE):
+        world.step()
+    spent = 10_000 - st.credits
+    assert 2000 - min(SH.ITEMS[i].price for i in SN.SUPPLY_ITEMS) < spent <= 2000
+    share = 2000 // len(SN.SUPPLY_ITEMS)              # an even share each ...
+    assert {i for i in SN.SUPPLY_ITEMS if SH.ITEMS[i].price <= share} <= set(st.stock)
+    assert ItemId.HEAVY_TORPEDO not in st.stock       # ... too little for a heavy torpedo
+    assert sum(SH.ITEMS[i].price * n for i, n in st.stock.items()) == spent
+    assert any("rounds in from" in m.text for m in world.drain(pid) if isinstance(m, P.Msg))
+    assert st.restock_at == pytest.approx(clock.t + SN.SUPPLY_DAY_S)
+    for _ in range(S.CK.TICK_RATE * 2):               # not again the same day
+        world.step()
+    assert 10_000 - st.credits == spent
+    clock.t = st.restock_at + 1
+    for _ in range(S.CK.TICK_RATE):
+        world.step()
+    assert 10_000 - st.credits > spent
+    # the pool runs dry: the run buys what it can and says so after
+    st.credits = 0
+    clock.t = st.restock_at + 1
+    world.drain(pid)
+    for _ in range(S.CK.TICK_RATE):
+        world.step()
+    assert any("pool is empty" in m.text for m in world.drain(pid) if isinstance(m, P.Msg))
+
+
+def test_the_stock_is_free_to_its_owner_and_half_price_to_members(world, clock):
+    pid, s, st = owned_station(world, clock)
+    st.members = ["Bob"]
+    st.stock = {ItemId.TORPEDO: 6}
+    open_station(world, pid, 0)
+    i = row_of(world, pid, "Torpedo")
+    key(world, pid, PanelId.STATION, PanelKey.SUB, i)
+    key(world, pid, PanelId.STATION, PanelKey.SUB, i)
+    cr = world.players[pid].credits
+    p = key(world, pid, PanelId.STATION, PanelKey.ENTER, i)
+    assert "free" in p.note and s.cargo[ItemId.TORPEDO] == 2 and st.stock[ItemId.TORPEDO] == 4
+    assert world.players[pid].credits == cr
+    bob, sb = pilot(world, "Bob")
+    out_in_space(world, sb)
+    dock_at(world, bob, sb, st)
+    world.step()
+    open_station(world, bob, 0)
+    i = row_of(world, bob, "Daily supply")
+    p = key(world, bob, PanelId.STATION, PanelKey.ADD, i)
+    assert p.note.startswith("!Only the owner")
+    i = row_of(world, bob, "Torpedo")
+    for _ in range(3):
+        key(world, bob, PanelId.STATION, PanelKey.SUB, i)
+    cr = world.players[bob].credits
+    p = key(world, bob, PanelId.STATION, PanelKey.ENTER, i)
+    half = SH.ITEMS[ItemId.TORPEDO].price // 2
+    assert sb.cargo[ItemId.TORPEDO] == 3 and world.players[bob].credits == cr - 3 * half
+    assert st.credits == 3 * half and st.stock[ItemId.TORPEDO] == 1
+
+
+def test_the_stock_survives_a_restart(tmp_path, clock):
+    path = tmp_path / "stations.json"
+    world = S.Sim(Galaxy(7470), stations=SN.StationBook(path, clock))
+    pid, s, st = owned_station(world, clock)
+    st.budget, st.restock_at, st.stock = 1500, clock.t + 99, {ItemId.DART: 40}
+    world.book.notify("Bob", "news")
+    world.book.save()
+    again = SN.StationBook(path, clock)
+    (st2,) = again.stations.values()
+    assert (st2.budget, st2.restock_at, st2.stock) == (1500, clock.t + 99, {ItemId.DART: 40})
+    assert again.take_notices("BOB") == ["news"]
+
+
+def test_the_starbase_takes_a_siege(world, clock):
+    f = SH.FRAMES[SH.FrameId.STARBASE]
+    corvette = SH.FRAMES[SH.FrameId.CORVETTE]
+    assert f.structure >= 40 * corvette.structure and f.keel >= 100 * corvette.keel
+    pid, s, st = owned_station(world, clock)
+    o = world.ships[st.ship]
+    for m in o.hull.modules:
+        if m.part == PartId.BRIDGE:
+            m.hp = 0.0                 # the hub gone: still standing (only the keel counts)
+    world.damage(o, (1.0, 0, 0), Damage(kinetic=50), 0)
+    assert not o.hull.dead and st.ship in world.ships
+
+
+def test_a_fallen_station_drops_its_spoils_to_who_fought_there(world, clock):
+    pid, s, st = owned_station(world, clock, credits=9_000)
+    st.stock = {ItemId.TORPEDO: 8}
+    st.steel = 40
+    o = world.ships[st.ship]
+    # Ann undocks and stands by it to defend; Bob and Cid attack
+    s.docked, s.berth = None, 0
+    s.pos = V.add(o.pos, (0.0, 5000.0, 0.0))
+    bob, sb = pilot(world, "Bob")
+    cid, sc = pilot(world, "Cid")
+    for k, x in ((bob, sb), (cid, sc)):
+        out_in_space(world, x, 1000.1)
+        x.pos = V.add(o.pos, (2000.0, 0.0, 0.0))
+    world.damage(o, (1.0, 0, 0), Damage(kinetic=20), cid)
+    world.damage(sc, (1.0, 0, 0), Damage(kinetic=1), pid)       # Ann fires back at Cid
+    assert pid in st.defenders
+    cr0 = {p: world.players[p].credits for p in (pid, bob, cid)}
+    o.hull.keel = 0.5
+    for x in o.hull.sections:
+        x.armor, x.structure = 0, 0.1
+    world.damage(o, (1.0, 0, 0), Damage(kinetic=500), bob)
+    assert st.ship not in world.ships
+    gained = {p: world.players[p].credits - cr0[p] for p in (pid, bob, cid)}
+    assert sum(gained.values()) == 4_500 and all(g >= 1_500 for g in gained.values())
+    torps = sum(x.cargo.get(ItemId.TORPEDO, 0) for x in (s, sb, sc))
+    steel = sum(x.cargo.get(ItemId.STEEL, 0) for x in (s, sb, sc))
+    assert (torps, steel) == (4, 20)
+    assert any("Spoils of Kestrel" in m.text for m in world.drain(bob) if isinstance(m, P.Msg))
+
+
+def test_a_station_killed_by_nobody_drops_nothing(world, clock):
+    pid, s, st = owned_station(world, clock, credits=9_000)
+    s.docked, s.berth = None, 0
+    s.pos = V.add(world.ships[st.ship].pos, (0.0, 50_000.0, 0.0))   # Ann far off
+    o = world.ships[st.ship]
+    o.hull.keel = 0.5
+    for x in o.hull.sections:
+        x.armor, x.structure = 0, 0.1
+    cr = world.players[pid].credits
+    world.damage(o, (1.0, 0, 0), Damage(kinetic=500), 0)
+    assert st.ship not in world.ships and world.players[pid].credits == cr
+
+
+def test_its_people_hear_of_an_attack_now_or_when_they_next_launch(world, clock):
+    pid, s, st = owned_station(world, clock)
+    st.members = ["Dee"]                      # not on now
+    bob, sb = pilot(world, "Bob")
+    out_in_space(world, sb, 1000.1)
+    o = world.ships[st.ship]
+    sb.pos = V.add(o.pos, (2000.0, 0.0, 0.0))
+    world.drain(pid)
+    world.damage(o, (1.0, 0, 0), Damage(kinetic=20), bob)
+    assert any("under attack by Bob" in m.text for m in world.drain(pid)
+               if isinstance(m, P.Msg) and m.channel == P.Channel.ALERT)
+    (note,) = world.book.notices["dee"]
+    assert "attacked by Bob" in note
+    # the hull falling past 75 %: an alarm now, the same line kept for Dee
+    for x in o.hull.sections:
+        x.structure = x.max_structure * 0.3
+    world.step()
+    assert any("hull" in m.text for m in world.drain(pid) if isinstance(m, P.Msg))
+    (note,) = world.book.notices["dee"]
+    assert "hull down to" in note
+    world.step()                             # announced once
+    assert not any("hull" in m.text for m in world.drain(pid) if isinstance(m, P.Msg))
+    dee = world.add_player("Dee", 10_000)
+    world.launch(dee, PATROL)
+    assert any("Kestrel was attacked" in m.text for m in world.drain(dee)
+               if isinstance(m, P.Msg) and m.channel == P.Channel.ALERT)
+    assert "dee" not in world.book.notices
