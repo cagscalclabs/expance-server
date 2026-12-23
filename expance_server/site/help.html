@@ -173,6 +173,7 @@
           <tr><td><kbd>▲</kbd> <kbd>▼</kbd></td><td>Pick a row: the template, the hull frame, then one row per slot.</td></tr>
           <tr><td><kbd>◀</kbd> <kbd>▶</kbd></td><td>Change it. A slot only offers parts that are allowed in its section.</td></tr>
           <tr><td><kbd>del</kbd></td><td>Empty the slot.</td></tr>
+          <tr><td><kbd>alpha</kbd></td><td>In a refit at a station: add a slot. Pick the section with <kbd>▲</kbd> <kbd>▼</kbd> and press <kbd>enter</kbd> (<kbd>clear</kbd> cancels). It takes a hardpoint kit from the hold and plates of the frame's alloy, and the new, empty slot appears in the list after 60 s.</td></tr>
           <tr><td><kbd>enter</kbd></td><td>Commission and launch. The header shows your credits and what launching costs or refunds.</td></tr>
           <tr><td><kbd>clear</kbd></td><td>Sign off (or, in a refit at a station, go back).</td></tr>
         </tbody></table></div>
@@ -206,7 +207,7 @@
 
         <h3 id="controls-systems">Systems and parts (<kbd>window</kbd>)</h3>
         <div class="tablewrap"><table class="keys"><thead><tr><th>Screen</th><th>Keys</th></tr></thead><tbody>
-          <tr><td>Systems</td><td><kbd>▲</kbd> <kbd>▼</kbd> pick a row (the hull, then each part), <kbd>+</kbd> <kbd>−</kbd> the alloy to rebuild it in, <kbd>enter</kbd> repair, <kbd>2nd</kbd> rebuild in that alloy, <kbd>del</kbd> stop the current job, <kbd>alpha</kbd> fit a hardpoint kit to the row's section, <kbd>stat</kbd> the part's stats, <kbd>◀</kbd> <kbd>▶</kbd> the Cargo tab, <kbd>window</kbd> or <kbd>clear</kbd> back.</td></tr>
+          <tr><td>Systems</td><td><kbd>▲</kbd> <kbd>▼</kbd> pick a row (the hull, then each part), <kbd>+</kbd> <kbd>−</kbd> the alloy to rebuild it in, <kbd>enter</kbd> repair, <kbd>2nd</kbd> rebuild in that alloy, <kbd>del</kbd> stop the current job, <kbd>stat</kbd> the part's stats, <kbd>◀</kbd> <kbd>▶</kbd> the Cargo tab, <kbd>window</kbd> or <kbd>clear</kbd> back.</td></tr>
           <tr><td>Cargo</td><td>What the hold carries, docked or in space: each item's count and mass, and how full the hold is (rounds already in a launcher are not counted). <kbd>▲</kbd> <kbd>▼</kbd> scroll, <kbd>◀</kbd> <kbd>▶</kbd> back to Systems, <kbd>clear</kbd> back to flight.</td></tr>
           <tr><td>Part (<kbd>stat</kbd>)</td><td><kbd>▲</kbd> <kbd>▼</kbd> pick an upgrade or, on a launcher, a round it can fire. <kbd>enter</kbd> orders the upgrade (docked) or loads the round. <kbd>stat</kbd> or <kbd>clear</kbd> back.</td></tr>
         </tbody></table></div>
@@ -227,7 +228,7 @@
           <tr><td>Row 1</td><td>Your weapon groups. The selected one is boxed, with a ready bar under it.</td></tr>
           <tr><td>Row 2</td><td><strong>Speed</strong> now (in warp, the warp factor and speed in c) and the <strong>Set</strong> speed you are heading for.</td></tr>
           <tr><td>Row 3</td><td><strong>Energy</strong> (the capacitor) and <strong>Shields</strong>.</td></tr>
-          <tr><td>Row 4</td><td><strong>Ammo</strong> ready in the selected launcher type, "+N" rounds in the hold, and the most urgent status: NO POWER, Gravity!, Fire at will, Low power, Overheat, Docked, Orbit, Autopilot.</td></tr>
+          <tr><td>Row 4</td><td><strong>Ammo</strong> ready in the selected launcher type, "+N" rounds in the hold, and the most urgent status: Collision!, NO POWER, Fire at will, Gravity!, Low power, Overheat, Docked, Orbit, Autopilot.</td></tr>
           <tr><td>Right</td><td>Radar, forward up.</td></tr>
         </tbody></table></div>
         <p>Hits on you scroll in red ("Laser hit, fore"), hits you land in light blue, alerts in orange. The crosshair turns red while the selected weapon has a firing solution. When a fight goes quiet for 10 seconds you get a summary: time, shots, hits, accuracy, damage each way and kills.</p>
@@ -267,6 +268,8 @@
 
         <h3 id="map-chart">Sector chart</h3>
         <p>Space is divided into sectors, each 65,536 light-seconds across. The chart shows the bodies in your sector (stars, planets, moons, stations, asteroid fields, nebulae), your position and heading, and the other ships your sensors see. Zoom runs from 60 km to 40,000 light-seconds. Pick a body with <kbd>▲</kbd> <kbd>▼</kbd> and press <kbd>enter</kbd> to set the autopilot on it.</p>
+        <p><strong>Collision warning.</strong> Flying by hand (or engaged on a ship) toward a planet, moon or star too fast, the HUD reads <strong>Collision!</strong> and the console says so ("Collision: Earth ahead! Slow down.") about 5 seconds before braking could no longer stop you in time. Brake or turn away. Without power to brake it comes 30 seconds before impact. The autopilot slows down near surfaces by itself, so it never sets this off. A planet's pull rarely matters: near Earth a ship's drive uses only about a third of its strength against it, so the gravity line stays green. What hits the ground is speed.</p>
+        <p>Your <strong>patrol</strong> shows under the sensor bar in yellow: "Vex 0/2 Mars" is two Vex to destroy at Mars, none yet (the sector instead when the post is in another one). That body is yellow in the list too, until the patrol is done.</p>
         <p>A <strong>gravity line</strong> runs from your ship toward the pull on it, on the chart and in Tactical. Its colour is how hard the pull is against what your drive can hold: <span class="tag green">green</span> is comfortable, <span class="tag yellow">yellow</span> is from 66 %, and <span class="tag red">red</span> from 90 %. At red the HUD says <strong>Gravity!</strong> and you are warned to check the map: climb away or give the engines more power, because past 100 % you fall. There is no line where gravity is too weak to matter, nor in warp, docked or in orbit. A short line means the pull is mostly above or below you.</p>
 
         <h3 id="map-tactical">Tactical</h3>
@@ -423,7 +426,7 @@
           <li><strong>Repair</strong> a part with plates of its own alloy from your hold: from nothing to full costs a quarter of a rebuild. The hull row mends structure and keel. Docked, the station repairs everything instead.</li>
           <li><strong>Rebuild</strong> a part in a better alloy (steel, then titanium, then durasteel): 2 plates per tonne of the part, 20 seconds per tonne, four times faster docked or within 50 km of a station. The part keeps working meanwhile and comes back whole.</li>
           <li><strong>Rebuild the hull frame</strong> in a better alloy: 1 plate per 2 tonnes of the empty frame. It takes a while: a Skiff 20 minutes, a Corvette about 47 (four times faster at a station).</li>
-          <li><strong>Hardpoints:</strong> a hardpoint kit from a station, fitted docked or near a station, adds one slot to a section, up to 4. It also takes plates of the frame's alloy and adds 1.2 t to the frame.</li>
+          <li><strong>Hardpoints:</strong> a hardpoint kit from a station, fitted from the shipyard while docked (Refit, <kbd>alpha</kbd>), adds one slot to a section, up to 4. It also takes plates of the frame's alloy and adds 1.2 t to the frame.</li>
         </ul>
         <a class="top" href="#top">↑ Back to top</a>
       </section>

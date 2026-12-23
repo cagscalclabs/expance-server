@@ -1223,6 +1223,10 @@ def test_mission_orders_name_a_body(world):
     m = world.players[pid].mission
     info = world.galaxy.sector(*m.sector)
     assert info.bodies[m.body].kind == BodyKind.PLANET
+    # ...and STATUS carries it for the chart
+    st = world.status_msg(pid)
+    assert (st.patrol_sx, st.patrol_sy, st.patrol_body, st.patrol_done, st.patrol_need) \
+        == (*m.sector, m.body, 0, m.required)
 
 
 def test_bounty_and_mission_pay(world):
@@ -1234,8 +1238,11 @@ def test_bounty_and_mission_pay(world):
     targets = [v for v in world.ships.values()
                if v.garrison == (m.sector[0], m.sector[1], m.body)][:m.required]
     c0 = st.credits
-    for v in targets:
+    for k, v in enumerate(targets):
+        if k:
+            assert world.status_msg(pid).patrol_done == k
         kill(world, v, pid, s)
+    assert world.status_msg(pid).patrol_body == 0xFF      # done: no patrol on the chart
     msgs = world.drain(pid)
     reasons = [p.b for p in events(msgs, EventKind.CREDITS)]
     assert reasons == [CreditReason.BOUNTY] * m.required + [CreditReason.MISSION]

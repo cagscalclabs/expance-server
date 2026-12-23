@@ -38,6 +38,7 @@ from .ships import (ITEMS, MODULE_ITEM, PARTS, PRACTICE_ITEM, STATION_MODULES, I
                     cargo_kg, fit_module)
 from .tech import STATS, max_level, upgrade_cost
 
+ORDERED_ITEMS = tuple(sorted(ITEMS.values(), key=lambda i: (i.cat, i.id)))
 WINDOW = 10                  # rows sent at a time (what the calculator shows)
 GIVE_STEP = 1_000            # cr a press when giving credits to a station
 STEEL_STEP = 10              # plates a press when giving steel
@@ -289,7 +290,7 @@ def _item_detail(it) -> str:
 
 def _rows_cargo(sim, s) -> list[Row]:
     rows = []
-    for it in sorted(ITEMS.values(), key=lambda i: (i.cat, i.id)):
+    for it in ORDERED_ITEMS:
         n = s.cargo.get(it.id, 0)
         if n > 0:
             rows.append(Row(0, f"{it.name}|{n}|{_fmt(n * it.mass_kg)}", (), _item_detail(it)))
@@ -321,7 +322,7 @@ def _rows_buy(sim, pid, s, ui) -> list[Row]:
     st = sim.players[pid]
     rows: list[Row] = []
     cat = None
-    for it in sorted(ITEMS.values(), key=lambda i: (i.cat, i.id)):
+    for it in ORDERED_ITEMS:
         if not it.stocked:
             continue
         if it.cat != cat:
@@ -350,7 +351,7 @@ def _rows_sell(sim, pid, s, ui) -> list[Row]:
     from .ships import SELL_RATE
     rows: list[Row] = []
     cat = None
-    for it in sorted(ITEMS.values(), key=lambda i: (i.cat, i.id)):
+    for it in ORDERED_ITEMS:
         have = s.cargo.get(it.id, 0)
         if have <= 0:
             continue
@@ -379,7 +380,7 @@ def _rows_store(sim, pid, s, ui) -> list[Row]:
     st = sim.players[pid]
     stored = st.stored.get(store_key(sim, s), {})
     rows = []
-    for it in sorted(ITEMS.values(), key=lambda i: (i.cat, i.id)):
+    for it in ORDERED_ITEMS:
         have, kept = s.cargo.get(it.id, 0), stored.get(it.id, 0)
         if have <= 0 and kept <= 0:
             continue

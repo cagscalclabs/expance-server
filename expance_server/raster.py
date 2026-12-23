@@ -11,8 +11,9 @@ asset pack brings its own; PALETTE tells the client).
 Backends (`use`): "gpu" rasterises mesh and sphere sprites in OpenGL
 shaders (gpu.py), "numba" runs compiled loops for meshes and the encoder
 (accel.py), "numpy" is the reference. "auto" takes the first that works,
-in that order; the colour quantising and the box filter stay in numpy and
-Pillow. Each process opens its own GPU context on first use.
+in that order. The GPU resolves coverage and looks up palette indices for
+batched meshes. Median cut and final colour assignment stay on the CPU.
+Each process opens its own GPU context on first use.
 """
 from __future__ import annotations
 
@@ -24,7 +25,7 @@ import numpy as np
 from PIL import Image
 
 from . import accel
-from .protocol import ART_BASE, MAX_SPRITE_DIM, NUM_COLORS, SPRITE_COLORS
+from .protocol import ART_BASE, MAX_SPRITE_DIM, NUM_COLORS, SPRITE_COLORS, VIEW_H, VIEW_W
 
 BACKENDS = ("auto", "gpu", "numba", "numpy")
 _want = "numpy"            # what use() asked for
@@ -132,6 +133,7 @@ class RGBA:
     x0: int
     y0: int
     scale_log2: int
+    palette_indices: np.ndarray | None = None
 
 
 @dataclass
@@ -161,7 +163,8 @@ def quantize_sprite(img: RGBA, pal: Palette, threshold: float = 0.5) -> Sprite4 
     rgb = img.rgb[y0:y1, x0:x1]
     s = 1 << img.scale_log2
     px = np.clip(rgb[mask], 0, 255)
-    idx = pal.nearest(px)
+    idx = (pal.nearest(px) if img.palette_indices is None
+           else img.palette_indices[y0:y1, x0:x1][mask])
     uniq = np.unique(idx)
     if len(uniq) > SPRITE_COLORS:
         q = Image.fromarray(px.astype(np.uint8).reshape(1, -1, 3), "RGB").quantize(
@@ -204,7 +207,8 @@ def encode_rle4(colors: list[int], nib: np.ndarray, mask: np.ndarray) -> bytes:
             raise ValueError("too many segments in a row")
         return bytes(out) + buf[:n].tobytes()
     for y in range(h):
-        row, m = nib[y], mask[y]
+        # Convert each row once instead of boxing a NumPy scalar per lookup.
+        row, m = nib[y].tolist(), mask[y].tolist()
         segs = bytearray()
         nseg = 0
         cursor = 0
@@ -236,7 +240,7 @@ def encode_rle4(colors: list[int], nib: np.ndarray, mask: np.ndarray) -> bytes:
                     k += 1
                 if k == i:
                     k = i + 1
-                lit = [int(v) for v in row[i:k]]
+                lit = row[i:k]
                 if len(lit) & 1:
                     lit.append(0)
                 segs += bytes((i - cursor, k - i))
@@ -361,14 +365,18 @@ DIFFUSE = 0.95
 SHININESS = 24.0
 
 
+def _half_vector(light: np.ndarray) -> np.ndarray:
+    hv = light + np.array([0.0, 0.0, -1.0], np.float32)
+    return hv / max(np.linalg.norm(hv), 1e-6)
+
+
 def shade(base: np.ndarray, n: np.ndarray, light: np.ndarray, spec: float, emit: float,
-          ) -> np.ndarray:
+          hv: np.ndarray | None = None) -> np.ndarray:
     """Lit colour for unit normals n (..., 3) in camera space (z into the
     screen), light = unit vector toward the light."""
     lam = np.clip((n * light).sum(-1), 0.0, 1.0)
-    view = np.array([0.0, 0.0, -1.0], np.float32)
-    hv = light + view
-    hv = hv / max(np.linalg.norm(hv), 1e-6)
+    if hv is None:
+        hv = _half_vector(light)
     sp = np.clip((n * hv).sum(-1), 0.0, 1.0) ** SHININESS * spec * 255.0
     lit = base * (AMBIENT + DIFFUSE * lam)[..., None] + sp[..., None]
     if emit:
@@ -397,6 +405,79 @@ def _clip_segment(a, b, w: int, h: int):
     def at(t):
         return tuple(a[i] + (b[i] - a[i]) * t for i in range(3))
     return at(t0), at(t1)
+
+
+class MeshBatch:
+    """A view's ordered mesh draws. A strip is at most four 255px tiles.
+
+    Start the next transfer before consuming the previous one. Cache lookups,
+    uploads, primitive budgets and outline fallbacks commit in draw order.
+    """
+
+    def __init__(self, gpu, palette):
+        self.gpu = gpu
+        self.palette = palette
+        self.pending = []
+        self.previous = None
+        self.width = self.height = 0
+
+    def tile(self, key, fa, materials, shown, px, py, zs, normals, light, target):
+        ids = fa.idx[shown].ravel()
+        x, y, z = px[ids], py[ids], zs[ids]
+        x0, x1, y0, y1 = float(x.min()), float(x.max()), float(y.min()), float(y.max())
+        k = pick_scale(clipped_extent(x0, y0, x1, y1, VIEW_W, VIEW_H), target)
+        s = 1 << k
+        gx, gy, w, h = visible_window(x0, y0, x1 + 1, y1 + 1, s, VIEW_W, VIEW_H)
+        if w <= 0 or h <= 0:
+            return lambda data: None
+        # Subtract the integer origin before narrowing to float32. This gives
+        # the same positions as the original double-precision grid conversion.
+        projected = self.gpu.positions[:len(px)]
+        np.subtract(px, gx, out=projected[:, 0])
+        np.subtract(py, gy, out=projected[:, 1])
+        projected[:, 2] = zs
+        lv = np.asarray(light, np.float64)
+        hv = lv + np.array([0.0, 0.0, -1.0])
+        hv /= max(float(np.linalg.norm(hv)), 1e-6)
+        offset = self.width
+        self.gpu.indexed_mesh(key, fa.idx, materials, fa.indices[shown], normals,
+                              SS / s, lv, hv, float(z.min()), float(z.max()), w * SS, h * SS)
+        self.gpu.resolve_tile(offset, w, h, self.palette.lut)
+        self.width += w
+        self.height = max(self.height, h)
+
+        def unpack(data):
+            pixels = data[:h, offset:offset + w]
+            code = pixels[..., 3].astype(np.uint16)
+            return RGBA(pixels[..., :3], (code & 7).astype(np.float32) / 4,
+                        gx, gy, k, (code >> 3).astype(np.uint8))
+        return unpack
+
+    def add(self, finish):
+        self.pending.append(finish)
+        if len(self.pending) == 4:
+            self.submit()
+
+    def submit(self):
+        if not self.pending:
+            return
+        receive = self.gpu.submit(self.width, self.height) if self.width else None
+        self.consume()
+        self.previous = receive, self.pending
+        self.pending = []
+        self.width = self.height = 0
+
+    def consume(self):
+        if self.previous is not None:
+            receive, draws = self.previous
+            self.previous = None
+            data = receive() if receive else None
+            for finish in draws:
+                finish(data)
+
+    def flush(self):
+        self.submit()
+        self.consume()
 
 
 def mesh_rgba(tris: list, lines: list, light: np.ndarray, view_w: int, view_h: int,
@@ -448,6 +529,10 @@ def mesh_rgba(tris: list, lines: list, light: np.ndarray, view_w: int, view_h: i
         rgb = np.zeros((H, W, 3), np.float32)
         zb = np.full((H, W), np.inf, np.float32)
 
+    if tris:
+        # The camera, light and pixel centres are constant across the mesh.
+        hv = _half_vector(light)
+        centres = np.arange(max(W, H), dtype=np.float32) + 0.5
     for (pa, pb, pc), (na, nb, nc), mat in tris:
         a, b, c = grid(pa), grid(pb), grid(pc)
         area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
@@ -459,8 +544,8 @@ def mesh_rgba(tris: list, lines: list, light: np.ndarray, view_w: int, view_h: i
         by1 = min(H - 1, int(math.ceil(max(a[1], b[1], c[1]))))
         if bx0 > bx1 or by0 > by1:
             continue
-        gx = np.arange(bx0, bx1 + 1, dtype=np.float32) + 0.5
-        gy = np.arange(by0, by1 + 1, dtype=np.float32)[:, None] + 0.5
+        gx = centres[bx0:bx1 + 1]
+        gy = centres[by0:by1 + 1, None]
         w0 = ((b[0] - gx) * (c[1] - gy) - (b[1] - gy) * (c[0] - gx)) / area
         w1 = ((c[0] - gx) * (a[1] - gy) - (c[1] - gy) * (a[0] - gx)) / area
         w2 = 1.0 - w0 - w1
@@ -477,7 +562,7 @@ def mesh_rgba(tris: list, lines: list, light: np.ndarray, view_w: int, view_h: i
              + w2[sel, None] * np.asarray(nc, np.float32))
         n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-6)
         base = np.asarray(mat.rgb, np.float32)
-        rgb[by0:by1 + 1, bx0:bx1 + 1][sel] = shade(base, n, light, mat.spec, mat.emit)
+        rgb[by0:by1 + 1, bx0:bx1 + 1][sel] = shade(base, n, light, mat.spec, mat.emit, hv)
 
     for (pa, pb), col in lines:
         a, b = grid(pa), grid(pb)

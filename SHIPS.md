@@ -421,7 +421,8 @@ level and need no station time.
 ### Hardpoints
 
 A **hardpoint kit** (2,500 cr, 1.2 t, MARKET "Upgrades") fitted in the
-workshop (SYSTEMS op 7, docked or near a station, 60 s there) adds one slot
+workshop (SYSTEMS op 7, docked or near a station, 60 s there; the client
+orders it from the refit shipyard, [alpha] and a section) adds one slot
 to a section, up to 4. It also takes plates of the frame's alloy: 25 % of
 a frame rebuild's, at least 2 (a Skiff 8, a Corvette 18). Each hardpoint
 adds 1.2 t to the frame. The new slot is empty until a refit fills it; the

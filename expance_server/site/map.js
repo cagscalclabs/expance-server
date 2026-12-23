@@ -361,7 +361,7 @@
   function fit(s) {
     let near = Infinity;
     for (const o of data.ships) if (o !== s && o.sx === s.sx && o.sy === s.sy) near = Math.min(near, d3(o, s));
-    for (const b of sector.bodies) { const d = d3(b, s) - b.r; if (d > 2e3) near = Math.min(near, d3(b, s)); }
+    for (const b of sector.bodies) { const d = d3(b, s); if (d - b.r > 2e3) near = Math.min(near, d); }
     const want = Math.max(4e3, near * 1.35);
     const i = ZOOM.findIndex(z => z >= want);
     return i < 0 ? HOME_ZOOM : Math.min(i, HOME_ZOOM);

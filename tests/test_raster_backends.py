@@ -8,7 +8,11 @@ import pytest
 
 from expance_server import accel
 from expance_server import defaults as D
+from expance_server import protocol as P
 from expance_server import raster as R
+from expance_server import vec as V
+from expance_server import view as VW
+from expance_server.sprites import SpriteCache
 from expance_server import ships as SH
 from expance_server import sim as S
 from expance_server.galaxy import Galaxy
@@ -113,5 +117,75 @@ def test_auto_takes_the_best_there_is():
         assert R.active() in ("gpu", "numba", "numpy")
         if accel.AVAILABLE:
             assert R.active() != "numpy"
+    finally:
+        R.use("numpy")
+
+
+@pytest.mark.parametrize("budget", [150, 2400, 65536])
+def test_mesh_batches_preserve_draw_order_palette_and_uploads(budget, monkeypatch):
+    gpu_or_skip()
+    from tests.test_view import _cube_mesh
+
+    R.use("gpu")
+    try:
+        gpu = R._gpu_ctx()
+        if not gpu.batching:
+            pytest.skip("driver does not support indexed mesh batches")
+        transfers = []
+        images = []
+        quantize = R.quantize_sprite
+
+        def capture(img, pal):
+            if img.palette_indices is not None:
+                assert np.array_equal(img.palette_indices, pal.nearest(img.rgb))
+            images.append(img)
+            return quantize(img, pal)
+
+        monkeypatch.setattr(R, "quantize_sprite", capture)
+        submit = gpu.submit
+
+        def record(w, h):
+            transfers.append((w, h))
+            return submit(w, h)
+
+        monkeypatch.setattr(gpu, "submit", record)
+        cam = VW.Camera(V.ZERO, V.Frame((1.0, 0.0, 0.0)))
+        cube = VW.model_from_wire(_cube_mesh(two_sided_top=True))
+        lined = dict(cube, edges=[(0, 7, None, P.Color.RED)])
+        palette = R.Palette(D.PALETTE.art[::-1])
+
+        def render(batch):
+            cache = SpriteCache(budget=budget)
+            result = []
+            for tick in range(3):
+                cache.begin_view()
+                dl = VW.DrawList(cache, palette)
+                if batch:
+                    dl.meshes = R.MeshBatch(gpu, palette)
+                for i in range(13):
+                    model = D.ship_model(1) if i % 2 else cube
+                    d = 220.0 + 17 * i
+                    if i == 11:
+                        model = lined
+                    if i == 12:
+                        d = 5.0  # near-plane clipping
+                    VW.draw_model(dl, cam, VW.scaled(model, 10.0 + i),
+                                  (d, (i - 5) * 13.0 if i < 12 else 0.0, 0.0),
+                                  V.Frame((1.0, 0.1 * i, tick * 0.15)), P.Color.CYAN,
+                                  [0, 72, 110, 0, 0, 0], [1, 1, 1, 0, 1, 1],
+                                  thrust=True, obj=i, tick=tick)
+                dl.flush_meshes()
+                result.append((dl.prims, [P.encode(m) for m in cache.take_messages()]))
+            return result, cache.stats
+
+        reference = render(False)
+        expected = images.copy()
+        images.clear()
+        assert render(True) == reference
+        assert len(images) == len(expected)
+        for a, b in zip(images, expected):
+            assert np.array_equal(a.alpha, b.alpha)
+            assert np.array_equal(a.rgb, b.rgb)
+        assert transfers and len(transfers) <= 9
     finally:
         R.use("numpy")

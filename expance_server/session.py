@@ -988,13 +988,17 @@ class GameServer:
             self.recorder.observe(self.sim)
             for pid, text in self.recorder.take_notices():
                 self.sim.send(pid, P.Msg(P.Channel.SYSTEM, text))
-        for s in list(self.sessions):
-            try:
-                s.on_tick()
-            except Exception:
-                # one broken session must not starve everyone else's tick
-                log.exception("%s: tick output failed, dropping", s.peer)
-                s.close(abort=True)
+        self.sim.begin_output()
+        try:
+            for s in list(self.sessions):
+                try:
+                    s.on_tick()
+                except Exception:
+                    # one broken session must not starve everyone else's tick
+                    log.exception("%s: tick output failed, dropping", s.peer)
+                    s.close(abort=True)
+        finally:
+            self.sim.end_output()
 
     def since_tick(self) -> float:
         """Seconds since the current tick interval began (when the last
@@ -1007,12 +1011,19 @@ class GameServer:
         """One VIEW for every player, of the world after this tick
         (view_rate of these a second)."""
         self.view_number = (self.view_number + 1) & 0xFFFF
-        for s in list(self.sessions):
-            try:
-                s.send_view(self.view_number)
-            except Exception:
-                log.exception("%s: view output failed, dropping", s.peer)
-                s.close(abort=True)
+        if self.pool is not None and not self.pool.broken:
+            self.pool.begin_slot(self.sim)
+        else:
+            self.sim.begin_output()
+        try:
+            for s in list(self.sessions):
+                try:
+                    s.send_view(self.view_number)
+                except Exception:
+                    log.exception("%s: view output failed, dropping", s.peer)
+                    s.close(abort=True)
+        finally:
+            self.sim.end_output()
 
     def _deliver_view(self, pid: int, serial: int, number: int, frames: bytes) -> None:
         """A view back from a render worker."""
@@ -1153,8 +1164,6 @@ class GameServer:
                 self.tick()
             except Exception:  # pragma: no cover - keep the world running
                 log.exception("tick failed")
-            if self.pool is not None and not self.pool.broken:
-                self.pool.publish(self.sim)
             if self.sim.every(LOAD_SAMPLE_TICKS):
                 self.load.sample()
                 if self.track_load(self.load.memory, self.load.cpu):

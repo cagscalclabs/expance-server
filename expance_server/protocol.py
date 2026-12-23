@@ -18,7 +18,7 @@ from . import clock
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 22
+PROTO_MINOR = 23
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = clock.TICK_RATE   # ticks (and VIEWs) a second
@@ -227,6 +227,7 @@ class StatusFlags2(IntFlag):
     SALVO = 0x02         # fire at will under way
     ENGAGED = 0x04       # locked and following (X,T,θ,n)
     MODE = 0x18          # combat mode, bits 3-4 (>> MODE_SHIFT): 0 ATK Z80, 1 ATK eZ80, 2 DEFENSE
+    COLLIDE = 0x20       # on course into a planet, moon or star, too fast to stop short (1.23)
 
 
 MODE_SHIFT = 3           # StatusFlags2.MODE's low bit
@@ -1051,6 +1052,11 @@ class Status(Message):
     grav: int = 0           # the pull, % of what the drive holds (0: none; 255: >= 255) (1.22)
     grav_dir: int = 0       # its chart angle (as heading)
     grav_flat: int = 0      # 0..100: how much of it lies in the chart's plane
+    patrol_sx: int = 0      # the patrol mission (1.23): its sector,
+    patrol_sy: int = 0
+    patrol_body: int = 0xFF  # its body there (0xFF: no patrol)
+    patrol_done: int = 0    # Vex destroyed so far
+    patrol_need: int = 0    # of how many
 
     def write(self, w):
         if len(self.sections) != NSECT or len(self.weapons) > MAX_WEAPONS:
@@ -1069,6 +1075,8 @@ class Status(Message):
         w.u16(self.target_id).u32(self.target_range).u8(self.target_hull)
         w.u32(self.credits).u8(int(self.flags2))
         w.u8(self.grav).u8(self.grav_dir).u8(min(100, self.grav_flat))
+        w.u8(self.patrol_sx).u8(self.patrol_sy).u8(self.patrol_body)
+        w.u8(self.patrol_done).u8(self.patrol_need)
 
     @classmethod
     def read(cls, r):
@@ -1085,6 +1093,8 @@ class Status(Message):
         m.credits = r.u32()
         m.flags2 = r.u8()
         m.grav, m.grav_dir, m.grav_flat = r.u8(), r.u8(), r.u8()
+        m.patrol_sx, m.patrol_sy, m.patrol_body = r.u8(), r.u8(), r.u8()
+        m.patrol_done, m.patrol_need = r.u8(), r.u8()
         return m
 
 

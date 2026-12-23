@@ -51,6 +51,20 @@ def black_hole_sector():
 
 
 # ------------------------------------------------------------- 1. the date
+def test_orbit_samples_across_rate_changes_and_clock_jumps():
+    sim, _, _ = sol()
+    info = sim.galaxy.sector(*HOME)
+    for gap, step in ((1, 1), (2, 2), (3, 3), (10, 1), (1, 1)):
+        previous = sim.where(*HOME)
+        sim.n = step
+        sim.ticks += gap
+        current = sim.where(*HOME)
+        assert current == info.positions(sim.ticks * S.TICK)
+        if gap == step:
+            assert sim.where(*HOME, step) is previous
+        assert sim.where(*HOME, 1) == info.positions((sim.ticks - 1) * S.TICK)
+
+
 def test_the_planets_are_where_they_are_on_the_start_date():
     for days in (0, 1, 200):
         info = Galaxy(11, "alpha", ALPHA_EPOCH_UNIX + days * DAY).sector(*HOME)
@@ -558,3 +572,71 @@ def test_the_autopilot_brakes_in_time_out_of_warp(start, dest, off, warden):
             break
     assert s.course is None
     assert V.dist(s.pos, sim.body_arrival(info, j)) < 50_000.0
+
+
+def collisions(sim, pid):
+    return [t for t in texts(sim.drain(pid)) if t.startswith("Collision:")]
+
+
+def dive(sim, s, name, up, speed):
+    """s `up` metres above body `name`'s surface, flying straight down at `speed`."""
+    info, i = idx(sim, name)
+    at = sim.body_pos(info, i)
+    place(s, (at[0] + info.bodies[i].radius + up, at[1], at[2]), fwd=(-1.0, 0.0, 0.0))
+    s.ref = sim.frame_at(s.sx, s.sy, s.pos)
+    s.vel, s.set_speed = (-speed, 0.0, 0.0), speed
+
+
+@pytest.mark.parametrize("speed", [20e3, 2e6])
+def test_flying_into_a_planet_warns_while_there_is_time_to_brake(speed):
+    sim, pid, s = sol()
+    dive(sim, s, "Earth", speed * 60, speed)
+    sim.drain(pid)
+    t = 0
+    while not s.collide:
+        sim.step()
+        t += 1
+        assert t < ticks(60), "no warning"
+    (w,) = collisions(sim, pid)
+    assert w == "Collision: Earth ahead! Slow down." and len(w) <= 40
+    assert sim.status_msg(pid).flags2 & P.StatusFlags2.COLLIDE
+    info, i = idx(sim, "Earth")
+    up = V.dist(s.pos, sim.body_pos(info, i)) - info.bodies[i].radius
+    lead = (up - S.stop_distance(s.speed, sim._accel(s))) / s.speed
+    assert S.COLLIDE_LEAD_S - 0.5 < lead <= S.COLLIDE_LEAD_S       # seconds left to brake
+    s.set_speed = 0.0                                               # the pilot brakes
+    run(sim, ticks(30))
+    assert not s.hull.dead and s.speed < 1.0 and not s.collide
+
+
+def test_no_collision_warning_passing_by_or_drifting_down_slowly():
+    sim, pid, s = sol()
+    dive(sim, s, "Earth", 2_000e3, 50.0)                            # 50 m/s, 2000 km up
+    run(sim, ticks(5))
+    assert not s.collide and collisions(sim, pid) == []
+    info, i = idx(sim, "Earth")
+    at = sim.body_pos(info, i)
+    r = info.bodies[i].radius
+    place(s, (at[0] + 3 * r, at[1] - 10 * r, at[2]), fwd=(0.0, 1.0, 0.0))
+    s.ref = sim.frame_at(s.sx, s.sy, s.pos)
+    s.vel, s.set_speed = (0.0, 2e6, 0.0), 2e6                       # past it, 2 radii clear
+    run(sim, ticks(3))
+    assert not s.collide and collisions(sim, pid) == []
+
+
+def test_the_collision_warning_repeats_while_it_lasts():
+    sim, pid, s = sol()
+    for m in s.hull.modules:                                        # no power: it can't brake
+        if m.part in SH.GENERATORS:
+            m.hp = 0.0
+    s.capacitor = 0.0
+    dive(sim, s, "Earth", 1_000e3, 30e3)                            # 33 s to impact, unpowered
+    sim.drain(pid)
+    run(sim, ticks(2))
+    assert collisions(sim, pid) == [] and not s.collide          # 31 s out
+    run(sim, ticks(2))
+    assert len(collisions(sim, pid)) == 1 and s.collide          # under 30 s
+    run(sim, ticks(9))
+    assert collisions(sim, pid) == []
+    run(sim, ticks(2))
+    assert len(collisions(sim, pid)) == 1

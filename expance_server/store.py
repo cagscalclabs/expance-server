@@ -186,7 +186,7 @@ class PilotStore:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".pilots")
             with os.fdopen(fd, "w") as f:
-                json.dump(self.data, f, indent=1, sort_keys=True)
+                f.write(json.dumps(self.data, indent=1, sort_keys=True))
             os.replace(tmp, self.path)
         except OSError as e:
             log.warning("could not save %s: %s", self.path, e)

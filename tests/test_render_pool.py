@@ -44,10 +44,17 @@ def test_a_worker_renders_the_same_views_as_the_main_process():
             for k in range(12):
                 if k % 3 == 0:
                     sim.step()
-                    pool.publish(sim)
+                    pool.begin_slot(sim)
+                    assert pool._needs_world
+                    if k == 0:
+                        # A slot without an accepted request must not publish.
+                        assert not pool._sent
+                        sim.step()
+                        pool.begin_slot(sim)
                 # steering between ticks: the worker gets the turned frame too
                 sim.set_input(pid, k, Controls.YAW_RIGHT if k % 2 else Controls.FIRE, at=0.02 * (k % 3))
                 assert pool.request(sim, pid, 100 + k)
+                assert not pool._needs_world
                 expected.append(b"".join(P.encode(m)
                                          for m in sim.view_msgs(pid, 100 + k)))
                 while len(got) <= k:          # one at a time (MAX_PENDING)

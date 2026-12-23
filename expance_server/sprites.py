@@ -140,14 +140,12 @@ class SpriteCache:
         if guard:
             self.used.add(keep)
         try:
-            if self._plan(len(data)) is None:
+            plan = self._plan(len(data))
+            if plan is None:
                 return None
-            slot = self._free_slot()
-            if slot is None:
-                return None
-            base = self._alloc(len(data), slot)
-            if base is None:
-                return None
+            slot, base, victims = plan
+            for victim in victims:
+                self._evict(victim)
         finally:
             if guard:
                 self.used.discard(keep)
@@ -180,50 +178,28 @@ class SpriteCache:
         if self.by_digest.get(e.digest) == e.slot:
             del self.by_digest[e.digest]
 
-    def _free_slot(self) -> int | None:
-        for s in range(P.SPRITE_SLOTS):
-            if s not in self.entries:
-                return s
-        v = self._victims()
-        if not v:
-            return None
-        self._evict(v[0])
-        return v[0].slot
-
-    def _gap(self, n: int) -> int | None:
-        pos = 0
-        for e in sorted(self.entries.values(), key=lambda e: e.base):
-            if e.base - pos >= n:
-                return pos
-            pos = max(pos, e.base + e.length)
-        return pos if P.SPRITE_POOL - pos >= n else None
-
-    def _plan(self, n: int) -> int | None:
-        """Dry run: how many victims an n-byte upload needs (one slot and a
-        gap), or None if it cannot fit even after evicting every victim."""
-        entries = dict(self.entries)
-        victims = self._victims()
-        evicted = 0
-
-        def gap() -> bool:
-            pos = 0
-            for e in sorted(entries.values(), key=lambda e: e.base):
-                if e.base - pos >= n:
-                    return True
-                pos = max(pos, e.base + e.length)
-            return P.SPRITE_POOL - pos >= n
-
-        while len(entries) >= P.SPRITE_SLOTS or not gap():
-            if not victims:
+    def _plan(self, n: int) -> tuple[int, int, list[Entry]] | None:
+        """Find the first free slot and first fitting gap before committing any eviction."""
+        slot = next((i for i in range(P.SPRITE_SLOTS) if i not in self.entries), None)
+        ordered = sorted(self.entries.values(), key=lambda e: e.base)
+        removed = set()
+        victims = None
+        while True:
+            if slot is not None:
+                pos = 0
+                for e in ordered:
+                    if e.slot in removed:
+                        continue
+                    if e.base - pos >= n:
+                        break
+                    pos = e.base + e.length
+                if pos + n <= P.SPRITE_POOL:
+                    return slot, pos, victims[:len(removed)] if victims else []
+            if victims is None:
+                victims = self._victims()
+            if len(removed) == len(victims):
                 return None
-            del entries[victims.pop(0).slot]
-            evicted += 1
-        return evicted
-
-    def _alloc(self, n: int, slot: int) -> int | None:
-        base = self._gap(n)
-        victims = self._victims()
-        while base is None and victims:
-            self._evict(victims.pop(0))
-            base = self._gap(n)
-        return base
+            victim = victims[len(removed)]
+            removed.add(victim.slot)
+            if slot is None:
+                slot = victim.slot

@@ -38,11 +38,13 @@ def cross(a: Vec, b: Vec) -> Vec:
 
 
 def length(a: Vec) -> float:
-    return math.sqrt(dot(a, a))
+    x, y, z = a
+    return math.sqrt(x * x + y * y + z * z)
 
 
 def dist(a: Vec, b: Vec) -> float:
-    return length(sub(a, b))
+    x, y, z = a[0] - b[0], a[1] - b[1], a[2] - b[2]
+    return math.sqrt(x * x + y * y + z * z)
 
 
 def norm(a: Vec, fallback: Vec = (1.0, 0.0, 0.0)) -> Vec:

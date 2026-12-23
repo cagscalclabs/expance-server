@@ -171,6 +171,10 @@ class SectorInfo:
                 w[2] + b.orbit[2] - b.pos[2])
 
     @functools.cached_property
+    def radii(self) -> tuple[float, ...]:
+        return tuple(b.radius for b in self.bodies)
+
+    @functools.cached_property
     def moving(self) -> tuple[bool, ...]:
         """Which bodies move (on a rail, or riding one that does)."""
         out: list[bool] = []

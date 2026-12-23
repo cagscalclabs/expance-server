@@ -13,6 +13,7 @@ def test_roundtrip_case_insensitive_and_persisted(tmp_path):
     assert s.get("Kai") is None and s.credits("Kai") == SH.START_CREDITS
     s.put("Kai", WARDEN, 1234)
     assert s.get("KAI") == WARDEN and s.credits("kai") == 1234
+    assert path.read_text() == json.dumps(s.data, indent=1, sort_keys=True)
     again = PilotStore(path)                                  # survives a restart
     assert again.get("kai") == WARDEN and again.credits("KAI") == 1234
     assert not list(path.parent.glob(".pilots*"))             # temp file renamed away

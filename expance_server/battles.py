@@ -53,6 +53,7 @@ from . import vec as V
 from .clock import TICK_RATE, seconds, ticks
 from .protocol import BodyKind, ContactKind
 from .sim import body_name
+from .spatial import SpatialIndex
 
 STARBASE = ContactKind.STARBASE
 
@@ -196,13 +197,20 @@ class Recorder:
             if e.age == 0:
                 self._action(sim, e.sx, e.sy, e.pos, (e.on,), hit=True)
         self._merge()
+        # All frames read the same settled world. Index it once for simultaneous
+        # fights, keeping the direct path for a single recording.
+        indexes = None
+        if len(self.battles) > 1:
+            indexes = (SpatialIndex(sim.ships.values()), SpatialIndex(sim.bolts.values()),
+                       SpatialIndex(sim.rockets.values()),
+                       SpatialIndex(e for e in sim.effects if e.age == 0))
         for b in list(self.battles):
             quiet = sim.ticks - b.last
             if (quiet >= STANDOFF_QUIET or sim.ticks - b.start >= BATTLE_MAX_TICKS
                     or (quiet >= BATTLE_QUIET and not self._standoff(b, sim))):
                 self._finish(b, sim)
             else:
-                self._frame(b, sim)
+                self._frame(b, sim, indexes)
 
     @staticmethod
     def _standoff(b: Battle, sim) -> bool:
@@ -333,7 +341,7 @@ class Recorder:
                 "time": int(self.clock()), "tick_rate": TICK_RATE, "start": b.start,
                 "bodies": bodies}
 
-    def _frame(self, b: Battle, sim) -> None:
+    def _frame(self, b: Battle, sim, indexes=None) -> None:
         # who is in it: the participants, then anything else close by
         ships = []
         cx = cy = cz = 0.0
@@ -362,7 +370,16 @@ class Recorder:
             cx, cy, cz, n = cx + r[0], cy + r[1], cz + r[2], n + 1
         if n:
             b.centre = (cx / n, cy / n, cz / n)
-        for s in sim.ships.values():
+        if indexes is None:
+            nearby_ships, nearby_bolts = sim.ships.values(), sim.bolts.values()
+            nearby_rockets, nearby_effects = sim.rockets.values(), sim.effects
+        else:
+            centre = V.add(b.anchor.pos, b.centre)
+            nearby_ships = indexes[0].query(b.anchor, BATTLE_FIELD, centre=centre,
+                                             include=b.participants)
+            nearby_bolts, nearby_rockets, nearby_effects = (
+                index.query(b.anchor, BATTLE_FIELD, centre=centre) for index in indexes[1:])
+        for s in nearby_ships:
             if s.docked is not None or s.kind == STARBASE or not sim.near(b.anchor, s.sx, s.sy):
                 continue                     # (player stations: not filmed)
             r = sim.rel_to(b.anchor, s.sx, s.sy, s.pos)
@@ -394,7 +411,7 @@ class Recorder:
                          *_vec(s.frame.up, 3), int(not s.destroyed), int(thrust), dead, hot,
                          int(part), int(jump), int(s.shield > 0.5)])
         bolts = []
-        for bo in sim.bolts.values():
+        for bo in nearby_bolts:
             if not sim.near(b.anchor, bo.sx, bo.sy):
                 continue
             r = sim.rel_to(b.anchor, bo.sx, bo.sy, bo.pos)
@@ -406,7 +423,7 @@ class Recorder:
             if len(bolts) >= MAX_BOLTS:
                 break
         rockets = []
-        for rk in sim.rockets.values():
+        for rk in nearby_rockets:
             if not sim.near(b.anchor, rk.sx, rk.sy):
                 continue
             r = sim.rel_to(b.anchor, rk.sx, rk.sy, rk.pos)
@@ -417,7 +434,7 @@ class Recorder:
             if len(rockets) >= MAX_ROCKETS:
                 break
         effects = []
-        for e in sim.effects:
+        for e in nearby_effects:
             if e.age != 0 or not sim.near(b.anchor, e.sx, e.sy):
                 continue
             r = sim.rel_to(b.anchor, e.sx, e.sy, e.pos)

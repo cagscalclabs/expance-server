@@ -246,6 +246,11 @@ class DrawList:
         self.reserved_prims = 0
         self.reserved_bytes = 0
         self._insert: int | None = None
+        self.meshes: R.MeshBatch | None = None
+
+    def flush_meshes(self):
+        if self.meshes is not None:
+            self.meshes.flush()
 
     @contextmanager
     def inserting_at(self, index: int):
@@ -471,11 +476,13 @@ def draw_model(dl: DrawList, cam: Camera, model: int | dict, pos: V.Vec, frame: 
         m = scaled(m, m["radius"] * grow_to / size_px)
         size_px = grow_to
     if size_px < min_px:
+        dl.flush_meshes()
         dl.dot(centre[0], centre[1], base, 2 if size_px > 1.0 else 1)
         return centre
     if not _on_view(centre[0], centre[1], size_px + 2):
         return centre
     if texture is not None:
+        dl.flush_meshes()
         dl.texture(texture, centre[0], centre[1], size_px, obj=obj)
         return centre
     # every vertex at once (numpy); the per-line code below works on lists
@@ -489,6 +496,20 @@ def draw_model(dl: DrawList, cam: Camera, model: int | dict, pos: V.Vec, frame: 
     if faces and dl.sprites is not None:
         sprite = _mesh_sprite(dl, m, fa, pnp, pts, front, A, base, sect_heat, sect_struct,
                               tick, centre, obj if obj is not None else ("mesh", id(faces)))
+    if callable(sprite):
+        def finish(data):
+            _emit_model(dl, sprite(data), cam, m, pos, frame, base, sect_heat, sect_struct,
+                        thrust, tick, size_px, pts, faces, front)
+        dl.meshes.add(finish)
+    else:
+        dl.flush_meshes()
+        _emit_model(dl, sprite, cam, m, pos, frame, base, sect_heat, sect_struct,
+                    thrust, tick, size_px, pts, faces, front)
+    return centre
+
+
+def _emit_model(dl, sprite, cam, m, pos, frame, base, sect_heat, sect_struct,
+                thrust, tick, size_px, pts, faces, front):
     if thrust:                               # over the hull: added first
         for e in m["engines"]:
             p = project(cam.to_cam(V.add(pos, frame.to_world(e))))
@@ -497,7 +518,7 @@ def draw_model(dl: DrawList, cam: Camera, model: int | dict, pos: V.Vec, frame: 
                        max(1, min(4, int(size_px / 6))))
     if sprite is not None:
         dl.sprite(sprite)
-        return centre
+        return
     if faces:                                # no sprite: the visible face outlines
         seen = set()
         for i, f in enumerate(faces):
@@ -516,17 +537,17 @@ def draw_model(dl: DrawList, cam: Camera, model: int | dict, pos: V.Vec, frame: 
         if sect_heat is not None and sec is not None:
             col = edge_color(col, sect_heat[sec], sect_struct[sec], tick)
         dl.add(line3(pts[a], pts[b], col))
-    return centre
 
 
 class _FaceArrays:
     """A face list as arrays: corner indices, model-space normals, corner
     normals and the two-sided flags (built once per model)."""
-    __slots__ = ("idx", "fn", "corner", "two", "i0")
+    __slots__ = ("idx", "fn", "corner", "two", "i0", "indices")
 
     def __init__(self, faces) -> None:
         self.idx = np.array([f[:3] for f in faces], np.intp).reshape(-1, 3)
         self.i0 = self.idx[:, 0]
+        self.indices = np.arange(self.idx.size, dtype=np.uint32).reshape(-1, 3)
         self.fn = np.array([f[6] for f in faces], np.float64).reshape(-1, 3)
         self.corner = np.array([f[7] for f in faces], np.float64).reshape(-1, 3, 3)
         self.two = np.array([bool(f[5]) for f in faces], bool)
@@ -598,7 +619,7 @@ def _material(col, base: int, tint: int) -> R.Material:
 
 def _mesh_sprite(dl: DrawList, m: dict, fa: _FaceArrays, pnp: np.ndarray, pts: list,
                  front: list, A: np.ndarray, base: int, sect_heat, sect_struct, tick: int,
-                 centre, obj) -> Placed | None:
+                 centre, obj):
     """Render the visible faces (smooth-lit, z-buffered, anti-aliased) and
     detail edges into a sprite. The cache key is the projected shape at
     sprite resolution plus the face materials, so a model that holds still
@@ -612,11 +633,6 @@ def _mesh_sprite(dl: DrawList, m: dict, fa: _FaceArrays, pnp: np.ndarray, pts: l
     with np.errstate(divide="ignore", invalid="ignore"):
         px = CX + FOCAL * pnp[:, 0] / zs
         py = CY - FOCAL * pnp[:, 1] / zs
-    if clip:
-        proj = [None if b else (x, y) for x, y, b in zip(px.tolist(), py.tolist(),
-                                                         behind.tolist())]
-    else:
-        proj = list(zip(px.tolist(), py.tolist()))
     ax, ay = int(round(centre[0])), int(round(centre[1]))
     light = np.array(LIGHT, np.float32)
     faces = m["faces"]
@@ -630,11 +646,15 @@ def _mesh_sprite(dl: DrawList, m: dict, fa: _FaceArrays, pnp: np.ndarray, pts: l
                               tints[sec] if tints is not None and sec is not None else 0))
     nface = len(mats)
 
-    def triangles() -> list:
-        cn = fa.corner @ A                   # corner normals in camera space
+    def camera_normals():
+        cn = fa.corner @ A
         flip = ((fa.fn @ A) * pnp[fa.i0]).sum(1) > 0.0
         cn[flip] *= -1.0                     # light the side facing the viewer
-        normals = cn.tolist()
+        return cn
+
+    def triangles() -> list:
+        proj = list(zip(px.tolist(), py.tolist()))
+        normals = camera_normals().tolist()
         tris = []
         for j, i in enumerate(shown):
             f = faces[i]
@@ -693,9 +713,32 @@ def _mesh_sprite(dl: DrawList, m: dict, fa: _FaceArrays, pnp: np.ndarray, pts: l
         shape = tuple(zip(np.rint((px - ax) * q).astype(np.int64).tolist(),
                           np.rint((py - ay) * q).astype(np.int64).tolist()))
     key = ("mesh", id(faces), s, shape, tuple(mats), *(() if whole else (ax, ay)))
-    return dl.place(obj, key, (ax, ay),
-                    lambda: R.mesh_rgba(tris if tris is not None else triangles(), lines,
-                                        light, P.VIEW_W, P.VIEW_H, MESH_SPRITE_PX))
+
+    def render():
+        return R.mesh_rgba(tris if tris is not None else triangles(), lines,
+                           light, P.VIEW_W, P.VIEW_H, MESH_SPRITE_PX)
+
+    batch = dl.meshes
+    if batch is not None and not clip and not lines and batch.gpu.fits(len(px), len(faces)):
+        unpack = None
+        if key not in dl.sprites.by_key and dl.sprites.sent < dl.sprites.budget:
+            def materials():
+                return (_material(f[4], base, tints[f[3]] if tints is not None
+                                  and f[3] is not None else 0) for f in faces)
+
+            # Keep the CPU's exact visibility and normal rounding. The shader
+            # fetches each corner through the resident model's vertex indices.
+            model_key = fa, base, tuple(tints or ())
+            unpack = batch.tile(model_key, fa, materials, shown, px, py, zs, camera_normals(),
+                                light, MESH_SPRITE_PX)
+
+        def finish(data):
+            # Recheck the live cache: an earlier sprite may have evicted
+            # this key, or consumed the remaining bandwidth.
+            return dl.place(obj, key, (ax, ay), render if unpack is None else lambda: unpack(data))
+        return finish
+    dl.flush_meshes()
+    return dl.place(obj, key, (ax, ay), render)
 
 
 MESH_SPRITE_PX = 96          # larger meshes are rendered at half/quarter res (cheaper to send and to blit)
@@ -712,6 +755,7 @@ def draw_station(dl: DrawList, cam: Camera, pos: V.Vec, radius_m: float, tick: i
         return
     size_px = FOCAL * radius_m / c[2]
     if size_px < 4:
+        dl.flush_meshes()
         dl.dot(p[0], p[1], Color.CYAN, 2)
         return
     if not _on_view(p[0], p[1], size_px + 2):

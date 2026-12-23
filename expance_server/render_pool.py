@@ -2,9 +2,9 @@
 
 Python runs one thread at a time, so the server keeps the simulation and
 the network in the main process and hands VIEW rendering to worker
-processes. Each worker holds a copy of the world, replaced after every
-tick (`publish`), and renders the views of the players it is given; the
-player sticks to that worker because it also keeps the player's sprite
+processes. Each worker holds a copy of the world, replaced before each
+requested batch of views (`publish`). Each player stays with the same
+worker because it also keeps the player's sprite
 cache (the server's mirror of the calculator's sprite pool).
 
 Per view the main process sends only what the published world lacks: the
@@ -146,6 +146,7 @@ class RenderPool:
         self.failed = failed
         self.broken = False
         self.closing = False
+        self._needs_world = False
         self.skipped = 0
         self.rendered = 0
         self.backends: list[str] = []             # what each worker rasterises with
@@ -166,6 +167,13 @@ class RenderPool:
         log.info("rendering views on %d worker processes", n)
 
     # ---------------------------------------------------------- main side
+    def begin_slot(self, sim) -> None:
+        """Defer serialization until a view clears both flow-control checks."""
+        self._needs_world = True
+        # Release departed players even if all remaining clients are idle.
+        if any(pid not in sim.players for pid in self._sent):
+            self.publish(sim)
+
     def publish(self, sim) -> None:
         """The world after this tick, for every worker."""
         if self.broken:
@@ -188,6 +196,7 @@ class RenderPool:
         blob = pickle.dumps(("world", world, players), pickle.HIGHEST_PROTOCOL)  # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle
         for w in self.workers:
             w.outq.put(blob)
+        self._needs_world = False
 
     def request(self, sim, pid: int, number: int) -> bool:
         """Queue a view for pid. False if its worker is too far behind (or
@@ -202,6 +211,8 @@ class RenderPool:
         if w.pending.get(pid, 0) >= MAX_PENDING:
             self.skipped += 1
             return False
+        if self._needs_world:
+            self.publish(sim)
         s = sim.ships[pid]
         # what changed since the tick was published: INPUTs between ticks
         # turn the ship and set its steering
@@ -329,6 +340,7 @@ def worker_main(conn, cfg: WorldConfig) -> None:
                     names.add(st.name)
                 keep[pid] = st
             sim.players = keep
+            sim.begin_output()
             shares.names = names
             for pid in [p for p in epochs if p not in keep]:
                 del epochs[pid]

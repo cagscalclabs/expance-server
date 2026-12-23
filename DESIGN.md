@@ -239,6 +239,18 @@ capacitor per shot. A capacitor buffers the difference.
   an ALERT to check the sensors ("Gravity: Earth at 93%. [graph]"; past
   100 %, "pulls you in!"), again every 15 s while it lasts and once more
   only after it eases below 80 % (`Sim.grav_share`, STATUS `grav`);
+- **collision warnings** (HUD "Collision!", STATUS `flags2` COLLIDE, and
+  an ALERT "Collision: Earth ahead! Slow down.", again every 10 s): the
+  ship's velocity runs into a planet, moon or star and full braking would
+  stop it short with under 5 s in hand (no drive to brake: under 30 s to
+  impact); clear with 8 s in hand (`Sim._collision_warning`). Not on an
+  autopilot course to a place or an intercept, which slows near surfaces
+  itself; engaged (follow) it does. Gravity alone seldom kills: a drive
+  holds 1 g with about a third of its strength, so it is speed that does;
+- the **patrol** under the sensor bar, in yellow: "Vex 0/2 Mars" (Vex
+  destroyed of how many, and the post's body; its sector when the post is
+  in another), with that body yellow in the list, until the patrol is done
+  (STATUS `patrol_*`, `Sim._patrol_status`);
 - the sensor power level, and [2nd] for a LONGSCAN. Its radius is 1 sector,
   2 with sensors at ≥ 50 % power, and 3 with a sensor array fitted.
 
@@ -392,9 +404,10 @@ their total (setting it shares a total out by the facets' pools).
 - **Systems** ([window] in flight, when not in a fight; [←]/[→] switch to
   its **Cargo** tab, the hold): every part's alloy and health. Repair a
   part from the plates in the hold ([enter]), rebuild it in a better alloy
-  ([+]/[−] pick it, [2nd] builds; SHIPS.md, Alloys), or fit a hardpoint kit
-  ([alpha]) to add a slot to a section (near a station; it also takes plates
-  of the frame's alloy).
+  ([+]/[−] pick it, [2nd] builds; SHIPS.md, Alloys). Hardpoint kits are
+  fitted from the shipyard instead: in a docked refit, [alpha] picks the
+  section to add a slot to (it also takes plates of the frame's alloy; the
+  order joins this queue).
   Orders queue (up to 6) and run one at a time in the background: the pilot
   can close the screen and fly on, and the console says when each one
   starts, pauses and finishes. [stat] on a part opens its **stats**: hit

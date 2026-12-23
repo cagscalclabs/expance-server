@@ -2,9 +2,9 @@
 
 raster.py hands over what it would otherwise loop over in numpy: the
 supersampled grid of a mesh sprite (z-buffered triangles lit per sample,
-then the detail lines) or of a textured sphere. The GPU fills it and the
-pixels come back as floats; raster.py then box-filters, quantises and
-encodes them as before. The shaders follow raster.py's maths line for
+then the detail lines) or of a textured sphere. The GPU also box-filters
+the grid. Solid mesh batches share a readback and get a first palette
+lookup on the GPU. The CPU retains the exact median cut and RLE encoding. The shaders follow raster.py's maths line for
 line (in float32), so a sprite looks the same either way to the eye; a
 few edge pixels may differ.
 
@@ -16,6 +16,7 @@ just be the CPU again, so `open()` refuses one unless told otherwise.
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 import glob
 import logging
 import os
@@ -28,24 +29,40 @@ log = logging.getLogger("expance.gpu")
 MAX_GRID = 1024              # framebuffer side (sprites are at most 255 px x 2 supersampled)
 SOFTWARE = ("llvmpipe", "softpipe", "swrast", "software", "lavapipe")
 
-_MESH_VS = """
-#version 330
-uniform vec2 grid;              // framebuffer size in samples
-uniform vec2 zmap;              // depth -> NDC: z * zmap.x + zmap.y
-in vec3 pos;                    // grid x, y, depth
+MAX_VERTICES = 192
+MAX_FACES = 512
+
+# The cache key needs exact projected coordinates on the CPU. Index each
+# projected vertex once per model and scale by powers of two in the shader.
+_MESH_BODY = """
+uniform vec2 grid;
+uniform vec2 zmap;
+#ifdef INDEXED
+uniform vec3 projected[MAX_VERTICES];
+uniform float scale;
+in float vertex;
+#else
+in vec3 pos;
+#endif
 in vec3 nrm;
 in vec3 base;
-in vec2 mat;                    // spec, emit
+in vec2 mat;
 out vec3 v_n;
 flat out vec3 v_base;
 flat out vec2 v_mat;
 void main() {
+#ifdef INDEXED
+    vec3 pos = projected[int(vertex)];
+    pos.xy *= scale;
+#endif
     gl_Position = vec4(pos.xy / grid * 2.0 - 1.0, pos.z * zmap.x + zmap.y, 1.0);
     v_n = nrm;
     v_base = base;
     v_mat = mat;
 }
 """
+_MESH_VS = "#version 330\n" + _MESH_BODY
+_INDEXED_VS = f"#version 330\n#define INDEXED\n#define MAX_VERTICES {MAX_VERTICES}\n" + _MESH_BODY
 _MESH_FS = """
 #version 330
 uniform vec3 light;
@@ -83,13 +100,19 @@ flat in vec3 v_col;
 out vec4 color;
 void main() { color = vec4(v_col, 1.0); }
 """
-_RESOLVE_FS = """
-#version 330
+_RESOLVE_BODY = """
+#ifdef BATCH
+uniform usampler2D palette;
+uniform int offset_x;
+#endif
 uniform sampler2D src;          // the supersampled grid (alpha > 0.5: covered)
 uniform int f;
 out vec4 color;
 void main() {
     ivec2 o = ivec2(gl_FragCoord.xy) * f;
+#ifdef BATCH
+    o.x -= offset_x * f;
+#endif
     vec3 s = vec3(0.0);
     float n = 0.0;
     for (int j = 0; j < f; j++)
@@ -99,10 +122,22 @@ void main() {
             s += v.rgb * c;
             n += c;
         }
-    // raster._downsample: colour averaged over covered samples, alpha = coverage
-    color = vec4(n > 0.0 ? s / n : vec3(0.0), n / float(f * f));
+    vec3 rgb = n > 0.0 ? s / n : vec3(0.0);
+#ifdef BATCH
+    // Match Palette.nearest. Keep RGB for median cut and distance ties.
+    // Coverage (0..4) and the palette index fit exactly in one float.
+    ivec3 q = ivec3(roundEven(clamp(rgb, 0.0, 255.0))) >> 3;
+    int k = (q.r << 10) | (q.g << 5) | q.b;
+    float idx = float(texelFetch(palette, ivec2(k & 255, k >> 8), 0).r);
+    color = vec4(rgb, n + 8.0 * idx);
+#else
+    color = vec4(rgb, n / float(f * f));
+#endif
 }
 """
+_RESOLVE_FS = "#version 330\n" + _RESOLVE_BODY
+_BATCH_FS = "#version 330\n#define BATCH\n" + _RESOLVE_BODY
+
 _QUAD_VS = """
 #version 330
 in vec2 pos;
@@ -189,20 +224,47 @@ class Gpu:
         self.resolve_quad = ctx.vertex_array(self.resolve_prog, [(quad, "2f", "pos")])
         self.textures: dict[int, tuple[np.ndarray, object]] = {}
         self.no_lumps = ctx.texture((1, 1), 1, np.ones(1, np.float16).tobytes(), dtype="f2")
-        self._buffers: dict[str, object] = {}
+        self._buffers = {}
         ctx.enable(moderngl.PROGRAM_POINT_SIZE)
+        self.batching = False
+        try:
+            self._init_batches(quad)
+        except moderngl.Error as exc:
+            log.warning("Mesh batches unavailable (%s), using individual GPU draws", exc)
+        else:
+            self.batching = True
+
+    def _init_batches(self, quad):
+        ctx = self.ctx
+        self.models = OrderedDict()
+        self.indexed = ctx.program(vertex_shader=_INDEXED_VS, fragment_shader=_MESH_FS)
+        self.normals = ctx.buffer(reserve=MAX_FACES * 3 * 12, dynamic=True)
+        self.indices = ctx.buffer(reserve=MAX_FACES * 3 * 4, dynamic=True)
+        self.positions = np.zeros((MAX_VERTICES, 3), np.float32)
+        self.batch_prog = ctx.program(vertex_shader=_QUAD_VS, fragment_shader=_BATCH_FS)
+        self.batch_quad = ctx.vertex_array(self.batch_prog, [(quad, "2f", "pos")])
+        self.atlas = ctx.framebuffer(color_attachments=[ctx.renderbuffer((1024, 256), 4, dtype="f4")])
+        self.lut = ctx.texture((256, 128), 1, dtype="u1")
+        self.lut.filter = (self.mgl.NEAREST, self.mgl.NEAREST)
+        self.last_lut = None
+        self.readbacks = [None, None]
+        self.next_readback = 0
 
     # ------------------------------------------------------------ helpers
-    def _buffer(self, name: str, data: np.ndarray):
-        """A reusable vertex buffer (grown as needed)."""
-        raw = np.ascontiguousarray(data, np.float32).tobytes()
-        buf = self._buffers.get(name)
-        if buf is None or buf.size < len(raw):
-            if buf is not None:
-                buf.release()
-            buf = self._buffers[name] = self.ctx.buffer(reserve=max(len(raw), 4096) * 2)
-        buf.write(raw)
-        return buf
+    def _upload(self, name, data, program, layout, *attrs):
+        """A VAO stays valid until its backing buffer grows."""
+        pair = self._buffers.get(name)
+        if pair is None or pair[0].size < data.nbytes:
+            if pair is not None:
+                pair[1].release()
+                pair[0].release()
+            buf = self.ctx.buffer(reserve=max(data.nbytes, 4096) * 2)
+            vao = self.ctx.vertex_array(program, [(buf, layout, *attrs)])
+            self._buffers[name] = buf, vao
+        else:
+            buf, vao = pair
+        buf.write(data)
+        return vao
 
     def _resolve(self, W: int, H: int, f: int) -> tuple[np.ndarray, np.ndarray]:
         """Box-filter the f x supersampled W x H grid on the GPU and read
@@ -267,10 +329,8 @@ class Gpu:
                            ("hv", tuple(hv))):
                 self.mesh_prog[k].value = val
             ctx.depth_func = "<"
-            vao = ctx.vertex_array(self.mesh_prog, [(self._buffer("mesh", v), "3f 3f 3f 2f",
-                                                     "pos", "nrm", "base", "mat")])
+            vao = self._upload("mesh", v, self.mesh_prog, "3f 3f 3f 2f", "pos", "nrm", "base", "mat")
             vao.render(self.mgl.TRIANGLES, vertices=T * 3)
-            vao.release()
         if len(pts):
             p = np.empty((len(pts), 6), np.float32)
             p[:, 0:2] = pts[:, 0:2] + 1.0              # centre of the 2 x 2 square
@@ -279,12 +339,84 @@ class Gpu:
             self.line_prog["grid"].value = (W, H)
             self.line_prog["zmap"].value = zmap
             ctx.depth_func = "<="
-            vao = ctx.vertex_array(self.line_prog, [(self._buffer("line", p), "3f 3f",
-                                                     "pos", "col")])
+            vao = self._upload("line", p, self.line_prog, "3f 3f", "pos", "col")
             vao.render(self.mgl.POINTS, vertices=len(p))
-            vao.release()
         ctx.disable(self.mgl.DEPTH_TEST)
         return self._resolve(W, H, f)
+
+    @staticmethod
+    def fits(vertices, faces):
+        return vertices <= MAX_VERTICES and faces <= MAX_FACES
+
+    def indexed_mesh(self, key, faces, materials, shown, normals, scale,
+                     light, hv, lo, hi, W, H):
+        """Render one unclipped solid mesh into the supersampled scratch FBO."""
+        ctx, prog = self.ctx, self.indexed
+        pair = self.models.get(key)
+        if pair is None:
+            if len(self.models) >= 64:
+                _, (old, vao) = self.models.popitem(last=False)
+                vao.release()
+                old.release()
+            static = np.empty((len(faces), 3, 6), np.float32)
+            static[..., 0] = faces
+            static[..., 1:] = np.asarray([(*m.rgb, m.spec, m.emit) for m in materials()],
+                                         np.float32)[:, None, :]
+            buf = ctx.buffer(static)
+            vao = ctx.vertex_array(prog, [(buf, "1f 3f 2f", "vertex", "base", "mat"),
+                                          (self.normals, "3f", "nrm")], self.indices)
+            self.models[key] = buf, vao
+        else:
+            self.models.move_to_end(key)
+            _, vao = pair
+        prog["projected"].write(self.positions)
+        prog["scale"].value = scale
+        self.normals.write(np.ascontiguousarray(normals, np.float32))
+        self.indices.write(shown)
+        hi += (hi - lo) * 0.01 + 1e-3
+        prog["zmap"].value = (2.0 / (hi - lo), -1.0 - 2.0 * lo / (hi - lo))
+        prog["grid"].value = (W, H)
+        prog["light"].value = tuple(light)
+        prog["hv"].value = tuple(hv)
+        self.fbo.use()
+        ctx.viewport = (0, 0, W, H)
+        self.fbo.clear(depth=1.0, viewport=(0, 0, W, H))
+        ctx.enable(self.mgl.DEPTH_TEST)
+        ctx.depth_func = "<"
+        vao.render(self.mgl.TRIANGLES, vertices=shown.size)
+        ctx.disable(self.mgl.DEPTH_TEST)
+
+    def resolve_tile(self, x, w, h, lut):
+        """Resolve a mesh into one horizontal strip of up to four sprites."""
+        if self.last_lut is not lut:
+            self.lut.write(lut)
+            self.last_lut = lut
+        self.atlas.use()
+        self.ctx.viewport = (x, 0, w, h)
+        self.grid.use(0)
+        self.lut.use(1)
+        self.batch_prog["src"].value = 0
+        self.batch_prog["palette"].value = 1
+        self.batch_prog["f"].value = 2
+        self.batch_prog["offset_x"].value = x
+        self.batch_quad.render(self.mgl.TRIANGLE_STRIP)
+
+    def submit(self, width, height):
+        """Queue a pixel transfer. Consume it before submitting a third strip."""
+        slot = self.next_readback
+        self.next_readback ^= 1
+        buf = self.readbacks[slot]
+        size = width * height * 16
+        if buf is None or buf.size < size:
+            if buf is not None:
+                buf.release()
+            capacity = max(4096, 1 << (size - 1).bit_length())
+            buf = self.readbacks[slot] = self.ctx.buffer(reserve=capacity)
+        self.atlas.read_into(buf, viewport=(0, 0, width, height), components=4, dtype="f4")
+
+        def receive():
+            return np.frombuffer(buf.read(size), np.float32).reshape(height, width, 4)
+        return receive
 
     # ------------------------------------------------------------ spheres
     def sphere(self, gx0: int, gy0: int, step: float, cx: float, cy: float, r: float,

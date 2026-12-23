@@ -24,6 +24,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import functools
+import heapq
 import logging
 import itertools
 import json
@@ -42,6 +43,7 @@ from . import vec as V
 from . import view as VW
 from .policy import AssetPolicy
 from .sprites import SpriteCache
+from .spatial import MIN_ENTITIES, SpatialIndex
 from . import workshop as WS
 from . import stations as SN
 from . import panel as PN
@@ -246,6 +248,7 @@ VEX_DETECT = 60_000.0             # m: a Vex notices ships (not in warp) this cl
 # nobody sees one appear or freeze. Checked every VEX_WAKE_TICKS.
 VEX_WAKE_MARGIN = 1.25
 VEX_WAKE_TICKS = ticks(1.0)
+MIN_INDEXED_PILOTS = 8           # small crews use a direct scan
 VEX_FORGET = 120_000.0            # m: ... and loses interest in them beyond this
 VEX_ROAM_R = 40_000.0             # m: roaming waypoints around the post
 VEX_ROAM_SPEED = 400.0
@@ -352,6 +355,10 @@ GRAV_SHOW = 0.05                  # of the drive's tolerance
 GRAV_WARN = 0.90                  # this share or more: red, and a warning
 GRAV_REARM = 0.80                 # back under this: the warning may come again
 GRAV_WARN_S = 15.0                # s between warnings while it stays above
+COLLIDE_LEAD_S = 5.0              # warn this long before full braking could no longer stop short
+COLLIDE_REARM_S = 8.0             # clear again with this much in hand (or off the collision course)
+COLLIDE_HORIZON_S = 30.0          # unable to brake: warn this long before impact
+COLLIDE_WARN_S = 10.0             # s between warnings while it lasts
 
 
 def u8_angle(x: float, y: float) -> int:
@@ -484,6 +491,8 @@ class Ship:
     g_hold: float = 0.0     # m/s^2 its drive could hold against then (its tolerance)
     g_alarm: bool = False   # the gravity warning is on (until the pull eases, GRAV_REARM)
     g_warned: int = -10_000         # tick of its last gravity warning
+    collide: bool = False           # on course into a body, too fast to stop (STATUS COLLIDE)
+    c_warned: int = -10_000         # tick of its last collision warning
     heat_warned: int = -10_000      # tick of its last starlight warning
     heat_src: str = ""              # the star heating its hull lately, and when
     heat_at: int = -10_000
@@ -812,6 +821,8 @@ class Sim:
         self.dt = TICK
         self._acc = 0.0
         self.ships: dict[int, Ship] = {}
+        self._output_index: SpatialIndex | None = None
+        self._output_batch = False
         self.rockets: dict[int, Rocket] = {}
         self.bolts: dict[int, Bolt] = {}
         self.safe_warned: dict[int, int] = {}      # pid -> tick of the last warning
@@ -901,6 +912,9 @@ class Sim:
         key = (sx, sy, back)
         c = self._where.get(key)
         if c is None or c[0] != t:
+            # Keep the previous sample for orbital drag, including slower ticks.
+            if back == 0 and c is not None and t - c[0] == self.n:
+                self._where[sx, sy, self.n] = c
             c = self._where[key] = (t, self.galaxy.sector(sx, sy).positions(t * TICK))
         return c[1]
 
@@ -1320,6 +1334,54 @@ class Sim:
         text = (f"Gravity: {name} pulls you in! [graph]" if share >= 1.0
                 else f"Gravity: {name} at {share * 100:.0f}%. [graph]")
         self.send(s.id, P.Msg(Channel.ALERT, text))
+
+    def collision_ahead(self, s: Ship, info: SectorInfo) -> tuple[float, int] | None:
+        """(distance, body) where s's current velocity runs into the surface
+        of a planet, moon or star in its sector, or None."""
+        v = V.length(s.vel)
+        if v <= 0 or not info.massive:
+            return None
+        u = V.mul(s.vel, 1.0 / v)
+        where = self.where(s.sx, s.sy)
+        best = None
+        for i in info.massive:
+            r = info.bodies[i].radius
+            c = V.sub(where[i], s.pos)
+            along = V.dot(c, u)
+            if along <= 0:
+                continue                                  # behind (or moving away)
+            miss2 = V.dot(c, c) - along * along
+            if miss2 >= r * r:
+                continue                                  # passes it by
+            d = along - math.sqrt(r * r - miss2)
+            if d >= 0 and (best is None or d < best[0]):
+                best = (d, i)
+        return best
+
+    def _collision_warning(self, s: Ship, info: SectorInfo, a: float | None) -> None:
+        """A pilot on course into a body is told (ALERT, and STATUS COLLIDE)
+        COLLIDE_LEAD_S before full braking could no longer stop short of it
+        (with no drive to brake, `a` None: COLLIDE_HORIZON_S before impact),
+        again every COLLIDE_WARN_S while it lasts. Not on an autopilot course
+        to a place or an intercept: that slows down near surfaces itself."""
+        c = s.course
+        hit = None if (s.warp or s.docked is not None or s.orbit is not None or s.destroyed
+                       or (c is not None and not c.follow and not c.manual)) \
+            else self.collision_ahead(s, info)
+        v = s.speed
+        if hit is not None:
+            spare = (hit[0] - stop_distance(v, a)) if a is not None \
+                else hit[0] - v * (COLLIDE_HORIZON_S - COLLIDE_LEAD_S)
+        if hit is None or spare > v * COLLIDE_REARM_S:
+            s.collide = False
+            return
+        if spare > v * COLLIDE_LEAD_S:
+            return                                        # between: it stays as it was
+        if s.collide and self.ticks - s.c_warned < ticks(COLLIDE_WARN_S):
+            return
+        s.collide, s.c_warned = True, self.ticks
+        self.send(s.id, P.Msg(Channel.ALERT,
+                              f"Collision: {body_name(info, hit[1])} ahead! Slow down."))
 
     def star_stop(self, b: SBody) -> float:
         """How close the autopilot takes a ship to a star (or a black hole),
@@ -2734,8 +2796,18 @@ class Sim:
             int((StatusFlags2.BLACKOUT if s.blackout else 0)
                 | (StatusFlags2.SALVO if any(w.salvo > 0 for w in s.weapons) else 0)
                 | (StatusFlags2.ENGAGED if s.course is not None and s.course.follow else 0)
+                | (StatusFlags2.COLLIDE if s.collide else 0)
                 | (s.combat_mode << P.MODE_SHIFT)),
-            *self._grav_status(s))
+            *self._grav_status(s), *self._patrol_status(st))
+
+    @staticmethod
+    def _patrol_status(st: PlayerState | None) -> tuple[int, int, int, int, int]:
+        """STATUS (patrol_sx, patrol_sy, patrol_body, patrol_done,
+        patrol_need): the pilot's patrol mission; body 0xFF without one."""
+        m = st.mission if st else None
+        if m is None:
+            return 0, 0, 0xFF, 0, 0
+        return m.sector[0], m.sector[1], m.body, min(255, m.progress), min(255, m.required)
 
     def _grav_status(self, s: Ship) -> tuple[int, int, int]:
         """STATUS (grav, grav_dir, grav_flat): the pull as a percentage of
@@ -2851,6 +2923,9 @@ class Sim:
         bodies.sort(key=lambda x: x[0])
         nround = min(MAX_RESERVED_BODIES, sum(1 for x in bodies if x[3].kind in ROUND_BODIES))
         dl.reserve(BODY_RESERVE[0] * nround, BODY_RESERVE[1] * nround)
+        gpu = R._gpu_ctx() if viewer is not None else None
+        if gpu is not None and gpu.batching:
+            dl.meshes = R.MeshBatch(gpu, dl.palette)
         # 3. own ship in third person
         h = s.hull
         own_at = len(dl.prims)
@@ -2860,10 +2935,11 @@ class Sim:
                           [sec.heat for sec in h.sections], [sec.structure for sec in h.sections],
                           thrust=self._target_speed(s) > 1.0, tick=self.anim, min_px=0.0,
                           texture=tex, obj=("ship", s.id))
+        dl.flush_meshes()
         own_n = len(dl.prims) - own_at
         # 4. other ships, nearest first
         others = []
-        for o in self.ships.values():
+        for o in self._visible_candidates(s, DRAW_SHIP_RANGE):
             if o is s or not o.in_space or not self.near(s, o.sx, o.sy):
                 continue
             r = self.rel(s, o)
@@ -2884,6 +2960,8 @@ class Sim:
                           thrust=self._target_speed(o) > 1.0, tick=self.anim, texture=tex,
                           obj=("ship", o.id),
                           grow_to=SHIP_MIN_PX if d <= SHIP_GROW_RANGE else 0.0)
+        dl.flush_meshes()
+        dl.meshes = None
         # 5. static bodies of this sector and its neighbours, nearest first;
         # each sun/planet/nebula gets back the room held for it above
         for _, info, i, b, r in bodies:
@@ -2983,38 +3061,60 @@ class Sim:
             dl.disc(p[0], p[1], max(3.0, disc * 0.6), Color.RED, ring=True)
             dl.disc(p[0], p[1], max(2.0, rad * 2.6), Color.SPACE)
 
+    def begin_output(self) -> None:
+        """Share a position snapshot across contacts or views of a settled tick."""
+        self._output_batch = len(self.ships) >= MIN_ENTITIES
+        self._output_index = None
+
+    def end_output(self) -> None:
+        self._output_batch = False
+        self._output_index = None
+
+    def _visible_candidates(self, s: Ship, reach: float):
+        if not self._output_batch:
+            return self.ships.values()
+        if self._output_index is None:
+            self._output_index = SpatialIndex(self.ships.values())
+        return self._output_index.query(s, reach)
+
     def contacts_msg(self, pid: int) -> P.Contacts:
         s = self.ships[pid]
-        cands: list[tuple[float, P.Contact]] = []
+        cands = []
         rng = self.sensor_range(s)
         ships = self.detect_range(s)
 
-        def contact(cid: int, kind: int, rel: V.Vec, d: float, hull: int) -> P.Contact:
-            rx, ry, rz = VW.radar(rel, s.frame, RADAR_RANGE)
-            return P.Contact(cid, kind, rx, ry, rz, u32(d), u8_angle(rel[0], rel[1]), hull)
-
         if not s.destroyed:
-            for o in self.ships.values():
+            for o in self._visible_candidates(s, max(ships, TARGET_RANGE)):
                 if o is s or not o.in_space or not self.near(s, o.sx, o.sy):
                     continue
                 rel = self.rel(s, o)
                 d = V.length(rel)
                 if d <= ships or o.id == s.target and d <= TARGET_RANGE:
-                    cands.append((d, contact(o.id, self.disposition(s, o), rel, d,
-                                             int(round(o.hull.integrity * 100)))))
+                    cands.append((d, o.id, None, rel, o))
             for r in self.rockets.values():
                 if not self.near(s, r.sx, r.sy):
                     continue
                 rel = self.rel(s, r)
                 d = V.length(rel)
                 if d <= min(rng, RADAR_RANGE):
-                    cands.append((d, contact(r.id, ContactKind.ROCKET, rel, d, 0)))
+                    cands.append((d, r.id, ContactKind.ROCKET, rel, None))
             info = self.galaxy.sector(s.sx, s.sy)
             for k, b in info.stations():
                 rel = self.rel_to(s, s.sx, s.sy, self.body_pos(info, k))
-                cands.append((-1.0, contact(0, ContactKind.STATION, rel, V.length(rel), 100)))
-        cands.sort(key=lambda c: c[0])
-        return P.Contacts([c for _, c in cands[:P.MAX_CONTACTS]])
+                cands.append((-1.0, 0, ContactKind.STATION, rel, None))
+
+        # Stable selection keeps stations first and equal ranges in encounter order.
+        contacts = []
+        for d, cid, kind, rel, ship in heapq.nsmallest(P.MAX_CONTACTS, cands, key=lambda c: c[0]):
+            hull = 100 if kind == ContactKind.STATION else 0
+            if ship is not None:
+                kind = self.disposition(s, ship)
+                hull = int(round(ship.hull.integrity * 100))
+            elif kind == ContactKind.STATION:
+                d = V.length(rel)
+            rx, ry, rz = VW.radar(rel, s.frame, RADAR_RANGE)
+            contacts.append(P.Contact(cid, kind, rx, ry, rz, u32(d), u8_angle(rel[0], rel[1]), hull))
+        return P.Contacts(contacts)
 
     # --------------------------------------------------------------- step
     def step(self) -> None:
@@ -3037,15 +3137,26 @@ class Sim:
         near = self.near_occupied()
         if self.every(VEX_WAKE_TICKS):
             self._wake_vex()
+        pilots = None
         for s in list(self.ships.values()):
             if s.id not in self.ships:
                 continue
             if s.is_player:
                 self._step_player(s)
+                pilots = None  # player positions may have changed
             elif s.kind == STARBASE:
                 SN.step(self, s)
             elif (s.awake or s.training) and (s.sx, s.sy) in near:
-                self._step_vex(s)
+                if s.training or s.practice or len(self.players) < MIN_INDEXED_PILOTS:
+                    self._step_vex(s)
+                else:
+                    # Ordinary Vex share the same safe-zone exclusions until
+                    # the next pilot moves. Practice and training ignore them.
+                    if pilots is None:
+                        pilots = SpatialIndex(p for pid in self.players
+                                              if (p := self.ships.get(pid)) is not None
+                                              and p.in_space and not p.warp and not self.in_safe_zone(p))
+                    self._step_vex(s, pilots)
             else:
                 continue
             if s.id in self.ships and not s.destroyed and s.docked is None \
@@ -3185,13 +3296,14 @@ class Sim:
                 if cut is not None:
                     self._well_drop(s, was, cut)
             else:                                         # into a planet or a star?
-                cut = self._first_sphere(s.sx, s.sy, was, s.pos,
-                                         tuple(b.radius for b in info.bodies))
+                cut = self._first_sphere(s.sx, s.sy, was, s.pos, info.radii)
                 if cut is not None:
                     hit = cut[1]
         if hit is not None and not s.destroyed:
             self._crash(s, hit)
             return
+        if s.is_player:
+            self._collision_warning(s, info, self._accel(s) * drive if powered else None)
         changed, rim = self._wrap(s)
         if s.is_player:
             if changed:
@@ -3538,16 +3650,17 @@ class Sim:
     # leaves that ship alone for a while. Shooting at a Vex makes it, and its
     # mates nearby, hostile at once. A hostile Vex dogfights (below) until
     # the ship is out of VEX_FORGET range, docked, in warp or destroyed.
-    def _step_vex(self, v: Ship) -> None:
+    def _step_vex(self, v: Ship, pilots: SpatialIndex | None = None) -> None:
         if v.destroyed:
             return
         self._step_power(v)
         self._reload(v)
         seen: list[tuple[float, Ship]] = []
-        for pid in self.players:
+        pids = (p.id for p in pilots.query(v, VEX_FORGET)) if pilots is not None else self.players
+        for pid in pids:
             p = self.ships.get(pid)
             if p is not None and p.in_space and not p.warp and self.near(v, p.sx, p.sy) \
-                    and (v.training or v.practice or not self.in_safe_zone(p)):
+                    and (pilots is not None or v.training or v.practice or not self.in_safe_zone(p)):
                 d = self.dist(v, p)
                 if d <= VEX_FORGET:
                     seen.append((d, p))
@@ -4348,6 +4461,10 @@ class Sim:
         return A.launch_round(self, s, section, arc, spec)
 
     def _step_rockets(self) -> None:
+        targets = None
+        if len(self.rockets) > 1 and len(self.ships) >= MIN_ENTITIES:
+            targets = SpatialIndex(self.ships.values())
+            max_radius = max(o.radius for o in targets.items)
         for r in list(self.rockets.values()):
             t = self.ships.get(r.target)
             fwd = V.norm(V.sub(r.vel, r.base_vel))
@@ -4366,14 +4483,25 @@ class Sim:
             if self.every(TRAIL_EVERY) or not r.trail:
                 r.trail = (r.trail + [(r.sx, r.sy, p0)])[-ROCKET_TRAIL:]
             step = V.mul(r.vel, self.dt)
+            dx, dy, dz = abs(step[0]), abs(step[1]), abs(step[2])
             r.ttl -= self.n
             hit = None
-            for o in self.ships.values():
+            candidates = self.ships.values()
+            if targets is not None:
+                candidates = targets.query(r, V.length(step) + max_radius + r.spec.fuse)
+            for o in candidates:
                 if (o.id == r.owner or not self._hostile_kind(r.faction, o)
                         or not o.in_space or not self.near(r, o.sx, o.sy)):
                     continue
                 # in the rocket's frame: segment 0 -> step against the ship
-                if _seg_dist(self.rel(r, o), V.ZERO, step) <= o.radius + r.spec.fuse:
+                rel = self.rel(r, o)
+                radius = o.radius + r.spec.fuse
+                # Reject ships outside the swept bounds before projecting
+                # onto the segment. Keep the exact test at the boundary.
+                if (abs(rel[0]) - dx > radius or abs(rel[1]) - dy > radius
+                        or abs(rel[2]) - dz > radius):
+                    continue
+                if _seg_dist(rel, V.ZERO, step) <= radius:
                     hit = o
                     break
             r.pos = V.add(p0, step)
@@ -4381,6 +4509,8 @@ class Sim:
                 del self.rockets[r.id]
                 rep = r.spec.hit(self, hit, V.mul(self.rel(r, hit), -1.0), r.spec, 1.0, r.owner,
                                  r.name)
+                # Damage may remove ships or spawn replacements.
+                targets = None
                 self._effect(r.sx, r.sy, r.pos, FX.BLAST, r.spec.blast, rep, hit.vel, hit.id)
                 continue
             self._wrap(r)

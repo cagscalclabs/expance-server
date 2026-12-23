@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.22
+# ExpanCE wire protocol, version 1.23
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -36,6 +36,7 @@ here and lands in both repos together.
 | 1.20 | Moving bodies and gravity: bodies orbit, so SECTOR is also resent every 30 s with their current positions (the list and its order do not change); body kind 6 black hole; EVENT 8 (dropped out of warp) reason 5, a gravity well |
 | 1.21 | Station screens the server lays out: PANEL (0xA8) and PANEL_OP (0x1B), replacing MARKET / TRADE on the client (both stay on the server); player stations: CONTACTS kind 8, and finished ones listed in SECTOR after the bodies (the list can change); EVENT 8 reason 6, star heat; the tick rate may drop under load (WELCOME `tick_rate` is the current rate) |
 | 1.22 | Gravity on the sensors: STATUS `grav`, `grav_dir`, `grav_flat` after `flags2`; one weapon may go aft |
+| 1.23 | The patrol mission on the sensors: STATUS `patrol_sx`, `patrol_sy`, `patrol_body`, `patrol_done`, `patrol_need` after `grav_flat`; collision warnings: STATUS `flags2` 0x20 |
 
 ## Transport
 
@@ -86,7 +87,7 @@ Trailing bytes after a known message's fields are ignored.
 
 | type | name   | payload |
 |------|--------|---------|
-| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=22), `str name` (1–16 chars), `u8 n` (0 or 8), `n` bytes session ID: the saved sign-in this client holds for this server, or none (below) |
+| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=23), `str name` (1–16 chars), `u8 n` (0 or 8), `n` bytes session ID: the saved sign-in this client holds for this server, or none (below) |
 | 0x02 | PING   | `u16 token` |
 | 0x03 | BYE    | — |
 | 0x04 | PROOF  | `32 bytes mac`: the answer to CHALLENGE (below) |
@@ -526,13 +527,33 @@ u8    target_hull   // 0..100
 u32   credits
 u8    flags2        // 0x01 power failure (everything down, below), 0x02 a fire-at-will
                     // volley is under way, 0x04 engaged (ACTION 2), bits 3-4 the
-                    // combat mode (0 ATK Z80, 1 ATK eZ80, 2 DEFENSE)
+                    // combat mode (0 ATK Z80, 1 ATK eZ80, 2 DEFENSE), 0x20 on
+                    // course into a planet, moon or star (1.23: Collision, below)
 u8    grav          // the pull on the ship as a % of what its drive can hold
                     // against (1.22): 0 = no meaningful gravity (also in warp,
                     // docked or in orbit), 255 = 255 % or more (or no drive)
 u8    grav_dir      // its chart angle, as `heading`
 u8    grav_flat     // 0..100: how much of the pull lies in the chart's plane
+u8    patrol_sx     // the pilot's patrol mission (1.23): its sector,
+u8    patrol_sy
+u8    patrol_body   // the body index there (as in SECTOR); 0xFF = no patrol
+u8    patrol_done   // Vex destroyed for it so far
+u8    patrol_need   // of how many
 ```
+
+**Collision** (1.23). `flags2` 0x20 is set while the ship's velocity
+runs into the surface of a planet, moon or star and full braking would
+stop it short of that with less than 5 s in hand (with no drive to brake:
+less than 30 s to impact); it clears with 8 s in hand or off that course.
+Not on an autopilot course to a place or an intercept (the autopilot slows
+near surfaces itself). The client shows "Collision!" on the HUD; the
+server also sends an ALERT ("Collision: Earth ahead! Slow down."), again
+every 10 s while it lasts.
+
+**Patrol** (1.23). The orders still come as a MESSAGE on channel 1; these
+fields keep the chart's sensor panel showing the current patrol ("Patrol
+0/2 Mars", or the sector when it is elsewhere) and its body marked in the
+body list, until it is done (`patrol_body` back to 0xFF).
 
 **Gravity** (1.22). The client draws a line on the chart from the ship
 toward the pull (`grav_dir`; shorter as less of it lies in the chart's
