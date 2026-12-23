@@ -412,7 +412,7 @@ credited to that part: switching jobs never loses it.
 ### Repair
 
 Docked at a Waypoint station ([y=] within the ring + 600 m; the ship slows
-to 30 m/s first): 2 % of everything per tick, capacitor and shields refilled. Ammo is
+to 30 m/s first): 20 % of everything a second, capacitor and shields refilled. Ammo is
 bought, not refilled.
 Respawn after 3 s at the nearest station with a fully repaired ship, free.
 

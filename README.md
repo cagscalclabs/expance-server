@@ -30,7 +30,8 @@ expance_server/
   gpu.py        sprite rasterising on the GPU (OpenGL 3.3 shaders, headless)
   accel.py      numba-compiled rasteriser and encoder (no GPU)
   defaults.py   the default art set (palette, ships, station, planets...), CC0
-  sim.py        10 Hz simulation: flight, warp, autopilot, power, weapons, docking, orbit,
+  clock.py      the game clock: 16 ticks/s, seconds to ticks and per-second chances
+  sim.py        16 Hz simulation: flight, warp, autopilot, power, weapons, docking, orbit,
                 Vex AI, missions, credits, client assets
   store.py      per-pilot records: saved design + credits (JSON file)
   policy.py     takedown strikes / repeat-infringer records + operator CLI

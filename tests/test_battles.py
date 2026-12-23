@@ -43,9 +43,9 @@ def stage(seed=11, nvex=2, practice=False):
     return sim, pid, s, vs
 
 
-def fight(sim, pid, s, vs, rec, ticks=3000, done=None):
+def fight(sim, pid, s, vs, rec, ticks=S.ticks(300), done=None):
     for i in range(ticks):
-        if i % 10 == 0:
+        if i % S.ticks(1) == 0:
             foes = [x for x in vs if x.id in sim.ships and not x.destroyed]
             if foes and s.target not in [f.id for f in foes]:
                 sim.set_target(pid, foes[0].id, follow=True)
@@ -63,7 +63,7 @@ def fight(sim, pid, s, vs, rec, ticks=3000, done=None):
 def recording(tmp_path_factory):
     d = tmp_path_factory.mktemp("rec")
     done = []
-    sim, pid, s, vs = stage()
+    sim, pid, s, vs = stage(seed=8)              # both Vex shot down, then quiet
     rec = B.Recorder(d, done.append, "alpha", clock=lambda: 1_800_000_000)
     fight(sim, pid, s, vs, rec, done=done)
     assert rec.offers and not done                 # offered, not filmed until asked for
@@ -247,7 +247,7 @@ def test_camera_moves_and_never_jumps(recording):
     rec = BF.load(str(recording))
     fps = 30
     eye, look, shots = BF.plan(rec, fps)
-    assert len(eye) == (rec.n - 1) * 3 + 1 and np.isfinite(eye).all() and np.isfinite(look).all()
+    assert len(eye) == int((rec.n - 1) * BF.TICK_S * fps) + 1 and np.isfinite(eye).all() and np.isfinite(look).all()
     assert rec.names[BF.pick_hero(rec).id] == "A"
     step = np.linalg.norm(np.diff(eye, axis=0), axis=1)
     top = max(float(np.linalg.norm(BF._velocity(t, k))) for t in rec.tracks.values()
@@ -264,9 +264,10 @@ def test_the_pilot_is_close_and_the_engaged_hostile_beyond(recording):
     out beyond it."""
     rec = BF.load(str(recording))
     eye, look, shots = BF.plan(rec, 30)
+    per_frame = 1.0 / (BF.TICK_S * 30)              # ticks a frame
     n = close = foe_n = foe_in = beyond = 0
     for i in range(0, len(eye), 3):
-        tau = i / 3
+        tau = i * per_frame
         pair = shots[i]
         assert pair is not None
         ps = BF.sample_track(rec.tracks[pair[0]], tau)
@@ -293,12 +294,14 @@ def test_every_kill_by_the_pilot_is_in_the_picture(recording):
     eye, look, shots = BF.plan(rec, 30)
     kills = [k for k in BF.find_kills(rec) if k.killer is not None and k.killer.team == 0]
     assert kills
+    per_tick = BF.TICK_S * 30                       # frames a tick
     for k in kills:
-        i = min(len(eye) - 1, k.death * 3)
+        i = min(len(eye) - 1, round(k.death * per_tick))
         assert shots[i] == (k.killer.id, k.victim.id)
-        before = BF.sample_track(k.victim, k.death - 1)[0]
-        assert _seen(eye[i - 3], look[i - 3], before)
-        assert all(_seen(eye[j], look[j], k.pos + k.vel * (j / 3 - k.death) * BF.TICK_S)
+        b = i - round(per_tick)                     # a tick before
+        before = BF.sample_track(k.victim, b / per_tick)[0]
+        assert _seen(eye[b], look[b], before)
+        assert all(_seen(eye[j], look[j], k.pos + k.vel * (j / per_tick - k.death) * BF.TICK_S)
                    for j in range(i, min(len(eye), i + 30)))
 
 
@@ -617,7 +620,8 @@ def test_a_whole_film(recording, tmp_path):
     assert video.stat().st_size > 1000 and poster.read_bytes()[:2] == b"\xff\xd8"
     assert meta["id"] == recording.name[:16] and meta["pilots"] == ["A"]
     assert meta["title"] == "Sector 128,128, near Waypoint" and meta["kills"] >= 1
-    assert meta["seconds"] == pytest.approx(BF.load(str(recording)).n / 10, abs=0.2)
+    rec = BF.load(str(recording))
+    assert meta["seconds"] == pytest.approx(rec.n * BF.TICK_S, abs=0.2)
     probe = shutil.which("ffprobe")
     if probe:
         import subprocess

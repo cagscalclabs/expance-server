@@ -46,11 +46,10 @@ def test_a_worker_renders_the_same_views_as_the_main_process():
                     sim.step()
                     pool.publish(sim)
                 # steering between ticks: the worker gets the turned frame too
-                sim.set_input(pid, k, Controls.YAW_RIGHT if k % 2 else Controls.FIRE, at=0.03 * (k % 3))
-                ahead = 0.03 * (k % 3) + 0.01
-                assert pool.request(sim, pid, 100 + k, ahead)
+                sim.set_input(pid, k, Controls.YAW_RIGHT if k % 2 else Controls.FIRE, at=0.02 * (k % 3))
+                assert pool.request(sim, pid, 100 + k)
                 expected.append(b"".join(P.encode(m)
-                                         for m in sim.view_msgs(pid, ahead, 100 + k)))
+                                         for m in sim.view_msgs(pid, 100 + k)))
                 while len(got) <= k:          # one at a time (MAX_PENDING)
                     await asyncio.sleep(0.01)
             assert [g[2] for g in got] == [100 + k for k in range(12)]
@@ -83,7 +82,7 @@ def test_the_server_plays_with_render_workers():
             ticks = server.sim.ticks - t0
             assert server.pool is not None and server.pool.rendered > 0
             assert sprites > 0
-            assert len(views) >= 1.6 * ticks * 0.9
+            assert len(views) >= ticks * 0.9                    # a view every tick
             assert all((b - a) & 0xFFFF < 0x8000 for a, b in zip(views, views[1:]))  # in order
         finally:
             await server.stop()

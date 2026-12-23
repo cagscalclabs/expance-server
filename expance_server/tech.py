@@ -32,6 +32,7 @@ from enum import IntEnum
 from typing import Callable, ClassVar
 
 from . import actions as A
+from .clock import fticks, seconds, ticks
 
 C = 299_792_458.0             # m/s
 
@@ -339,7 +340,7 @@ class Mount(Tech):
 class Emitter(Mount):
     """An energy weapon: each shot is a charge from the capacitor, flown as
     a bolt that `hit` applies to whatever it strikes."""
-    cooldown: float = 5.0               # ticks between shots (fractions carry over)
+    cooldown: float = fticks(0.5)       # ticks between shots (fractions carry over)
     energy: float = 4.0                 # PU a shot (from the capacitor)
     damage: float = 20.0                # inside `full`
     damage_far: float = 8.0             # at `range` (linear in between)
@@ -369,7 +370,7 @@ class Emitter(Mount):
         return [("Family", FAMILY_NAMES[self.family]),
                 ("Damage", f"{self.damage:.0f}-{self.damage_far:.0f}"),
                 ("Range", f"{_fmt_m(self.full)}-{_fmt_m(self.range)}"),
-                ("Cooldown", f"{self.cooldown / 10:.1f} s"), ("Energy", f"{self.energy:.1f} PU"),
+                ("Cooldown", f"{seconds(self.cooldown):.1f} s"), ("Energy", f"{self.energy:.1f} PU"),
                 ("Arc", f"{self.arc:.0f} deg"), ("Volley", f"{self.bank} shots")]
 
 
@@ -378,14 +379,14 @@ class Launcher(Mount):
     """A launcher: fires rounds of its family (Munition) from a magazine
     that reloads one round at a time from the hold."""
     mag: int = 4                        # rounds ready
-    reload: int = 30                    # ticks per round brought up from the hold
-    cooldown: float = 15.0              # ticks between launches
+    reload: int = ticks(3.0)            # ticks per round brought up from the hold
+    cooldown: float = fticks(1.5)       # ticks between launches
     BOOST: ClassVar = {StatId.MAGAZINE: (("mag",), True), StatId.RELOAD: (("reload",), True)}
 
     def lines(self):
         return [("Family", FAMILY_NAMES[self.family]), ("Magazine", f"{self.mag} rounds"),
-                ("Reload", f"{self.reload / 10:.1f} s/round"),
-                ("Cooldown", f"{self.cooldown / 10:.1f} s"), ("Arc", f"{self.arc:.0f} deg")]
+                ("Reload", f"{seconds(self.reload):.1f} s/round"),
+                ("Cooldown", f"{seconds(self.cooldown):.1f} s"), ("Arc", f"{self.arc:.0f} deg")]
 
 
 @dataclass(frozen=True)

@@ -26,7 +26,7 @@ zero structure is *breached*: its modules are lost, and any further damage
 there goes into the keel. The ship is destroyed when the keel reaches zero
 or the bridge is lost. A destroyed Cargo hold carrying ammo detonates.
 
-All numbers are per tick at 10 ticks/s unless noted.
+Rates are per second (applied a tick at a time, x TICK) unless noted.
 """
 from __future__ import annotations
 
@@ -35,9 +35,8 @@ from dataclasses import dataclass, field
 
 from .ships import (ALLOYS, FRAMES, NSECT, PARTS, Alloy, Design,
                     ADJACENT_PAIRS, PartId, Section, Stats, adjacent, derive, resist)
+from .clock import TICK
 from .tech import Tech
-
-TICK = 0.1
 
 HEAT_LIMIT = 100.0            # above this a section overheats
 HEAT_MAX = 250.0

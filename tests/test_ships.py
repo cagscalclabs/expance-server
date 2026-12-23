@@ -2,6 +2,7 @@
 import pytest
 
 from expance_server import ships as SH
+from expance_server.clock import seconds, ticks
 from expance_server.ships import FrameId, PartId as P, Section
 
 
@@ -165,4 +166,4 @@ def test_weapon_blurbs_match_their_stats():
     for pid, l in SH.LAUNCHERS.items():
         b = SH.PARTS[pid].blurb
         assert str(l.mag) in b or "1 per" in b, b
-        assert f"{l.reload / 10:g}s" in b or (l.reload == 10 and "1 per s" in b), b
+        assert f"{seconds(l.reload):g}s" in b or (l.reload == ticks(1) and "1 per s" in b), b

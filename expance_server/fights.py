@@ -7,7 +7,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-FIGHT_QUIET = 100            # ticks (10 s) without a shot or a hit: the fight is over
+from .clock import ticks
+
+FIGHT_QUIET = ticks(10)      # 10 s without a shot or a hit: the fight is over
 
 
 @dataclass

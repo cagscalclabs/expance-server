@@ -5,6 +5,7 @@ import math
 import pytest
 
 from expance_server import defaults as DF
+from expance_server.clock import TICK, ticks
 from expance_server import fx as FX
 from expance_server import protocol as P
 from expance_server import ships as SH
@@ -89,7 +90,8 @@ def textures(sim, pid, view):
 
 
 def run(sim, n):
-    for _ in range(n):
+    """n ticks (a fraction rounds up): ticks(seconds) for a time."""
+    for _ in range(math.ceil(n)):
         sim.step()
 
 
@@ -215,7 +217,7 @@ def test_turn_rates_and_axes(world):
     pid, s = pilot(world)
     f0 = s.frame.fwd
     world.set_input(pid, 1, Controls.YAW_RIGHT)
-    run(world, 10)                              # 1 s at the design turn rate
+    run(world, ticks(1.0))                      # 1 s at the design turn rate
     assert math.degrees(V.angle_between(f0, s.frame.fwd)) == pytest.approx(
         s.hull.stats.turn, rel=1e-3)
     u0 = s.frame.up
@@ -234,7 +236,7 @@ def test_losing_rcs_slows_turning(world):
     rcs.hp = 0
     f0 = s.frame.fwd
     world.set_input(pid, 1, Controls.YAW_LEFT)
-    run(world, 10)
+    run(world, ticks(1.0))
     assert math.degrees(V.angle_between(f0, s.frame.fwd)) == pytest.approx(SH.BASE_TURN, rel=1e-3)
 
 
@@ -256,7 +258,7 @@ def test_sector_crossing_is_seamless(world):
     s.set_speed = 100.0
     run(world, 2)
     assert (s.sx, s.sy) == (HOME[0] + 1, HOME[1])
-    assert s.pos[0] == pytest.approx(-SECTOR_HALF + 15.0, abs=0.5)
+    assert s.pos[0] == pytest.approx(-SECTOR_HALF + 100.0 * 2 * TICK - 5.0, abs=0.5)
     assert s.speed == pytest.approx(100.0)
     msgs = world.drain(pid)
     assert events(msgs, EventKind.SECTOR_ENTERED)[0].a == ((HOME[0] + 1) << 8) | HOME[1]
@@ -920,7 +922,7 @@ def test_docking_repairs_and_restocks(world):
     assert s.docked is not None
     assert events(world.drain(pid), EventKind.DOCKED)
     assert world.status_msg(pid).flags & StatusFlags.DOCKED
-    run(world, 60)
+    run(world, ticks(6.0))
     assert s.hull.sections[Section.AFT].structure == 40
     assert pod.mag == 0                     # no free rearm: buy rockets (TRADE)
     assert s.capacitor == s.hull.stats.capacitor
@@ -1004,7 +1006,7 @@ def test_orbit_a_planet(world):
     assert world.status_msg(pid).flags & StatusFlags.ORBIT
     assert any(t.startswith("Orbit: Planet 1, ") for t in texts(world.drain(pid)))
     start = s.pos
-    run(world, 100)                           # 10 s: a short arc at constant height
+    run(world, ticks(10.0))                   # a short arc at constant height
     assert V.dist(s.pos, b.pos) == pytest.approx(o.radius, rel=1e-6)
     assert V.dist(s.pos, start) == pytest.approx(o.speed * 10.0, rel=0.01)
     assert s.speed == pytest.approx(o.speed)

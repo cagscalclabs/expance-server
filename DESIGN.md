@@ -319,7 +319,7 @@ One key, [y=] (ACTION 9), and the pilot decides; nothing docks by itself.
   goes to 0 and the course is cancelled; at ≤ 30 m/s the ship docks at once
   (EVENT docked), otherwise it slows ("Docking: slowing down.") and docks
   when it gets there. Throttle, a course, warp or drifting out of range
-  cancels the request. Weapons fire does not undock a ship. Docked ships repair 2 % per tick and get their
+  cancels the request. Weapons fire does not undock a ship. Docked ships repair 20 % a second and get their
   capacitor and shields back. Ammo is bought: TRADE buys or sells items for
   the cargo hold and the station answers with MARKET (on the client, [y=]
   while docked opens the Supplies screen). [+] undocks.
@@ -487,11 +487,11 @@ pilots, Vex count, kills).
 
 ## Network cadence
 
-10 ticks/s simulation. VIEW 16 times a second on an even 1/16 s grid,
-flow-controlled by VIEW_ACK (at most 3 in flight), so the calculator gets
-as many frames as it can draw and the picture is never stale. A view
-between ticks is the world moved on along its velocities, with the pilot's
-ship turned by the controls held then (fresher than the tick). Steering
+16 ticks/s simulation (clock.py: every duration, rate and chance in the
+game is written in seconds and converted to ticks there), and one VIEW
+per tick, flow-controlled by VIEW_ACK (at most 3 in flight), so the
+calculator gets as many frames as it can draw and the picture is never
+stale. Each VIEW shows the world as that tick left it. Steering
 replays the pilot's own key timeline (Sim.set_input): an INPUT's controls
 turn the ship from the moment it arrives, and the next INPUT's client
 timestamp says how long the pilot really held them, so the server turns
@@ -503,17 +503,18 @@ extra turning. The VIEW carries the turn rate, which primitives are the
 own ship, and the INPUT it reflects with how long that INPUT's controls
 had turned the ship (`in_seq`, `in_age`); the client knows its own
 orientation when it sent that INPUT, so it pans the last view by exactly
-how far it has turned beyond what the view shows (turn prediction). Clients get 16 VIEWs a second unless the container is short of memory or
+how far it has turned beyond what the view shows (turn prediction). Clients get 16 VIEWs a second (one a
+tick) unless the container is short of memory or
 CPU. The higher of the two (shares of its memory limit and CPU quota; CPU
 averaged over about 5 s, read from the container's own cgroup once a
 second) sets the rate:
 
 | load | VIEWs a second | back up below |
 |---|---|---|
-| under 80 % | 16 | |
-| 80 % | 8 | 75 % |
-| 90 % | 4 | 85 % |
-| 95 % | 1 | 90 % |
+| under 80 % | 16 (every tick) | |
+| 80 % | 8 (every 2nd) | 75 % |
+| 90 % | 4 (every 4th) | 85 % |
+| 95 % | 1 (every 16th) | 90 % |
 
 The rate drops at once to the lowest step the load reaches and climbs back
 one step per reading (once a second), each when the load is 5 % under that
@@ -523,8 +524,7 @@ Views are rendered on the other CPU cores (render_pool.py): worker
 processes each hold a copy of the world, replaced after every tick, and
 render the views of the players assigned to them, keeping those players'
 sprite caches. The main process keeps the simulation and the network and
-sends each worker only the view number, how far to look ahead and the
-viewer's controls; the worker returns the encoded frames. A player whose
+sends each worker only the view number and the viewer's controls; the worker returns the encoded frames. A player whose
 worker still has two of their views queued skips the next one. If a
 worker dies, views are rendered inline again (logged). The geometry
 (vertex and normal transforms, back-face tests, the starfield) is numpy

@@ -13,13 +13,15 @@ from dataclasses import dataclass, field
 from enum import IntEnum, IntFlag
 from typing import ClassVar
 
+from . import clock
+
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 18
+PROTO_MINOR = 19
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
-TICK_RATE = 10
+TICK_RATE = clock.TICK_RATE   # ticks (and VIEWs) a second
 MAX_FRAME = 1024          # max value of the u16 length field
 MAX_BODIES = 32           # SECTOR count limit
 BODY_NAME_MAX = 12        # SECTOR body names (32 named bodies fit one frame)

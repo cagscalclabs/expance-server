@@ -45,7 +45,8 @@ from .tech import STATS, Launcher, upgrade_cost, upgrade_seconds
 if TYPE_CHECKING:                                   # pragma: no cover
     from .sim import PlayerState, Ship, Sim
 
-TICK = 0.1
+from .clock import TICK
+
 REPAIR_S_PER_POINT = 5.0      # s per module (or armor) point
 HULL_POINTS_PER_S = 1.0       # structure / keel points per s
 HULL_PLATE_POINTS = 10.0      # hull points per plate, times the frame alloy's strength

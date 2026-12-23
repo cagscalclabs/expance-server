@@ -17,6 +17,7 @@ import math
 from typing import TYPE_CHECKING
 
 from . import vec as V
+from .clock import TICK, fticks
 
 if TYPE_CHECKING:                                   # pragma: no cover
     from .sim import Ship, Sim, Weapon
@@ -24,7 +25,7 @@ if TYPE_CHECKING:                                   # pragma: no cover
 WEAPON_ARC = 45.0         # deg: every weapon's half-angle (a 90 deg cone) ...
 VERTICAL_ARC = 1.5        # ... x this on a dorsal or ventral mount (67.5: a 135 deg cone)
 ASSIST_DEG = 2.5          # an unlocked shot still finds a hostile this close to the facing
-SALVO_TICKS = 2           # fire at will: a round (or shot) every this many ticks
+SALVO_TICKS = fticks(0.2)  # fire at will: a round (or shot) every this many ticks
 PLASMA_BURN = 0.3         # of a plasma bolt's damage is blast; it also leaves heat:
 PLASMA_HEAT = 0.5         # heat per point of damage, into the section it hit
 DISRUPT_PIERCE = 0.5      # of a disruptor bolt passes through shields
@@ -74,7 +75,7 @@ def weapon_reach(w: Weapon) -> float:
     mun = MUNITIONS.get(w.munition)
     if mun is None:
         return 0.0
-    return mun.lock_range if mun.guided else mun.max_speed * mun.ttl * 0.1
+    return mun.lock_range if mun.guided else mun.max_speed * mun.ttl * TICK
 
 
 def can_engage(sim: Sim, s: Ship, w: Weapon, o: Ship | None) -> bool:

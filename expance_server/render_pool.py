@@ -7,8 +7,9 @@ tick (`publish`), and renders the views of the players it is given; the
 player sticks to that worker because it also keeps the player's sprite
 cache (the server's mirror of the calculator's sprite pool).
 
-Per view the main process sends only what changes between ticks: the
-view number, how far past the tick to look, and the viewer's steering (controls, and how far INPUTs since the tick have turned the ship).
+Per view the main process sends only what the published world lacks: the
+view number and the viewer's steering (controls, and how far INPUTs have
+turned the ship).
 The worker answers with the encoded SPRITE and VIEW frames, ready to
 write to the socket.
 
@@ -186,7 +187,7 @@ class RenderPool:
         for w in self.workers:
             w.outq.put(blob)
 
-    def request(self, sim, pid: int, number: int, ahead: float) -> bool:
+    def request(self, sim, pid: int, number: int) -> bool:
         """Queue a view for pid. False if its worker is too far behind (or
         the pool is down): the view is skipped."""
         if self.broken:
@@ -205,7 +206,7 @@ class RenderPool:
         own = (s.controls, s.third_person, s.target, s.weapon_sel, s.frame.copy(), s.turned,
                s.seq, s.held)
         w.pending[pid] = w.pending.get(pid, 0) + 1
-        w.outq.put(pickle.dumps(("view", pid, sim.players[pid].serial, number, ahead, own),  # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle
+        w.outq.put(pickle.dumps(("view", pid, sim.players[pid].serial, number, own),  # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle
                                 pickle.HIGHEST_PROTOCOL))
         return True
 
@@ -331,7 +332,7 @@ def worker_main(conn, cfg: WorldConfig) -> None:
                 del epochs[pid]
             continue
         if kind == "view":
-            _, pid, serial, number, ahead, own = msg
+            _, pid, serial, number, own = msg
             frames = b""
             st = sim.players.get(pid)
             s = sim.ships.get(pid)
@@ -339,7 +340,7 @@ def worker_main(conn, cfg: WorldConfig) -> None:
                 (s.controls, s.third_person, s.target, s.weapon_sel, s.frame, s.turned,
                  s.seq, s.held) = own
                 try:
-                    frames = b"".join(P.encode(m) for m in sim.view_msgs(pid, ahead, number))
+                    frames = b"".join(P.encode(m) for m in sim.view_msgs(pid, number))
                 except Exception:            # a rendering bug costs one frame
                     logging.getLogger("expance.render").exception("view for %d failed", pid)
             try:

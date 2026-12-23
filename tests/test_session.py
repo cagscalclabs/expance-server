@@ -11,7 +11,7 @@ from expance_server import vec as V
 from expance_server.protocol import Action, ContactKind, Controls, EventKind, StatusFlags
 from expance_server.session import GameServer
 
-FAST = 0.01   # tick interval for tests (10x real time)
+FAST = 0.01   # tick interval for tests (6.25x real time)
 HOSTILE = ContactKind.HOSTILE
 
 
@@ -139,7 +139,7 @@ def test_join_shipyard_launch_sequence():
         c = await Client.connect(port)
         w, parts, frames, temps = await c.join("Kai")
         assert isinstance(w, P.Welcome) and (w.major, w.minor) == P.PROTO_VERSION
-        assert w.tick_rate == 10 and not w.flags & P.WelcomeFlags.HAS_DESIGN
+        assert w.tick_rate == P.TICK_RATE == 16 and not w.flags & P.WelcomeFlags.HAS_DESIGN
         assert isinstance(parts, P.Parts) and len(parts.parts) == len(SH.PARTS)
         assert isinstance(frames, P.Frames) and frames.credits == SH.START_CREDITS
         assert all(f.id != SH.FrameId.VEX_RAIDER for f in frames.frames)
@@ -715,7 +715,7 @@ def test_status_rate():
         await c.play()
         n = 0
         loop = asyncio.get_running_loop()
-        end = loop.time() + 0.5           # = 50 ticks at FAST
+        end = loop.time() + 0.8           # = 80 ticks at FAST: 5 game seconds
         while loop.time() < end:
             try:
                 m = await c.recv(0.1)
@@ -858,11 +858,11 @@ def test_a_view_that_fails_to_render_skips_a_frame_not_the_player():
         real = server.sim.view_msgs
         calls = {"n": 0}
 
-        def flaky(pid, ahead=0.0, number=None):
+        def flaky(pid, number=None):
             calls["n"] += 1
             if calls["n"] <= 3:
                 raise TypeError("render bug")
-            return real(pid, ahead, number)
+            return real(pid, number)
         server.sim.view_msgs = flaky
         v, _ = await c.until(lambda m: isinstance(m, P.View) and calls["n"] > 3)  # resumed
         assert calls["n"] > 3 and server.player_count() == 1
@@ -959,3 +959,19 @@ def test_film_battle_action_answers_the_pilot():
         m, _ = await c.until(lambda m: isinstance(m, P.Msg) and m.text.startswith("No battle"))
         server.recorder = None
     run(t)
+
+
+def test_a_slow_tick_is_logged_with_its_time(caplog):
+    s = GameServer(seed=7470)                     # 16 ticks/s: 62.5 ms a tick
+    caplog.set_level("WARNING", logger="expance.session")
+    caplog.clear()
+    s.note_tick_time(0.050, now=100.0)            # in budget: nothing
+    assert not caplog.records
+    s.note_tick_time(0.1234, now=100.0)
+    assert caplog.records[-1].getMessage().endswith("took 123.4 ms (budget 62.5 ms)")
+    s.note_tick_time(0.150, now=101.0)            # within 10 s of the last line: counted
+    s.note_tick_time(0.300, now=102.0)
+    assert len(caplog.records) == 1
+    s.note_tick_time(0.110, now=111.0)            # then one line for all of them
+    msg = caplog.records[-1].getMessage()
+    assert "took 110.0 ms" in msg and "3 slow ticks in the last 11 s, the slowest 300.0 ms" in msg

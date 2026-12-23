@@ -1,4 +1,4 @@
-"""Authoritative 3-D game simulation (10 ticks/s).
+"""Authoritative 3-D game simulation (clock.TICK_RATE ticks/s).
 
 The sim knows nothing about sockets. Sessions feed it inputs and pull
 messages out of per-player outboxes after each ``step()``.
@@ -21,7 +21,6 @@ gets supply/demand). See SHIPS.md.
 """
 from __future__ import annotations
 
-import contextlib
 import copy
 import functools
 import logging
@@ -33,6 +32,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import clock as CK
 from . import defaults as D
 from . import fx as FX
 from . import protocol as P
@@ -42,6 +42,7 @@ from . import view as VW
 from .policy import AssetPolicy
 from .sprites import SpriteCache
 from . import workshop as WS
+from .clock import fticks, ticks
 from .fights import FIGHT_QUIET, Fight
 from .combat import DK_SHIELDED, GENERATOR_SCRAM_HEAT, Damage, HitReport, Hull, section_hit
 from .galaxy import HOME, LS, SECTOR_HALF, SECTOR_M, Galaxy, SBody, SectorInfo
@@ -82,7 +83,7 @@ def _field_scatter(seed: int, radius: float) -> tuple[V.Vec, ...]:
 
 log = logging.getLogger("expance.sim")
 
-TICK = 0.1
+TICK = CK.TICK
 # steering replays the pilot's timeline (set_input): bounds on how far the
 # client's clock may run ahead of / behind what the server applied, and how
 # fast an offset is forgiven (clock drift; 1 ms/s is 1000 ppm)
@@ -105,11 +106,11 @@ SPEED_LADDER = ([0.0, 10.0, 25.0, 50.0, 100.0, 150.0, 200.0, 300.0, 500.0,
                 + [k * 0.05 * C for k in range(2, 21)])     # .. 1.0c
 WARP_MIN = 1.0
 WARP_STEP = 0.1
-WARP_FIRE_LOCK = 10               # ticks after firing before warp is allowed
+WARP_FIRE_LOCK = ticks(1.0)       # after firing, before warp is allowed
 ROLL_FACTOR = 1.5                 # roll rate relative to turn rate
 DOCK_EXTRA = 600.0                # m beyond the station radius
 DOCK_MAX_SPEED = 30.0             # m/s
-DOCK_REPAIR = 0.02                # fraction per tick
+DOCK_REPAIR = 0.2 * TICK          # fraction a second, per tick
 # ---- orbit (planets). Real gravity from the planet's size and a typical
 # density, so orbital speeds and periods are believable (Earth, 3 radii
 # out: 4.6 km/s, a 7 h lap).
@@ -119,7 +120,7 @@ GAS_DENSITY = 1300.0              # kg/m^3 (Jupiter-like)
 GAS_GIANT_R = 15_000e3            # m: planets bigger than this are gas giants
 ORBIT_RANGE = 6.0                 # planet radii from the centre (high orbit is 3)
 ORBIT_FLOOR = 1.02                # planet radii: no closer (about 130 km up on Earth)
-RESPAWN_TICKS = 30
+RESPAWN_TICKS = ticks(3.0)
 SPAWN_OFFSET = 2500.0             # m from the station
 DUST_MAX_SPEED = 3000.0           # no dust motes above this (they would strobe)
 
@@ -143,8 +144,8 @@ RCS_DRAW = 1.0
 ENGINE_IDLE = 0.1                 # fraction of the drive draw when moving at all
 GEN_FLOOR = 0.25                  # generator output at 0 hp (online) .. 1.0 at full
 SHIELD_RECHARGE = 4.0             # points/s per emitter at level 10
-SHIELD_DELAY = 20                 # ticks after a hit before shields recharge
-POWER_EVERY = 5                   # ticks
+SHIELD_DELAY = ticks(2.0)         # after a hit, before shields recharge
+POWER_EVERY = ticks(0.5)          # POWER to the client this often
 FIRE_AT_WILL_PU = 5.0             # the order's own cost, from the capacitor
 BLACKOUT_RESTART = 0.25           # out of power: systems come back at this capacitor share
 
@@ -181,18 +182,19 @@ ROCKET_FUSE = _POD.fuse                   # m proximity fuse (+ target radius)
 ROCKET_LOCK_RANGE = _POD.lock_range
 ROCKET_LOCK_CONE_DEG = 30.0   # Vex launch a rocket only this near the nose (firing discipline; the pod's arc is wider)
 ROCKET_DAMAGE = Damage(thermal=0.0, kinetic=_POD.kinetic, explosive=_POD.explosive)
-ROCKET_TRAIL = 6                  # exhaust puffs: the rocket's last positions
+ROCKET_TRAIL = 6                  # exhaust puffs: the rocket's last positions,
+TRAIL_EVERY = ticks(0.1)          # one every this many ticks
 
 # ---- Vex AI
 BOLT_TRACK_DEG_S = 1.0            # how fast a bolt can bend onto its target
 BOLT_HIT_PAD = 4.0                # m beyond the target's radius still hits
 VEX_SENSOR = 15000.0
 VEX_LASER_CONE_DEG = 12.0         # fires within its mounts' swivel (LASER_GIMBAL_DEG)
-VEX_LASER_COOLDOWN = 7
-VEX_ROCKET_COOLDOWN = 100
+VEX_LASER_COOLDOWN = fticks(0.7)
+VEX_ROCKET_COOLDOWN = ticks(10.0)
 VEX_ATTACK_SPEED = 260.0          # attack run (cruise in from afar)
 VEX_CIRCLE_SPEED = 260.0          # circling the target
-VEX_EVADE_SPEED = 300.0           # jinking out of the target's sights
+VEX_EVADE_SPEED = 360.0           # jinking out of the target's sights
 VEX_EXTEND_SPEED = 300.0          # breaking away after a pass
 VEX_SLOW_SPEED = 60.0
 VEX_PATROL_SPEED = 40.0
@@ -205,10 +207,12 @@ VEX_CLOSE_R = 1600.0              # m: the attack run slows to circling speed in
 VEX_MIN_SEP = 400.0               # m: never closer (collision avoidance)
 VEX_THREAT_DEG = 9.0              # the target's nose this close: in its sights
 VEX_COMMIT_DEG = 30.0             # an attack run this lined up holds its nerve
-VEX_EVADE_CHANCE = 0.04           # per tick in the sights (always, if just hit)
-VEX_EVADE_HIT_CHANCE = 0.35       # committed to an attack run: chance a hit breaks it
-VEX_EVADE_COOLDOWN = 30           # ticks between evasions
-VEX_JINK_TICKS = 7                # ticks per jink before reversing
+VEX_EVADE_CHANCE = CK.chance(0.335)  # per tick in the sights, a third a second (always, if just hit)
+# committed to an attack run, a hit breaks it 72% of the time (the chance is
+# rolled on every tick of the hit window, so it is spread across them)
+VEX_EVADE_HIT_CHANCE = 1.0 - 0.275 ** (1.0 / (ticks(0.2) + 1))
+VEX_EVADE_COOLDOWN = ticks(3.0)   # between evasions
+VEX_JINK_TICKS = ticks(0.7)       # each jink before reversing
 VEX_LEASH = 60_000.0              # roaming Vex turn back toward their post beyond this
 VEX_DETECT = 60_000.0             # m: a Vex notices ships (not in warp) this close
 # Vex only exist and move near pilots. A post spawns its garrison the first
@@ -218,30 +222,30 @@ VEX_DETECT = 60_000.0             # m: a Vex notices ships (not in warp) this cl
 # ship detection range) and beyond a Vex's own interest (VEX_FORGET), so
 # nobody sees one appear or freeze. Checked every VEX_WAKE_TICKS.
 VEX_WAKE_MARGIN = 1.25
-VEX_WAKE_TICKS = 10
+VEX_WAKE_TICKS = ticks(1.0)
 VEX_FORGET = 120_000.0            # m: ... and loses interest in them beyond this
 VEX_ROAM_R = 40_000.0             # m: roaming waypoints around the post
 VEX_ROAM_SPEED = 400.0
 VEX_ROAM_DONE = 1500.0            # m from a waypoint: pick the next one
-VEX_ROAM_TICKS = 1200             # ... or after this long
+VEX_ROAM_TICKS = ticks(120)       # ... or after this long
 VEX_INSPECT_R = 3000.0            # m: an investigating Vex shadows a ship this close
-VEX_INSPECT_TICKS = (50, 110)     # ticks it shadows before it makes up its mind
-VEX_INSPECT_MAX = 2400            # ticks: gives up if it cannot catch the ship
+VEX_INSPECT_TICKS = (ticks(5), ticks(11))   # it shadows before it makes up its mind
+VEX_INSPECT_MAX = ticks(240)      # gives up if it cannot catch the ship
 VEX_HOSTILE_CHANCE = 0.55         # ... then it attacks, else it withdraws
 VEX_WITHDRAW_SPEED = 900.0
-VEX_WITHDRAW_TICKS = 150
-VEX_WARY_TICKS = 900              # after withdrawing it leaves that ship alone this long
+VEX_WITHDRAW_TICKS = ticks(15)
+VEX_WARY_TICKS = ticks(90)        # after withdrawing it leaves that ship alone this long
 VEX_CALL_R = 15_000.0             # m: a Vex under fire brings its mates within this
-ALERT_GAP = 30                    # ticks between hostile alerts to one pilot
+ALERT_GAP = ticks(3.0)            # between hostile alerts to one pilot
 TRAINING_FIRE_SLOWDOWN = 2      # training drones: half laser rate, no rockets,
 TRAINING_SPEED = 0.5            # half speed in a dogfight,
 TRAINING_TURN = 0.5             # half turn rate (any stock ship out-turns it),
 TRAINING_RANGE = 1.0            # fight ranges (the base ones are already kilometres),
 TRAINING_EVADE = 0.5            # and half as quick to jink;
-TRAINING_JINK_TICKS = 15        # each jink leg and
-TRAINING_EVADE_COOLDOWN = 60    # the gap between evasions leave a human time to react
+TRAINING_JINK_TICKS = ticks(1.5)  # each jink leg and
+TRAINING_EVADE_COOLDOWN = ticks(6.0)  # the gap between evasions leave a human time to react
 VEX_ROCKET_MIN, VEX_ROCKET_MAX = 2000.0, 6500.0
-VEX_RESPAWN_TICKS = 900           # 90 s, only while no player is near the sector
+VEX_RESPAWN_TICKS = ticks(90)     # only while no player is near the sector
 # A post wakes with one Vex. Reinforcements come one at a time: every
 # VEX_REINFORCE_TICKS while a pilot is near the post it rolls for one more,
 # each roll less likely than the last (the chance of the 2nd, 3rd, 4th, 5th
@@ -249,15 +253,15 @@ VEX_RESPAWN_TICKS = 900           # 90 s, only while no player is near the secto
 # better odds of the smaller count. The garrison's count is the hard cap.
 # So: 1 Vex all but always, 2 about a third of the time, 3 rarely (~9 %),
 # 4 almost never (~1 %).
-VEX_REINFORCE_TICKS = 1200        # 2 min between rolls
+VEX_REINFORCE_TICKS = ticks(120)  # between rolls
 VEX_REINFORCE_CHANCE = (0.35, 0.25, 0.10, 0.02)
-TRAINING_RESPAWN_TICKS = 200      # 20 s
+TRAINING_RESPAWN_TICKS = ticks(20)
 TRAINING_DISTANCE = 3500.0
 
 # ---- sensors / messages / economy
 RADAR_RANGE = 12000.0
 SHIP_DETECT = 20.0                # ships (drive signatures) show this many sensor ranges out
-FOE_MEMORY = 600                  # ticks a player who shot at you stays "hostile" in CONTACTS
+FOE_MEMORY = ticks(60)            # a player who shot at you stays "hostile" in CONTACTS
 INTERCEPT_STOP = 2500.0           # m: an intercept course ends this close to the ship
 FOLLOW_DIST = 2000.0              # m: follow mode paces the locked ship at most this far back,
 FOLLOW_DIST_MIN = 800.0           # at least this far (no ramming), and in between at
@@ -270,20 +274,20 @@ ATK_Z80, ATK_EZ80, DEFENSE = 0, 1, 2  # turn the selected weapon to bear / pilot
 #                                     the guns that bear are selected / strongest shield to the foe
 COMBAT_MODES = ("ATK Z80", "ATK eZ80", "DEFENSE")
 GUARD_KEEP = 0.8                  # DEFENSE keeps its facing until another is this much stronger
-CONTACTS_EVERY = 5                # ticks
+CONTACTS_EVERY = ticks(0.5)       # CONTACTS to the client this often
 TARGET_RANGE = 30000.0
 DRAW_SHIP_RANGE = 200_000.0       # m: farther ships are not drawn
 ROUND_BODIES = (BodyKind.STAR, BodyKind.PLANET, BodyKind.NEBULA)
 # (primitives, bytes) held per round body: a disc + its ring, or a texture
 BODY_RESERVE = (2, 2 * (1 + max(P.OP_SIZES[VW.Op.DISC], P.OP_SIZES[VW.Op.SPRITE])))
 MAX_RESERVED_BODIES = 8
-SCAN_COOLDOWN = 10
-MISSION_RETRY_TICKS = 50
+SCAN_COOLDOWN = ticks(1.0)
+MISSION_RETRY_TICKS = ticks(5.0)
 PRACTICE_CLEAR = 3_000.0          # m clear of the station's ring before a practice drone launches
-PRACTICE_QUIET = 600              # ticks without a shot or hit: the drone is recalled
+PRACTICE_QUIET = ticks(60)        # without a shot or hit: the drone is recalled
 PRACTICE_LEASH = 30_000.0         # m: flying this far from the drone ends practice
 INCOMING_RANGE = 4_000.0          # m: a round homing on you this close sets off an alert
-INCOMING_GAP = 20                 # ticks between incoming-round alerts to one pilot
+INCOMING_GAP = ticks(2.0)         # between incoming-round alerts to one pilot
 MISSION_MAX_KILLS = 3
 MISSION_RING = 2                  # sectors searched for patrol orders
 BOUNTY = 400                      # mean credits a destroyed Vex pays its killer
@@ -589,14 +593,14 @@ class Boss:
 BOSSES = (
     # Pluto's champion: a corvette-sized Vex with the Corvette Warden's guns
     # (and a second laser); about an even fight for one Warden
-    Boss("champion", "Vex Champion", "Pluto", VEX_CHAMPION_DESIGN, 2.5, 0, 60, 6000,
+    Boss("champion", "Vex Champion", "Pluto", VEX_CHAMPION_DESIGN, 2.5, 0, ticks(6), 6000,
          ((Alloy.STEEL, 10), (Alloy.TITANIUM, 4), (Alloy.DURASTEEL, 2))),
     # in orbit around the Sun: heavy shields, beam and plasma, a titanium
     # hull; two Wardens are a comfortable match for it, one is not
-    Boss("corona", "Vex Corona", "Sun", VEX_CORONA_DESIGN, 5.0, 8, 100, 20000,
+    Boss("corona", "Vex Corona", "Sun", VEX_CORONA_DESIGN, 5.0, 8, ticks(10), 20000,
          ((Alloy.TITANIUM, 10), (Alloy.DURASTEEL, 6))),
 )
-BOSS_RESPAWN_TICKS = 18_000       # 30 min after it is destroyed (and only out of sight)
+BOSS_RESPAWN_TICKS = ticks(1800)  # 30 min after it is destroyed (and only out of sight)
 BOSS_SPAWN_OFF = 30_000.0         # m from the pilot it wakes for (the Sun), out of sight
 BOSS_SUN_ZONE = AP_STAR_STOP + 2.0  # star radii: pilots this close to the Sun wake its boss
 AI_COMBAT = (AI_ATTACK, AI_CIRCLE, AI_EVADE, AI_EXTEND)
@@ -749,6 +753,12 @@ class Sim:
     @property
     def tick(self) -> int:
         return self.ticks & 0xFFFF
+
+    @property
+    def anim(self) -> int:
+        """The drawing's clock, in tenths of a second (blinks, spins: the
+        same speed whatever the tick rate)."""
+        return self.ticks * 10 // CK.TICK_RATE
 
     def _alloc_id(self) -> int:
         used = set(self.ships) | set(self.rockets) | set(self.players)
@@ -2039,10 +2049,9 @@ class Sim:
             return VW.scaled(m, o.radius), None
         return o.model, None
 
-    def view_msgs(self, pid: int, ahead: float = 0.0, number: int | None = None
-                  ) -> list[P.Message]:
+    def view_msgs(self, pid: int, number: int | None = None) -> list[P.Message]:
         """The SPRITE chunks this VIEW needs, then the VIEW."""
-        view = self.view_msg(pid, ahead, number)
+        view = self.view_msg(pid, number)
         st = self.players.get(pid)
         return (st.sprites.take_messages() if st is not None else []) + [view]
 
@@ -2056,56 +2065,14 @@ class Sim:
             return 0.0
         return self._turn_rate(s)
 
-    def view_msg(self, pid: int, ahead: float = 0.0, number: int | None = None) -> P.View:
-        """The VIEW alone. With a player's sprite cache, any SPRITE chunks
-        it needs are queued there (view_msgs sends both). `ahead` > 0 (s,
-        less than a tick): the world as it will be that much after this
-        tick, with the pilot's own ship turned by the controls they hold
-        now (the views between ticks). `number`: the view number (the
-        server counts its view slots); by default the tick."""
-        number = self.ticks if number is None else number
-        if ahead <= 0.0:
-            return self._view_msg(pid, number, 0.0)
-        with self._looking_ahead(pid, ahead):
-            return self._view_msg(pid, number, ahead)
+    def view_msg(self, pid: int, number: int | None = None) -> P.View:
+        """The VIEW alone: the world as it is after this tick. With a
+        player's sprite cache, any SPRITE chunks it needs are queued there
+        (view_msgs sends both). `number`: the view number (the server
+        counts the VIEWs it sends); by default the tick."""
+        return self._view_msg(pid, self.ticks if number is None else number)
 
-    @contextlib.contextmanager
-    def _looking_ahead(self, pid: int, dt: float):
-        """Move everything on by dt seconds (straight on, at its velocity)
-        and turn the viewer by the controls held; put it all back after."""
-        moved: list[tuple[object, V.Vec]] = []
-
-        def shift(e, vel: V.Vec) -> None:
-            moved.append((e, e.pos))
-            e.pos = V.add(e.pos, V.mul(vel, dt))
-
-        for o in self.ships.values():
-            if o.in_space:
-                shift(o, o.vel)
-        for b in self.bolts.values():
-            shift(b, b.vel)
-        for r in self.rockets.values():
-            shift(r, r.vel)
-        for e in self.effects:
-            shift(e, e.vel)
-        bolts = [(b, b.travelled) for b in self.bolts.values()]
-        for b in self.bolts.values():
-            b.travelled += b.spec.speed * dt
-        s = self.ships[pid]
-        frame = s.frame
-        if dt > s.turned:                    # INPUTs already turned it up to s.turned
-            s.frame = frame.copy()
-            self._turn_manual(s, dt - s.turned)
-        try:
-            yield
-        finally:
-            s.frame = frame
-            for e, pos in moved:
-                e.pos = pos
-            for b, t in bolts:
-                b.travelled = t
-
-    def _view_msg(self, pid: int, number: int, ahead: float = 0.0) -> P.View:
+    def _view_msg(self, pid: int, number: int) -> P.View:
         s = self.ships[pid]
         viewer = self.players.get(pid)
         if viewer is not None:
@@ -2155,7 +2122,7 @@ class Sim:
             model, tex = self._model_for(s, viewer)
             VW.draw_model(dl, cam, model, V.ZERO, s.frame, Color.CYAN,
                           [sec.heat for sec in h.sections], [sec.structure for sec in h.sections],
-                          thrust=self._target_speed(s) > 1.0, tick=self.ticks, min_px=0.0,
+                          thrust=self._target_speed(s) > 1.0, tick=self.anim, min_px=0.0,
                           texture=tex, obj=("ship", s.id))
         own_n = len(dl.prims) - own_at
         # 4. other ships, nearest first
@@ -2174,7 +2141,7 @@ class Sim:
             VW.draw_model(dl, cam, model, r, o.frame,
                           Color.RED if o.kind == HOSTILE else Color.GREEN,
                           [x.heat for x in oh.sections], [x.structure for x in oh.sections],
-                          thrust=self._target_speed(o) > 1.0, tick=self.ticks, texture=tex,
+                          thrust=self._target_speed(o) > 1.0, tick=self.anim, texture=tex,
                           obj=("ship", o.id),
                           grow_to=SHIP_MIN_PX if d <= SHIP_GROW_RANGE else 0.0)
         # 5. static bodies of this sector and its neighbours, nearest first;
@@ -2191,7 +2158,8 @@ class Sim:
                 if e.on == s.id and not s.third_person:
                     continue                  # hits on your own hull: the HUD reports them
                 if self.near(s, e.sx, e.sy):
-                    VW.draw_explosion(dl, cam, self.rel(s, e), e.kind, e.size, e.age, e.shield,
+                    VW.draw_explosion(dl, cam, self.rel(s, e), e.kind, e.size,
+                                      FX.frame_at(e.kind, e.age), e.shield,
                                       e.id, EFFECT_MAX_PX)
             for b in self.bolts.values():
                 if self.near(s, b.sx, b.sy):
@@ -2216,9 +2184,8 @@ class Sim:
         if not own_n or own_at + own_n > len(dl.prims):
             own_at = own_n = 0
         # the INPUT this view reflects, and how long its controls had turned
-        # the ship by the view's time: the client pans by what it turned
-        # beyond that
-        age = int(round((s.held + max(0.0, ahead - s.turned)) * 1000.0))
+        # the ship by this tick: the client pans by what it turned beyond that
+        age = int(round(s.held * 1000.0))
         return P.View(number & 0xFFFF, flags, dl.prims, turn,
                       min(255, own_at), min(255, own_n), s.seq & 0xFF,
                       max(0, min(0xFFFF, age)))
@@ -2229,7 +2196,7 @@ class Sim:
         obj = ("body", info.sx, info.sy, i)
         # scenery is always the stock art: players customise only their ship
         if b.kind == BodyKind.STATION:
-            VW.draw_station(dl, cam, r, b.radius, self.ticks,
+            VW.draw_station(dl, cam, r, b.radius, self.anim,
                             model=D.station() if viewer is not None else None)
             return
         if b.kind == BodyKind.ASTEROIDS:
@@ -2308,7 +2275,7 @@ class Sim:
         for e in self.effects:
             e.age += 1
             e.pos = V.add(e.pos, V.mul(e.vel, TICK))
-        self.effects = [e for e in self.effects if e.age < FX.frames_for(e.kind)]
+        self.effects = [e for e in self.effects if e.age < FX.life_ticks(e.kind)]
         self._step_bolts()           # before the ships: a new bolt shows at its muzzle first
         near = self.near_occupied()
         if self.ticks % VEX_WAKE_TICKS == 0:
@@ -2776,7 +2743,7 @@ class Sim:
         if foe is not None:
             v.focus = 0
             if v.ai not in AI_COMBAT:
-                self._vex_mode(v, AI_ATTACK, 80 + self.rng.randint(0, 40))
+                self._vex_mode(v, AI_ATTACK, ticks(8) + self.rng.randint(0, ticks(4)))
             v.target = foe[1].id
             self._vex_dogfight(v, foe[1], foe[0])
             return
@@ -2860,7 +2827,7 @@ class Sim:
         v.hostile.add(p.id)
         v.wary.pop(p.id, None)
         v.focus = 0
-        self._vex_mode(v, AI_ATTACK, 80 + self.rng.randint(0, 40))
+        self._vex_mode(v, AI_ATTACK, ticks(8) + self.rng.randint(0, ticks(4)))
         if alert:
             self._alert_hostile(p, v)
 
@@ -2891,11 +2858,11 @@ class Sim:
         rs = TRAINING_RANGE if v.training else 1.0         # ranges scale for drones
         jink = TRAINING_JINK_TICKS if v.training else VEX_JINK_TICKS
         if v.ai not in AI_COMBAT:
-            self._vex_mode(v, AI_ATTACK, 80 + rng.randint(0, 40))
+            self._vex_mode(v, AI_ATTACK, ticks(8) + rng.randint(0, ticks(4)))
         # in the target's sights? (a player looking at it within laser range)
         sights = (dist <= LASER_RANGE and V.dot(t.frame.fwd, V.mul(los, -1.0)) > 0 and
                   math.degrees(V.angle_between(t.frame.fwd, V.mul(los, -1.0))) <= VEX_THREAT_DEG)
-        hit = self.ticks - v.last_hit <= 2
+        hit = self.ticks - v.last_hit <= ticks(0.2)
         # on an attack run with its own guns on the target it holds its nerve
         # (only a hit may shake it); otherwise being in the sights is enough
         off = math.degrees(V.angle_between(v.frame.fwd, tr))
@@ -2910,7 +2877,7 @@ class Sim:
             side = V.norm(V.cross(los, (rng.uniform(-1, 1), rng.uniform(-1, 1),
                                         rng.uniform(-1, 1))), v.frame.right)
             v.ai_dir = side
-            self._vex_mode(v, AI_EVADE, 18 + rng.randint(0, 10))
+            self._vex_mode(v, AI_EVADE, ticks(1.8) + rng.randint(0, ticks(1)))
         if dist < VEX_MIN_SEP * rs and v.ai != AI_EXTEND:
             self._vex_extend(v, los)
         if v.ai == AI_ATTACK:
@@ -2922,8 +2889,8 @@ class Sim:
         elif v.ai == AI_CIRCLE:
             # turn in when the time is up, or cut inside when the circle
             # swings the nose near the target
-            if v.ai_t <= 0 or (off <= VEX_COMMIT_DEG and v.ai_t < 30):
-                self._vex_mode(v, AI_ATTACK, 60 + rng.randint(0, 40))
+            if v.ai_t <= 0 or (off <= VEX_COMMIT_DEG and v.ai_t < ticks(3)):
+                self._vex_mode(v, AI_ATTACK, ticks(6) + rng.randint(0, ticks(4)))
         elif v.ai == AI_EVADE:
             if v.ai_t % jink == 0:
                 v.ai_dir = V.mul(v.ai_dir, -1.0)          # reverse the jink
@@ -2932,10 +2899,10 @@ class Sim:
                 if dist < VEX_BREAK_R * rs * 2:
                     self._vex_circle(v, los)
                 else:                                     # out of the sights: turn back in
-                    self._vex_mode(v, AI_ATTACK, 70 + rng.randint(0, 30))
+                    self._vex_mode(v, AI_ATTACK, ticks(7) + rng.randint(0, ticks(3)))
         elif v.ai == AI_EXTEND:
             if v.ai_t <= 0 or dist > VEX_EXTEND_R * rs:
-                self._vex_mode(v, AI_ATTACK, 70 + rng.randint(0, 40))
+                self._vex_mode(v, AI_ATTACK, ticks(7) + rng.randint(0, ticks(4)))
 
         if v.ai == AI_ATTACK:
             # nose on the point its bolts would meet the target; once on the
@@ -2958,7 +2925,7 @@ class Sim:
             speed = VEX_EXTEND_SPEED
         v.set_speed = speed * (TRAINING_SPEED if v.training else 1.0)
         self._steer(v, want)
-        if v.ai_t % 10 == 0 and log.isEnabledFor(logging.DEBUG):
+        if v.ai_t % ticks(1) == 0 and log.isEnabledFor(logging.DEBUG):
             log.debug("vex %d %s t=%d dist=%.0f speed=%.0f set=%.0f off=%.0f "
                       "target_nose=%.0f turn=%.0f", v.id, AI_NAMES[v.ai], v.ai_t, dist,
                       v.speed, v.set_speed, off,
@@ -2989,7 +2956,7 @@ class Sim:
         axis = V.norm(V.cross(V.mul(los, -1.0), v.frame.fwd), v.frame.up)
         tilt = V.norm(V.cross(los, (self.rng.uniform(-1, 1), self.rng.uniform(-1, 1), 0.3)), axis)
         v.ai_axis = V.norm(V.add(V.mul(axis, 2.0), tilt), axis)
-        self._vex_mode(v, AI_CIRCLE, 50 + self.rng.randint(0, 50))
+        self._vex_mode(v, AI_CIRCLE, ticks(5) + self.rng.randint(0, ticks(5)))
 
     def _vex_extend(self, v: Ship, los: V.Vec) -> None:
         """Break away from the target on a slant (not straight back past it)."""
@@ -2998,7 +2965,7 @@ class Sim:
         if V.dot(side, v.frame.fwd) < 0:
             side = V.mul(side, -1.0)                      # the side it is already heading
         v.ai_dir = V.norm(V.add(V.add(away, V.mul(side, 0.9)), V.mul(v.frame.fwd, 0.6)), away)
-        self._vex_mode(v, AI_EXTEND, 70 + self.rng.randint(0, 30))   # ~1.5-2.5 km out
+        self._vex_mode(v, AI_EXTEND, ticks(7) + self.rng.randint(0, ticks(3)))   # ~1.5-2.5 km out
 
     def _steer(self, s: Ship, want: V.Vec) -> None:
         """Turn the nose toward a world direction at the ship's turn rate,
@@ -3538,7 +3505,8 @@ class Sim:
                                 + r.spec.accel * TICK)
                 r.vel = V.add(r.base_vel, V.mul(fwd, rel_speed))
             p0 = r.pos
-            r.trail = (r.trail + [(r.sx, r.sy, p0)])[-ROCKET_TRAIL:]
+            if self.ticks % TRAIL_EVERY == 0 or not r.trail:
+                r.trail = (r.trail + [(r.sx, r.sy, p0)])[-ROCKET_TRAIL:]
             step = V.mul(r.vel, TICK)
             r.ttl -= 1
             hit = None
@@ -3572,7 +3540,7 @@ class Sim:
             return None
         if (self.pvp and target.is_player and attacker != target.id
                 and attacker in self.players and self.in_safe_zone(target)):
-            if self.ticks - self.safe_warned.get(attacker, -10_000) >= 50:
+            if self.ticks - self.safe_warned.get(attacker, -10_000) >= ticks(5):
                 self.safe_warned[attacker] = self.ticks
                 self.send(attacker, P.Msg(Channel.HAIL, "Waypoint control: no fighting "
                                           f"within {SAFE_ZONE / 1000:.0f} km of the station."))

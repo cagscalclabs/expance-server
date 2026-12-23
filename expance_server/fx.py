@@ -21,6 +21,7 @@ from functools import lru_cache
 import numpy as np
 
 from . import defaults as DF
+from .clock import TICK_RATE, ticks
 from . import raster as R
 
 # 4x4 ordered dither thresholds
@@ -218,8 +219,22 @@ ARC = [(0.0, (20, 50, 140)), (0.45, (40, 120, 255)), (0.8, (130, 210, 255)),
        (1.0, (235, 250, 255))]
 
 
+FX_RATE = 10                  # explosion images a second (each is shown for 1/10 s)
+
+
 def frames_for(kind: int) -> int:
+    """Images in an explosion of `kind`."""
     return {SPARK: 5, BLAST: 9, DEATH: 14}[kind]
+
+
+def life_ticks(kind: int) -> int:
+    """Ticks an explosion of `kind` lasts (its images at FX_RATE)."""
+    return ticks(frames_for(kind) / FX_RATE)
+
+
+def frame_at(kind: int, age: int) -> int:
+    """The image an explosion `age` ticks old shows."""
+    return min(frames_for(kind) - 1, age * FX_RATE // TICK_RATE)
 
 
 @lru_cache(maxsize=1024)

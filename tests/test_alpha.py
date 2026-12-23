@@ -6,6 +6,7 @@ from expance_server import protocol as P
 from expance_server import ships as SH
 from expance_server import sim as S
 from expance_server import vec as V
+from expance_server.clock import ticks
 from expance_server.combat import Damage
 from expance_server.galaxy import AU, EARTH_R, HOME, MOON_DIST, Galaxy
 from expance_server.protocol import Action, BodyKind, ContactKind, CreditReason, EventKind
@@ -171,7 +172,7 @@ def test_rockets_lock_and_hit_another_player(alpha):
     assert alpha._fire(sa, pod)
     (r,) = alpha.rockets.values()
     assert r.target == b
-    for _ in range(80):
+    for _ in range(ticks(8.0)):
         alpha.step()
         if not alpha.rockets:
             break

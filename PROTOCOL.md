@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.18
+# ExpanCE wire protocol, version 1.19
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -32,6 +32,7 @@ here and lands in both repos together.
 | 1.16 | ACTION 11 asks for the film of the battle the pilot was just in: a battle over is offered to its pilots (a MESSAGE) for 30 s, and filmed only if one of them asks |
 | 1.17 | Engaging and combat modes: ACTION 2 engages (locks the next contact and follows it) or disengages; ACTIONs 12–14 pick the combat mode (ATK Z80, ATK eZ80, DEFENSE); steering and speed keys no longer end follow mode; STATUS `flags2` 0x04 engaged and bits 3–4 the mode; `weapon_sel` 0xFF while ATK eZ80 finds nothing bearing. Every weapon's arc is 45° (67.5° on a dorsal or ventral mount); each shield emitter's section is a facet covering the hits nearest it |
 | 1.18 | Chat: CHAT (0x1A) sends a line to everyone on the server; CHAT (0x9C) delivers one, with the sender's callsign or WEB (the website's World Map page) |
+| 1.19 | One clock: the server ticks **16 times a second** (was 10) and draws every VIEW on a tick (no more views looking ahead between ticks); WELCOME `tick_rate` = 16. No message changes |
 
 ## Transport
 
@@ -76,13 +77,13 @@ Trailing bytes after a known message's fields are ignored.
   no jumps, no special travel.
 - Ship sections, in this order everywhere: **0 fore, 1 aft, 2 port,
   3 starboard, 4 dorsal, 5 ventral**.
-- The server simulates at **10 ticks/s**; `tick` is a free-running `u16`.
+- The server simulates at **16 ticks/s**; `tick` is a free-running `u16`.
 
 ## Client → server
 
 | type | name   | payload |
 |------|--------|---------|
-| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=18), `str name` (1–16 chars), `u8 n` (0 or 8), `n` bytes session ID: the saved sign-in this client holds for this server, or none (below) |
+| 0x01 | HELLO  | `u8 major` (=1), `u8 minor` (=19), `str name` (1–16 chars), `u8 n` (0 or 8), `n` bytes session ID: the saved sign-in this client holds for this server, or none (below) |
 | 0x02 | PING   | `u16 token` |
 | 0x03 | BYE    | — |
 | 0x04 | PROOF  | `32 bytes mac`: the answer to CHALLENGE (below) |
@@ -358,7 +359,7 @@ ASSET_MANIFEST replaces the earlier one; an asset is kept until replaced.
 
 | type | name          | payload |
 |------|---------------|---------|
-| 0x81 | WELCOME       | `u8 major`, `u8 minor`, `u16 player_id`, `u8 tick_rate` (=10), `u8 flags`, `str motd` |
+| 0x81 | WELCOME       | `u8 major`, `u8 minor`, `u16 player_id`, `u8 tick_rate` (=16), `u8 flags`, `str motd` |
 | 0x82 | REJECT        | `u8 reason`, `str text`, then the server closes |
 | 0x83 | PONG          | `u16 token` |
 | 0x84 | LOGIN         | `u16 expires` (seconds), `str url` (≤ 96 chars), `str code` (≤ 16 chars): sign in before WELCOME (below) |
@@ -543,13 +544,11 @@ u8  count           // at most 120; the frame stays within 1024 bytes
 count × { u8 op, fields }
 ```
 
-The server sends **16 VIEWs a second**, evenly spaced; the simulation
-ticks 10 times a second, so most views fall between ticks. Those show the
-world moved on from the last tick along its velocities, and the pilot's
-ship turned by the controls held at that moment (on average they look
-about 45 ms ahead of the tick). `tick` numbers the view slots (+1 each,
-wrapping); the client only echoes it in VIEW_ACK. A server short of CPU
-falls back to one VIEW per tick (10 per second).
+The server sends **16 VIEWs a second**, one every tick, each showing the
+world as that tick left it, with the pilot's own ship turned by the INPUTs
+that arrived up to then. `tick` numbers the VIEWs sent (+1 each, wrapping);
+the client only echoes it in VIEW_ACK. A server short of CPU or memory
+sends one every 2, 4 or 16 ticks (8, 4 or 1 a second) until it recovers.
 
 **Turn prediction** (client, optional): between VIEWs the client may pan
 the last VIEW by how far its own steering has turned the ship since the

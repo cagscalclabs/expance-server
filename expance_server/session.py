@@ -8,6 +8,7 @@ import secrets
 import time
 
 from . import chat as CH
+from .clock import TICK_RATE, ticks
 from . import protocol as P
 from . import ships as SH
 from .battles import (BUSY_SHARE as FILM_BUSY, DEFAULT_QUOTA, FilmLibrary, FilmMaker, Recorder,
@@ -24,7 +25,7 @@ from .render_pool import RenderPool, WorldConfig
 from .sprites import SpriteCache
 from .store import PilotStore, account_key
 
-SHIP_SAVE_TICKS = 600   # 60 s: a playing pilot's ship is saved this often (and on leaving)
+SHIP_SAVE_TICKS = ticks(60)   # a playing pilot's ship is saved this often (and on leaving)
 
 log = logging.getLogger("expance.session")
 
@@ -39,21 +40,22 @@ RATE_PER_SEC = 50.0          # sustained frames/s (INPUT + VIEW_ACK at 16/s + PI
 MAX_WRITE_BUFFER = 64 * 1024
 VIEW_SKIP_BUFFER = 3 * 1024  # skip a VIEW frame while this much is still unsent
 MAX_VIEWS_IN_FLIGHT = 3      # unacknowledged VIEWs (VIEW_ACK flow control)
-VIEWS_PER_SEC = 16           # VIEW slots a second; between ticks they look ahead
+VIEWS_PER_SEC = TICK_RATE    # a VIEW every tick
 # Load shedding. Clients get VIEWS_PER_SEC views a second unless the
 # container is short of memory or CPU (shares of its memory limit and CPU
 # quota, CPU averaged over ~5 s; load.py). The higher of the two sets the
-# rate: at each step's share or more, that many views a second, so the
-# world keeps its 10 ticks/s. The rate drops at once to the lowest step the
-# load reaches and climbs back one step at a time, each once the load is
-# SHED_HYSTERESIS below that step's share. Without cgroup files (not in a
+# rate: at each step's share or more, that many views a second (one every
+# TICK_RATE / rate ticks), so the world keeps its full tick rate. The rate
+# drops at once to the lowest step the load reaches and climbs back one step
+# at a time, each once the load is SHED_HYSTERESIS below that step's share. Without cgroup files (not in a
 # container) nothing is shed.
 SHED_STEPS = ((0.80, 8), (0.90, 4), (0.95, 1))     # (load share, views a second)
 SHED_HYSTERESIS = 0.05
-LOAD_SAMPLE_TICKS = 10       # read the cgroup once a second
-VIEW_ACK_TIMEOUT = 10        # ticks without an ack before one VIEW is forced
-STATUS_MIN_INTERVAL = 2      # ticks between change-driven STATUS
-STATUS_MAX_INTERVAL = 10     # ticks: STATUS at least 1/s
+LOAD_SAMPLE_TICKS = ticks(1.0)   # read the cgroup once a second
+VIEW_ACK_TIMEOUT = ticks(1.0)    # without an ack, then one VIEW is forced
+SLOW_TICK_LOG_S = 10.0       # after a slow-tick warning, the next waits this long (and counts)
+STATUS_MIN_INTERVAL = ticks(0.2)   # between change-driven STATUS
+STATUS_MAX_INTERVAL = ticks(1.0)   # STATUS at least once a second
 CUSTOM_ASSETS_TITLE = "Your custom assets"
 SHARED_LINE = "Players near you see your custom ship during this session."
 HIDDEN_LINE = "After a copyright notice, your custom ship is shown only to you."
@@ -564,10 +566,9 @@ class Session:
                  SH.FRAMES[d.frame].name, -charge, st.credits)
         self.send_status(force=True)
 
-    def send_view(self, ahead: float, number: int) -> None:
+    def send_view(self, number: int) -> None:
         """VIEW `number` (and the SPRITEs it needs), unless flow control
-        holds it back. `ahead`: seconds past the tick (views between ticks
-        look ahead). With render workers it is queued there and sent when
+        holds it back. With render workers it is queued there and sent when
         done (RenderPool)."""
         sim = self.server.sim
         if (self.state != self.PLAYING or not self.launched or self.pid is None
@@ -582,7 +583,7 @@ class Session:
             return
         pool = self.server.pool
         if pool is not None and not pool.broken:
-            if not pool.request(sim, self.pid, number, ahead):
+            if not pool.request(sim, self.pid, number):
                 self.views_skipped += 1
                 return
             self._forced(window_open)
@@ -590,7 +591,7 @@ class Session:
             return
         self._forced(window_open)
         try:
-            msgs = sim.view_msgs(self.pid, ahead, number)
+            msgs = sim.view_msgs(self.pid, number)
         except Exception:                # a rendering bug costs one frame, not the player
             if not self.view_error_logged:
                 log.exception("%s: VIEW for %r failed (frame skipped)", self.peer, self.name)
@@ -791,6 +792,9 @@ class GameServer:
         self.sessions: set[Session] = set()
         self.server: asyncio.base_events.Server | None = None
         self._tick_task: asyncio.Task | None = None
+        self.slow_ticks = 0                    # over budget since the last warning
+        self.slow_worst = 0.0                  # (the slowest of them, s)
+        self.slow_logged: float | None = None  # monotonic time of that warning
 
     # ---- custom-asset notices
     def site_ref(self) -> str:
@@ -950,13 +954,13 @@ class GameServer:
             return 0.0
         return asyncio.get_running_loop().time() - self.tick_due
 
-    def view_slot(self, ahead: float) -> None:
-        """One VIEW for every player (VIEWS_PER_SEC of these a second),
-        `ahead` seconds past the last tick."""
+    def view_slot(self) -> None:
+        """One VIEW for every player, of the world after this tick
+        (view_rate of these a second)."""
         self.view_number = (self.view_number + 1) & 0xFFFF
         for s in list(self.sessions):
             try:
-                s.send_view(ahead, self.view_number)
+                s.send_view(self.view_number)
             except Exception:
                 log.exception("%s: view output failed, dropping", s.peer)
                 s.close(abort=True)
@@ -1002,13 +1006,37 @@ class GameServer:
         self.view_rate = rate
         return True
 
+    def note_tick_time(self, took: float, now: float | None = None) -> None:
+        """Warn when a tick's work (the simulation, publishing it to the
+        render workers, the view slot at its start) overran its interval.
+        The first overrun is logged at once; after that at most one line
+        every SLOW_TICK_LOG_S, counting the slow ticks in between."""
+        if took <= self.tick_interval:
+            return
+        now = time.monotonic() if now is None else now
+        self.slow_ticks += 1
+        self.slow_worst = max(self.slow_worst, took)
+        if self.slow_logged is not None and now - self.slow_logged < SLOW_TICK_LOG_S:
+            return
+        budget = self.tick_interval * 1000
+        if self.slow_ticks == 1:
+            log.warning("tick %d took %.1f ms (budget %.1f ms)", self.sim.ticks,
+                        took * 1000, budget)
+        else:
+            log.warning("tick %d took %.1f ms (budget %.1f ms); %d slow ticks in the "
+                        "last %.0f s, the slowest %.1f ms", self.sim.ticks, took * 1000,
+                        budget, self.slow_ticks, now - self.slow_logged,
+                        self.slow_worst * 1000)
+        self.slow_ticks, self.slow_worst, self.slow_logged = 0, 0.0, now
+
     async def _tick_loop(self) -> None:
         loop = asyncio.get_running_loop()
         next_t = loop.time()
-        phase = 0.0                      # ticks from this tick to the next view slot
+        due = 0                          # ticks until the next VIEW
         while True:
             next_t += self.tick_interval
-            self.tick_due = next_t - self.tick_interval   # view slots count from here too
+            self.tick_due = next_t - self.tick_interval   # INPUTs count from here
+            work0 = time.perf_counter()
             try:
                 self.tick()
             except Exception:  # pragma: no cover - keep the world running
@@ -1018,20 +1046,14 @@ class GameServer:
             if self.sim.ticks % LOAD_SAMPLE_TICKS == 0:
                 self.load.sample()
                 if self.track_load(self.load.memory, self.load.cpu):
-                    phase = 0.0          # a new rate starts with a view now
-            # the view slots in this tick interval, `phase` ticks after it
-            # starts (16/s: 0, 0.625 | 0.25, 0.875 | 0.5 | 0.125, 0.75 | 0.375;
-            # below 10/s a slot every `step` ticks, none in between)
-            step = P.TICK_RATE / self.view_rate
-            start = next_t - self.tick_interval
-            while phase < 1.0 - 1e-9:
-                if phase < 1e-9:
-                    self.view_slot(0.0)
-                else:
-                    loop.call_at(start + phase * self.tick_interval, self.view_slot,
-                                 phase / P.TICK_RATE)
-                phase += step
-            phase -= 1.0
+                    due = 0              # a new rate starts with a view now
+            # a VIEW every tick, or every TICK_RATE / view_rate ticks while
+            # the container is short of memory or CPU
+            if due <= 0:
+                self.view_slot()
+                due = max(1, round(TICK_RATE / self.view_rate))
+            due -= 1
+            self.note_tick_time(time.perf_counter() - work0)
             delay = next_t - loop.time()
             if delay < -1.0:              # fell far behind: resync
                 next_t = loop.time()

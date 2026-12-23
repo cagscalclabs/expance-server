@@ -20,12 +20,13 @@ from expance_server import protocol as P  # noqa: E402
 from expance_server import ships as SH  # noqa: E402
 from expance_server import sim as S  # noqa: E402
 from expance_server import vec as V  # noqa: E402
+from expance_server.clock import seconds, ticks  # noqa: E402
 from expance_server.galaxy import Galaxy  # noqa: E402
 from expance_server.protocol import Controls  # noqa: E402
 
 
 def duel(template: int, seed: int, nvex: int = 1, dist: float = 4000.0,
-         skill: float = 1.0, max_ticks: int = 3000, level: float = 1.0):
+         skill: float = 1.0, max_ticks: int = ticks(300), level: float = 1.0):
     sim = S.Sim(Galaxy(7470), seed=seed)
     rng = random.Random(seed)
     pid = sim.add_player("Pilot")
@@ -41,9 +42,9 @@ def duel(template: int, seed: int, nvex: int = 1, dist: float = 4000.0,
         alive = [v for v in vs if v.id in sim.ships]
         if not alive:
             left = sum(s.structure / s.max_structure for s in me.hull.sections) / 6
-            return "win", t / 10, round(left * 100)
+            return "win", seconds(t), round(left * 100)
         if me.destroyed:
-            return "loss", t / 10, 0
+            return "loss", seconds(t), 0
         v = min(alive, key=lambda v: V.dist(v.pos, me.pos))
         me.target = v.id
         c = 0
@@ -69,7 +70,7 @@ def duel(template: int, seed: int, nvex: int = 1, dist: float = 4000.0,
         sim.set_input(pid, 0, int(c))
         sim.step()
         sim.drain(pid)
-    return "draw", max_ticks / 10, 0
+    return "draw", seconds(max_ticks), 0
 
 
 def main() -> None:

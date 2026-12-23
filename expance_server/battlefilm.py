@@ -21,8 +21,8 @@ The film is shot in third person by a virtual camera director:
   framing to the next and never jumps.
 
 The renderer draws the stock art only (ships by their frame's model
-number, scenery from defaults.py), at the recorded 10 ticks a second
-interpolated to the film's frame rate: lit meshes for ships and stations,
+number, scenery from defaults.py), at the recording's own tick rate (its
+header's `tick_rate`; 10 a second before protocol 1.19) interpolated to the film's frame rate: lit meshes for ships and stations,
 textured spheres for planets and suns, a starfield, and additive glows for
 bolts, rockets, engines, shields and explosions. Text (title, callsigns)
 goes on with Pillow, the encoding is ffmpeg's libx264.
@@ -53,7 +53,7 @@ FORMATS = (1, 2, 3)           # recording formats read (battles.FORMAT); 2 adds 
 #                               3 what each round was fired at
 BOLT_COLS, ROCKET_COLS = 13, 11   # b and r rows, the target last (0 before format 3)
 EFF_COLS = 14                 # tick index + an e row: id on xyz vel kind size shield victim by
-TICK_S = 0.1
+TICK_S = 0.1                  # s a tick of the recording being rendered (use_rate)
 SIZE = (1280, 720)
 SOFT_SIZE = (854, 480)
 FPS = 30
@@ -78,7 +78,9 @@ TEAM_RGB = {0: R.UI_RGB[Color.CYAN], 1: R.UI_RGB[Color.RED]}
 ENGINE_RGB = {0: (255, 170, 80), 1: (255, 90, 170)}
 SHIELD_RGB = (90, 170, 255)
 SHIELD_BUBBLE = 1.3          # a shield's radius, in ship radii
-FLARE_TICKS = 9.0            # how long a shield flare lasts (ticks)
+FLARE_S = 0.9                # how long a shield flare lasts
+FLARE_TICKS = 9.0            # (in the recording's ticks: use_rate)
+TRAIL_GLOW_S = 0.8           # a rocket's glowing trail
 
 
 # ------------------------------------------------------------------ recording
@@ -141,6 +143,10 @@ def load(path: str) -> Recording:
         raise ValueError("not a battle recording (or a different format)")
     if trailer is None:
         raise ValueError("recording has no end (cut off)")
+    rate = header.get("tick_rate", 10)
+    if not isinstance(rate, int) or not 1 <= rate <= 100:
+        raise ValueError("recording has a bad tick rate")
+    use_rate(rate)
     end = trailer.get("end", frames[-1]["t"] if frames else 0)
     frames = [fr for fr in frames if fr["t"] <= end]
     if len(frames) < 2:
@@ -189,7 +195,7 @@ def load(path: str) -> Recording:
             for k, on in zip(eff[:, 0].astype(int), eff[:, 2].astype(int)):
                 if on == t.id:
                     act[k] += 1.0
-        decay = math.exp(-1.0 / 30.0)
+        decay = math.exp(-TICK_S / 3.0)
         out = np.zeros(n)
         acc = 0.0
         for k in range(n):
@@ -197,7 +203,7 @@ def load(path: str) -> Recording:
             out[k] = acc
         back = 0.0
         for k in range(n - 1, -1, -1):           # a little anticipation too
-            back = back * math.exp(-1.0 / 10.0) + act[k]
+            back = back * math.exp(-TICK_S / 1.0) + act[k]
             out[k] += 0.5 * back
         t.activity = out
     names = {}
@@ -262,13 +268,13 @@ BACK = (4.0, 25.0)            # the eye: this many pilot radii + metres behind t
 BESIDE = (1.6, 8.0)           # ... to the side ...
 RISE = (1.1, 6.0)             # ... and above, looking past them at the hostile
 NEAR_LOOK = 3.0               # a hostile nearer than this many BACKs: look between the two
-ENGAGE_HOLD = 15              # ticks quiet before an engagement gives way to a busy one
-ENGAGE_LEAD = 15              # ticks: the camera takes an engagement up this early ...
+ENGAGE_HOLD_S = 1.5           # s quiet before an engagement gives way to a busy one
+ENGAGE_LEAD_S = 1.5           # s: the camera takes an engagement up this early ...
 FAR_PILOT = 2000.0            # m: ... and one of a pilot this far off a glide's length sooner
 SAME_PILOT = 1.5              # an engagement of the pilot in view is preferred by this much
 AIM_CONE = math.radians(25.0)  # an untargeted round counts for the hostile this near its line
 AIM_RANGE = 8000.0            # m: ... and this near its pilot
-KILL_POST = 30                # ticks the camera stays on an explosion (a foe's, or the pilot's)
+KILL_POST_S = 3.0             # s the camera stays on an explosion (a foe's, or the pilot's)
 SWING_S = 1.0                 # s: the camera swinging round the pilot (a new bearing)
 
 
@@ -302,7 +308,23 @@ class Kill:
     path: dict = field(default_factory=dict)   # tick -> the killing round's position
 
 
-KILL_PRE_MAX = 90             # ticks back the killing round is looked for
+KILL_PRE_MAX_S = 9.0          # s back the killing round is looked for
+
+
+def use_rate(rate: int) -> None:
+    """Time in ticks of a recording made at `rate` ticks a second (the
+    tick constants above follow it; load() calls this)."""
+    global TICK_S, FLARE_TICKS, ENGAGE_HOLD, ENGAGE_LEAD, KILL_POST, KILL_PRE_MAX, TRAIL_GLOW
+    TICK_S = 1.0 / rate
+    FLARE_TICKS = FLARE_S * rate
+    ENGAGE_HOLD = round(ENGAGE_HOLD_S * rate)
+    ENGAGE_LEAD = round(ENGAGE_LEAD_S * rate)
+    KILL_POST = round(KILL_POST_S * rate)
+    KILL_PRE_MAX = round(KILL_PRE_MAX_S * rate)
+    TRAIL_GLOW = round(TRAIL_GLOW_S * rate)
+
+
+use_rate(10)
 
 
 def _killing_round(rec: Recording, killer: int, victim_pos: np.ndarray, death: int
@@ -1373,7 +1395,7 @@ class Renderer:
             width = FX.BOLT_STYLES.get(style, FX.BOLT_STYLES[0])[0] * 0.9
             bolts.append((tail - eye, head - eye, width, col))
         # rockets: motor glow and a trail of fading puffs
-        hist = range(max(0, k - 8), k + 1)
+        hist = range(max(0, k - TRAIL_GLOW), k + 1)
         for row in self.rec.rockets[k]:
             rid = int(row[0])
             pos = row[2:5] + row[5:8] * TICK_S * frac
@@ -1385,7 +1407,7 @@ class Renderer:
                     continue
                 for prow in self.rec.rockets[kk]:
                     if int(prow[0]) == rid:
-                        age = (k - kk + frac) / 8.0
+                        age = (k - kk + frac) / TRAIL_GLOW
                         glows.append((prow[2:5] - eye, 3.0 + 5.0 * age,
                                       col * (1 - age) + np.array((0.25, 0.25, 0.28)) * age,
                                       0.45 * (1 - age), 0, 0, 0))
@@ -1395,7 +1417,7 @@ class Renderer:
         if len(eff):
             for row in eff:
                 kind = int(row[9])
-                life = FX.frames_for(kind) * 1.4
+                life = FX.frames_for(kind) / FX.FX_RATE * 1.4 / TICK_S
                 age = tau - row[0]
                 seed = float(int(row[1]) % 97)
                 if row[11] and 0 <= age < FLARE_TICKS:            # against a shield

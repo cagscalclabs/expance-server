@@ -1,6 +1,6 @@
-"""16 VIEWs a second: view slots on a 1/16 s grid, the ones between ticks
-looking ahead; the VIEW header's turn rate and own-ship range (client turn
-prediction)."""
+"""A VIEW every tick (16 a second), steering between ticks, the VIEW
+header's turn rate and own-ship range (client turn prediction), and the
+view rate stepping down under load."""
 
 import asyncio
 import math
@@ -38,51 +38,20 @@ def snapshot(sim):
             [(e.id, e.pos) for e in sim.effects])
 
 
-def test_a_look_ahead_view_leaves_the_world_as_it_was():
+def test_views_carry_the_view_number():
+    sim, pid, s = flying()
+    assert sim.view_msg(pid).tick == sim.ticks & 0xFFFF
+    assert sim.view_msg(pid, 0x1_0005).tick == 5
+
+
+def test_a_view_leaves_the_world_as_it_was():
     sim, pid, s = flying()
     s.controls = Controls.YAW_LEFT | Controls.PITCH_UP | Controls.FIRE
     for _ in range(3):
         sim.step()                          # bolts in flight too
     before = snapshot(sim)
-    sim.view_msg(pid, 0.05)
+    sim.view_msg(pid)
     assert snapshot(sim) == before
-
-
-def test_views_carry_the_slot_number():
-    sim, pid, s = flying()
-    assert sim.view_msg(pid).tick == sim.ticks & 0xFFFF
-    assert sim.view_msg(pid, 0.05, 0x1_0005).tick == 5
-
-
-def test_the_look_ahead_view_turns_with_the_controls_held():
-    sim, pid, s = flying()
-    still, tick_view = sim.view_msg(pid, 0.05).prims, sim.view_msg(pid).prims
-    s.controls = Controls.YAW_RIGHT
-    turned = sim.view_msg(pid, 0.05).prims
-    assert sim.view_msg(pid).prims == tick_view      # the tick view: not turned yet
-    assert turned != still
-
-
-def test_moving_things_move_on_in_the_look_ahead_view():
-    sim, pid, s = flying()
-    garrisons(sim)
-    seen = []
-    real_rel = sim.rel
-
-    def rel(a, b):
-        if b is not s and getattr(b, "id", None) in sim.ships:
-            seen.append((b.id, b.pos))
-        return real_rel(a, b)
-    others = [o for o in sim.ships.values() if o is not s and o.in_space]
-    assert others                                    # the alpha world has Vex out
-    for o in others:
-        o.vel = (1000.0, 0.0, 0.0)
-    start = {o.id: o.pos for o in others}
-    sim.rel = rel
-    sim.view_msg(pid, 0.05)
-    sim.rel = real_rel
-    moved = [V.length(V.sub(p, start[i])) for i, p in seen if i in start]
-    assert moved and all(abs(d - 50.0) < 1e-6 for d in moved)
 
 
 def test_turn_rate_in_the_view_only_when_the_pilot_steers():
@@ -118,10 +87,9 @@ def test_the_view_header_round_trips():
     assert P.decode(t, payload) == v
 
 
-def test_the_server_sends_16_views_per_second():
+def test_the_server_sends_a_view_every_tick():
     async def main():
-        # 20 ticks/s (twice real time): 32 view slots a second
-        server = GameServer(seed=7470, tick_interval=0.05)
+        server = GameServer(seed=7470, tick_interval=0.03)     # (faster than real time)
         port = await server.start("127.0.0.1", 0)
         try:
             c = await Client.connect(port)
@@ -136,9 +104,8 @@ def test_the_server_sends_16_views_per_second():
                     continue
                 n += isinstance(m, P.View)
             ticks = server.sim.ticks - t0
-            assert server.view_rate == 16
-            assert n >= 1.6 * ticks * 0.9      # 1.6 views per tick, less a slot or two
-            assert n <= 1.6 * ticks + 2
+            assert server.view_rate == P.TICK_RATE == 16
+            assert ticks - 3 <= n <= ticks + 1      # one a tick, less one or two at the edges
         finally:
             await server.stop()
     asyncio.run(main())
@@ -149,58 +116,38 @@ def yaw_deg(a, b):
 
 
 def test_steering_takes_effect_when_the_input_arrives():
-    """Held from 0.03 s into one tick interval to 0.07 s into the third:
-    the ship turns for exactly 0.24 s, not a whole number of ticks."""
+    """Held from 0.02 s into one tick interval to 0.05 s into the third:
+    the ship turns for exactly 0.155 s, not a whole number of ticks."""
     sim, pid, s = flying()
     rate = sim.manual_turn(s)
     fwd0 = s.frame.fwd
-    sim.set_input(pid, 1, Controls.YAW_RIGHT, at=0.03)
+    sim.set_input(pid, 1, Controls.YAW_RIGHT, at=0.02)
     sim.step()
     sim.step()
-    sim.set_input(pid, 2, 0, at=0.07)
+    sim.set_input(pid, 2, 0, at=0.05)
     sim.step()
     sim.step()
-    assert abs(yaw_deg(fwd0, s.frame.fwd) - rate * 0.24) < 0.05
+    assert abs(yaw_deg(fwd0, s.frame.fwd) - rate * (S.TICK - 0.02 + S.TICK + 0.05)) < 0.05
 
 
 def test_a_tap_between_ticks_turns_for_its_length():
     sim, pid, s = flying()
     fwd0 = s.frame.fwd
-    sim.set_input(pid, 1, Controls.YAW_LEFT, at=0.02)
-    sim.set_input(pid, 2, 0, at=0.08)              # released before the tick
+    sim.set_input(pid, 1, Controls.YAW_LEFT, at=0.01)
+    sim.set_input(pid, 2, 0, at=0.05)              # released before the tick
     sim.step()
-    assert abs(yaw_deg(fwd0, s.frame.fwd) - sim.manual_turn(s) * 0.06) < 0.05
-
-
-def test_look_ahead_views_never_turn_past_the_ship():
-    """A view between ticks shows the turn up to its own time; letting go
-    later still leaves the ship turned at least that far, so the next view
-    does not jump back."""
-    sim, pid, s = flying()
-    fwd0 = s.frame.fwd
-    sim.set_input(pid, 1, Controls.YAW_RIGHT, at=0.0)
-    with sim._looking_ahead(pid, 0.0625):
-        shown = yaw_deg(fwd0, s.frame.fwd)
-    sim.set_input(pid, 2, 0, at=0.08)              # let go after that view
-    with sim._looking_ahead(pid, 0.09):
-        later = yaw_deg(fwd0, s.frame.fwd)
-    sim.step()
-    after = yaw_deg(fwd0, s.frame.fwd)
-    rate = sim.manual_turn(s)
-    assert abs(shown - rate * 0.0625) < 0.05
-    assert abs(later - rate * 0.08) < 0.05      # stopped when the release arrived
-    assert abs(after - rate * 0.08) < 0.05
-    assert shown <= later <= after + 1e-9
+    assert abs(yaw_deg(fwd0, s.frame.fwd) - sim.manual_turn(s) * 0.04) < 0.05
 
 
 def test_views_say_which_input_they_reflect():
     sim, pid, s = flying()
     sim.set_input(pid, 9, Controls.PITCH_UP, at=0.0225)
-    v = sim.view_msg(pid, 0.0625)
-    assert v.in_seq == 9 and abs(v.in_age - 40) <= 1
     sim.step()
     v = sim.view_msg(pid)
-    assert v.in_seq == 9 and abs(v.in_age - 78) <= 1
+    assert v.in_seq == 9 and abs(v.in_age - 40) <= 1            # 62.5 - 22.5 ms
+    sim.step()
+    v = sim.view_msg(pid)
+    assert v.in_seq == 9 and abs(v.in_age - 102.5) <= 1
     sim.set_input(pid, 0x10A, 0, at=0.0)           # seq is a u8 on the wire
     assert sim.view_msg(pid).in_seq == 0x0A
 
@@ -219,28 +166,30 @@ def hold(sim, pid, s, press_ms, release_ms, press_at, server_ticks, release_at,
 
 def test_jitter_does_not_change_how_far_the_ship_turns():
     """Held 300 ms on the calculator: the server turns 300 ms worth whether
-    the release reached it 50 ms late or 50 ms early."""
-    for release_at in (0.0, 0.05, 0.08):                # server held 250, 300, 330 ms
+    the release reached it early or late."""
+    for server_ticks, release_at in ((4, 0.0), (4, 0.05), (5, 0.03)):   # held 237.5, 287.5, 330 ms
         sim, pid, s = flying()
         fwd0, rate = s.frame.fwd, sim.manual_turn(s)
-        hold(sim, pid, s, 1000, 1300, 0.05, 3, release_at)
-        assert abs(yaw_deg(fwd0, s.frame.fwd) - rate * 0.3) < 0.05, release_at
+        hold(sim, pid, s, 1000, 1300, 0.0125, server_ticks, release_at)
+        assert abs(yaw_deg(fwd0, s.frame.fwd) - rate * 0.3) < 0.05, (server_ticks, release_at)
 
 
 def test_a_client_cannot_claim_extra_turning():
     sim, pid, s = flying()
     fwd0, rate = s.frame.fwd, sim.manual_turn(s)
-    hold(sim, pid, s, 1000, 3000, 0.0, 1, 0.0)          # "held 2 s", really 0.1 s
-    assert yaw_deg(fwd0, s.frame.fwd) <= rate * (0.1 + S.LEAD_AHEAD) + 0.05
+    hold(sim, pid, s, 1000, 3000, 0.0, 1, 0.0)          # "held 2 s", really one tick
+    assert yaw_deg(fwd0, s.frame.fwd) <= rate * (S.TICK + S.LEAD_AHEAD) + 0.05
 
 
 def test_views_count_the_time_the_controls_were_applied():
     sim, pid, s = flying()
     sim.set_input(pid, 1, 0, 0, at=0.0)
-    sim.set_input(pid, 2, Controls.YAW_RIGHT, 40, at=0.09)   # arrived late in the interval
-    assert sim.view_msg(pid, 0.0).in_age == 0           # (a view due earlier, drawn late)
+    sim.set_input(pid, 2, Controls.YAW_RIGHT, 40, at=0.05)   # arrived late in the interval
+    assert sim.view_msg(pid).in_age == 0           # (a view of the tick before it)
     sim.step()
-    assert abs(sim.view_msg(pid, 0.0625).in_age - 72) <= 1   # 10 ms + 62.5 ms
+    assert abs(sim.view_msg(pid).in_age - 12.5) <= 1     # 62.5 - 50 ms
+    sim.step()
+    assert abs(sim.view_msg(pid).in_age - 75) <= 1
 
 
 def test_ships_in_a_fight_are_drawn_big_enough_to_see():
@@ -307,9 +256,8 @@ def test_the_view_rate_climbs_one_step_at_a_time():
 @pytest.mark.parametrize("rate", [8, 4, 1])
 def test_the_server_sends_the_stepped_down_rate(rate):
     async def main():
-        # 20 ticks/s (twice real time): 2 x rate views a second; 1 s of loop
-        # time is 20 ticks, so 2 x rate views (one either way for the edges)
-        server = GameServer(seed=7470, tick_interval=0.05)
+        # faster than real time: a view every TICK_RATE / rate ticks
+        server = GameServer(seed=7470, tick_interval=0.03)
         server.track_load = lambda memory, cpu: False  # keep the forced rate
         server.view_rate = rate
         port = await server.start("127.0.0.1", 0)

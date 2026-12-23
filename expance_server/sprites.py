@@ -22,7 +22,7 @@ from typing import Callable, Hashable
 from . import protocol as P
 from .raster import Sprite4
 
-SPRITE_BYTES_PER_VIEW = 2400   # new sprite data per VIEW (~24 KB/s at 10 Hz)
+SPRITE_BYTES_PER_VIEW = 2400   # new sprite data per VIEW (~38 KB/s at 16 VIEWs a second)
 MAX_SPRITE_BYTES = 7000        # one sprite, at most (sent alone if needed)
 
 

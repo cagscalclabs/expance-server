@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from enum import IntEnum
 
 from . import actions as A
+from .clock import fticks, ticks
 from .tech import (ArmorPlate, Bridge, Capacitor, Drive, Emitter, Family, Fit, Generator, Hold,
                    Launcher, Munition, Radiator, Rcs, Sensor, Shield, StatId, STATS, Tech,
                    stack_warp)
@@ -164,38 +165,38 @@ PARTS: dict[int, Part] = {p.id: p for p in (
          mask(Section.AFT), 25, "0.2c sublight, warp 6.", Drive(3.5e6, 0.2, 6.0)),
     Part(P_.RCS, "RCS cluster", "RCS", Cat.MANEUVER, 400, 4, -1.0, ALL, 15,
          "Faster turning.", Rcs(6000.0)),
-    # energy weapons: (family, arc, fire), then cooldown, energy, damage,
+    # energy weapons: (family, arc, fire), then cooldown (ticks), energy, damage,
     # damage far, full, range, heat, bolt speed, streak, look, volley, hit
     Part(P_.LASER, "Pulse laser", "LASR", Cat.WEAPON, 1400, 6, -0.5, NOT_AFT, 20,
          "20 dmg, 4 km. 4 PU a shot.",
-         Emitter(L, ARC, A.fire_emitter, 5, 4.0, 20.0, 8.0, 1200.0, 4000.0, 3.0, 2000.0,
+         Emitter(L, ARC, A.fire_emitter, fticks(0.5), 4.0, 20.0, 8.0, 1200.0, 4000.0, 3.0, 2000.0,
                  600.0, 0, 3, A.hit_laser)),
     Part(P_.BURST_LASER, "Burst laser", "BRST", Cat.WEAPON, 1100, 5, -0.4, NOT_AFT, 18,
          "Rapid 8 dmg, 3 km. 1.5 PU.",
-         Emitter(L, ARC, A.fire_emitter, 2, 1.5, 8.0, 3.0, 900.0, 3000.0, 1.5, 2400.0,
+         Emitter(L, ARC, A.fire_emitter, fticks(0.2), 1.5, 8.0, 3.0, 900.0, 3000.0, 1.5, 2400.0,
                  440.0, 1, 6, A.hit_laser)),
     Part(P_.BEAM_LASER, "Beam laser", "BEAM", Cat.WEAPON, 2600, 11, -1.0, NOT_AFT, 24,
          "60 dmg, 6 km. 12 PU a shot.",
-         Emitter(L, ARC, A.fire_emitter, 12, 12.0, 60.0, 30.0, 2500.0, 6000.0, 8.0, 3500.0,
+         Emitter(L, ARC, A.fire_emitter, fticks(1.2), 12.0, 60.0, 30.0, 2500.0, 6000.0, 8.0, 3500.0,
                  1200.0, 2, 1, A.hit_laser)),
     Part(P_.PLASMA_CANNON, "Plasma cannon", "PLSM", Cat.WEAPON, 2200, 12, -1.0, NOT_AFT, 22,
          "48 dmg, 3.5 km, hot. 9 PU.",
-         Emitter(PL, ARC, A.fire_emitter, 10, 9.0, 48.0, 24.0, 1500.0, 3500.0, 6.0, 1400.0,
+         Emitter(PL, ARC, A.fire_emitter, fticks(1), 9.0, 48.0, 24.0, 1500.0, 3500.0, 6.0, 1400.0,
                  500.0, 3, 2, A.hit_plasma)),
     Part(P_.DISRUPTOR, "Disruptor bank", "DSRP", Cat.WEAPON, 2000, 9, -0.8, NOT_AFT, 20,
          "22 dmg 3.5 km, 1/2 pierce 7 PU",
-         Emitter(DS, ARC, A.fire_emitter, 8, 7.0, 22.0, 12.0, 1500.0, 3500.0, 4.0, 2600.0,
+         Emitter(DS, ARC, A.fire_emitter, fticks(0.8), 7.0, 22.0, 12.0, 1500.0, 3500.0, 4.0, 2600.0,
                  700.0, 4, 3, A.hit_disruptor)),
-    # launchers: (family, arc, fire), then magazine, reload, cooldown
+    # launchers: (family, arc, fire), then magazine, reload, cooldown (ticks)
     Part(P_.ROCKET_POD, "Rocket pod", "RCKT", Cat.WEAPON, 1000, 8, -0.5, NOT_AFT, 20,
          "4 rounds, 1 reload per 3s.",
-         Launcher(Family.ROCKET, ARC, A.fire_launcher, 4, 30, 15)),
+         Launcher(Family.ROCKET, ARC, A.fire_launcher, 4, ticks(3), fticks(1.5))),
     Part(P_.TORPEDO_TUBE, "Torpedo tube", "TORP", Cat.WEAPON, 2400, 14, -0.5, NOT_AFT, 24,
          "Slow, heavy, 1 per 10s.",
-         Launcher(Family.TORPEDO, ARC, A.fire_launcher, 1, 100, 30)),
+         Launcher(Family.TORPEDO, ARC, A.fire_launcher, 1, ticks(10), fticks(3))),
     Part(P_.DART_RACK, "Dart rack", "DART", Cat.WEAPON, 1200, 6, -0.5, NOT_AFT, 18,
          "8 fast darts, 1 per s.",
-         Launcher(Family.DART, ARC, A.fire_launcher, 8, 10, 3)),
+         Launcher(Family.DART, ARC, A.fire_launcher, 8, ticks(1), fticks(0.3))),
     Part(P_.ARMOR, "Armor plate", "ARMR", Cat.ARMOR, 300, 15, 0.0, ALL, 0,
          "+20 armor on its section.", ArmorPlate(20)),
     Part(P_.RADIATOR, "Radiator", "COOL", Cat.THERMAL, 400, 4, -0.5, ALL, 12,
@@ -218,18 +219,19 @@ del P_, L, PL, DS
 # ---- munitions ------------------------------------------------------------------
 # A launcher fires any round of its family; the pilot picks which (Systems,
 # [stat]). Fields: item, family, kinetic, explosive, launch speed, accel, max
-# speed, homing turn, burn, ttl, fuse, lock range, blast, look, hit.
+# speed, homing turn, burn, ttl (in ticks, written in seconds), fuse, lock range,
+# blast, look, hit.
 MUNITIONS: dict[int, Munition] = {m.item: m for m in (
-    Munition(ItemId.ROCKET, Family.ROCKET, 8.0, 32.0, 80.0, 150.0, 600.0, 90.0, 120, 160,
+    Munition(ItemId.ROCKET, Family.ROCKET, 8.0, 32.0, 80.0, 150.0, 600.0, 90.0, ticks(12), ticks(16),
              25.0, 8000.0, 30.0, 0, A.hit_warhead),
     # unguided: faster and harder-hitting casing, no lock, no homing
-    Munition(ItemId.SALVO_ROCKET, Family.ROCKET, 14.0, 22.0, 120.0, 260.0, 900.0, 0.0, 60, 90,
+    Munition(ItemId.SALVO_ROCKET, Family.ROCKET, 14.0, 22.0, 120.0, 260.0, 900.0, 0.0, ticks(6), ticks(9),
              20.0, 0.0, 24.0, 0, A.hit_warhead),
-    Munition(ItemId.TORPEDO, Family.TORPEDO, 30.0, 140.0, 40.0, 60.0, 350.0, 25.0, 300, 350,
+    Munition(ItemId.TORPEDO, Family.TORPEDO, 30.0, 140.0, 40.0, 60.0, 350.0, 25.0, ticks(30), ticks(35),
              40.0, 12000.0, 70.0, 1, A.hit_warhead),
-    Munition(ItemId.HEAVY_TORPEDO, Family.TORPEDO, 45.0, 260.0, 30.0, 40.0, 250.0, 15.0, 360,
-             450, 50.0, 14000.0, 110.0, 1, A.hit_warhead),
-    Munition(ItemId.DART, Family.DART, 3.0, 9.0, 120.0, 300.0, 900.0, 180.0, 50, 70,
+    Munition(ItemId.HEAVY_TORPEDO, Family.TORPEDO, 45.0, 260.0, 30.0, 40.0, 250.0, 15.0, ticks(36),
+             ticks(45), 50.0, 14000.0, 110.0, 1, A.hit_warhead),
+    Munition(ItemId.DART, Family.DART, 3.0, 9.0, 120.0, 300.0, 900.0, 180.0, ticks(5), ticks(7),
              15.0, 5000.0, 14.0, 2, A.hit_warhead),
 )}
 

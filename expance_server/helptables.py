@@ -10,6 +10,7 @@ from __future__ import annotations
 from html import escape
 
 from . import ships as SH
+from .clock import seconds
 from .ships import ALLOYS, FRAMES, ITEMS, MUNITIONS, PARTS, SECTION_NAMES, TEMPLATES, ItemCat
 from .tech import (STATS, ArmorPlate, Bridge, Capacitor, Drive, Emitter, Family, Generator, Hold,
                    Launcher, Radiator, Rcs, Sensor, Shield, StatId, upgrade_cost)
@@ -107,7 +108,7 @@ def energy_weapons() -> str:
             continue
         rows.append([f"<strong>{escape(p.name)}</strong>", escape(DAMAGE_KIND[t.family]),
                      f"{num(t.damage)} → {num(t.damage_far)}",
-                     f"{km(t.full)} / {km(t.range)}", f"{num(t.cooldown / 10)} s",
+                     f"{km(t.full)} / {km(t.range)}", f"{num(round(seconds(t.cooldown), 2))} s",
                      num(t.energy), num(t.heat), f"{num(t.speed / 1000)} km/s",
                      _arc(t.arc), str(t.bank)])
     return _table(["Weapon", "Damage type", "Damage (close → far)", "Full damage to / max range",
@@ -123,7 +124,7 @@ def launchers() -> str:
             continue
         rounds = ", ".join(ITEMS[m.item].name for m in MUNITIONS.values() if m.family == t.family)
         rows.append([f"<strong>{escape(p.name)}</strong>", escape(rounds), str(t.mag),
-                     f"{num(t.reload / 10)} s", f"{num(t.cooldown / 10)} s", _arc(t.arc)])
+                     f"{num(round(seconds(t.reload), 2))} s", f"{num(round(seconds(t.cooldown), 2))} s", _arc(t.arc)])
     return _table(["Launcher", "Fires", "Magazine", "Reload a round (from the hold)",
                    "Between launches", "Arc"], rows, wrap=(1,))
 

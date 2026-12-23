@@ -50,18 +50,19 @@ from pathlib import Path
 from typing import Callable
 
 from . import vec as V
+from .clock import TICK_RATE, seconds, ticks
 from .protocol import BodyKind
 from .sim import body_name
 
 log = logging.getLogger("expance.battles")
 
 FORMAT = 3                    # recording format (battlefilm.FORMATS); 3 adds the rounds' targets
-BATTLE_QUIET = 100            # ticks (10 s) without a shot or a hit: the battle is over
+BATTLE_QUIET = ticks(10)      # without a shot or a hit: the battle is over
 STANDOFF_RANGE = 15_000.0     # m: a hostile this close to a pilot in the battle keeps it on ...
-STANDOFF_QUIET = 600          # ... for up to this many ticks (60 s) without a shot or a hit
-BATTLE_TAIL = 30              # ticks kept after the last action (the wreck burning out)
-BATTLE_MIN_TICKS = 30         # shorter scraps (3 s) are not filmed
-BATTLE_MAX_TICKS = 3000       # 5 min: then the recording closes; more fighting starts a new one
+STANDOFF_QUIET = ticks(60)    # ... for up to this long without a shot or a hit
+BATTLE_TAIL = ticks(3)        # kept after the last action (the wreck burning out)
+BATTLE_MIN_TICKS = ticks(3)   # shorter scraps are not filmed
+BATTLE_MAX_TICKS = ticks(300)  # 5 min: then the recording closes; more fighting starts a new one
 BATTLE_JOIN = 15_000.0        # m: action this close to a battle's centre is part of it
 BATTLE_FIELD = 20_000.0       # m: other ships this close to the centre are filmed too
 MAX_SHIPS = 24                # ships recorded per tick, nearest the action first
@@ -71,7 +72,7 @@ MAX_BATTLES = 8               # recorded at once (one per cluster of action)
 JUMP = 5_000.0                # m in a tick: a respawn or warp, not flight (the track restarts)
 BODY_RANGE = 400_000.0        # m: stations (and any planet) this close appear in the film
 BODY_MIN_ANGLE = 0.0015       # rad: farther planets appear while at least this big (~1 px)
-OFFER_TICKS = 300             # 30 s for a pilot to ask for the film of a battle just over
+OFFER_TICKS = ticks(30)       # for a pilot to ask for the film of a battle just over
 OFFER_TEXT = "Battle over: press [sto] within 30 s to film it."
 MAX_PENDING = 16              # recordings waiting for the compositor (more: the newest are dropped)
 DEFAULT_QUOTA = 4 << 30       # bytes of finished films kept
@@ -311,7 +312,7 @@ class Recorder:
                         near_name, near_d = body_name(info, i), d
         return {"format": FORMAT, "id": b.id, "world": self.world,
                 "sector": [b.anchor.sx, b.anchor.sy], "near": near_name,
-                "time": int(self.clock()), "tick_rate": 10, "start": b.start,
+                "time": int(self.clock()), "tick_rate": TICK_RATE, "start": b.start,
                 "bodies": bodies}
 
     def _frame(self, b: Battle, sim) -> None:
@@ -421,7 +422,7 @@ class Recorder:
         length = b.last - b.start
         names = sorted(set(b.players.values()))
         if length < BATTLE_MIN_TICKS or b.hits == 0 or not names:
-            log.info("battle %s: %.1f s, %d hits: too slight to film", b.id, length / 10, b.hits)
+            log.info("battle %s: %.1f s, %d hits: too slight to film", b.id, seconds(length), b.hits)
             self._abandon(b)
             return
         trailer = {"end": b.last + BATTLE_TAIL, "last": b.last, "pilots": names,
@@ -433,7 +434,7 @@ class Recorder:
         held = b.path.with_name(f"{b.id}.held.gz")
         os.replace(b.path, held)
         log.info("battle %s: over after %.1f s (%s; %d Vex, %d kills): offered for filming",
-                 b.id, length / 10, ", ".join(names), len(b.foes), b.kills)
+                 b.id, seconds(length), ", ".join(names), len(b.foes), b.kills)
         self.offers.append(Offer(b.id, held, set(b.players), sim.ticks + OFFER_TICKS))
         self.notices.extend((pid, OFFER_TEXT) for pid in sorted(b.players))
 
