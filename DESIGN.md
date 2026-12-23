@@ -444,9 +444,13 @@ to share a ship are merged into the one recorded longer. Other ships within
 20 km are filmed too. Ten times a second the recorder (`battles.py`) writes the ships
 (stock model number, position, orientation, thrust, wrecked and overheated
 sections), bolts, rockets and new explosions to a temporary gzip file
-(format 2: a ship's destruction names the ship and its killer).
-Ten seconds without a shot or a hit ends the battle; the film keeps 3 s
-after the last action. Battles over 5 minutes are cut into separate films.
+(format 2: a ship's destruction names the ship and its killer; format 3:
+each bolt and rocket names its target). Ten seconds without a shot or a
+hit ends the battle, unless a ship hostile to one of its pilots (a Vex that
+has chosen to fight them, or a player who shot at them in the last minute)
+is still within 15 km of them, both in space: a standoff (circling, lining
+up, missing) ends after 60 s without action, or once the hostile is gone,
+docked or out of range. The film keeps 3 s after the last action. Battles over 5 minutes are cut into separate films.
 Not filmed: fights with a practice drone, and battles under 3 s or with no
 hit at all. A battle over is held for 30 s (`{id}.held.gz`) and its pilots
 get a system message: "Battle over: press [sto] within 30 s to film it."
@@ -456,27 +460,26 @@ stops or restarts). Nothing is filmed that nobody in it asked for.
 
 The compositor (`battlefilm.py`) runs later, in a low-priority child
 process, one film at a time and only while the server has CPU and memory to
-spare. Its camera director builds every shot the same way: a direction to
-look from, the things that must be in the picture (ships, a round in
-flight, an explosion) and the ship the camera rides with; the camera then
-goes as close as it can with all of them inside 72% of the frame and at
-least 20 m + 3.5 radii from the nearest ship. Kills come first: every ship
-destroyed is filmed from just before the killing round leaves the killer,
-over the killer's shoulder at the victim (source, tracer, impact), then in
-on the explosion for 3 s. If the camera could not reach the killer before
-the round lands it films from the victim's side instead, the round coming
-at it; a kill far from the camera is flown to early enough; kills under
-way together are framed together. Between kills the director follows the
-hero (the pilot who fought most; whoever is busiest while it is out of the
-fight): over its shoulder at its foe, from behind the foe (within 2.5 km),
-and from the side (within 1.2 km). The over-the-shoulder offset is a few
-ship lengths whatever the range, so the near ship stays large. The camera's framing is smoothed relative to the ship
-each shot is built on (smoothing in world space drifts off ships moving
-hundreds of m/s; direction and distance apart, so it swings round a ship
-rather than through it), and a change of ship is a glide on a critically
-damped spring (near the camera speed; a long way in at most 2.5 s), so the
-camera flies there and never jumps. It then turns just enough to keep the
-hero (or the kill) in frame and the foe too wherever both fit. A hit on a shield flares across the struck ship's shield
+spare. Its camera director rides with the **pilot in the action**: the player
+firing, or being fired at, right now. The camera sits close behind that
+pilot (4 ship radii + 25 m, a little to the side and above, about 80 m for
+a starter), looking past them at the hostile they are engaged with, so the
+pilot is large in the foreground and the enemy is out in the distance. The
+engaged hostile is the one the pilot is shooting at, or the one opening
+fire on them, by each round's target (recorded since format 3; older
+recordings: the ship the round is aimed at) or a kill. An engagement holds
+while it is busy, stays on a destroyed foe's explosion for 3 s, and after
+1.5 s of quiet gives way to the busiest one starting in the next 1.5 s
+(the same pilot's first; a pilot more than 2 km off is noticed 2.5 s
+sooner, so the camera can get there). With nothing going on it stays with
+a pilot still in the fight, facing the nearest hostile. It never cuts: the
+framing is smoothed relative to the pilot (direction and distance apart,
+so a new hostile, or two ships passing, swings it round the pilot at its
+distance over about a second), and a change of pilot is a minimum-jerk
+flight that starts and ends gently (near the camera speed; a long way in at
+most 2.5 s). It then turns just enough to keep the pilot in frame, and the
+hostile too wherever both fit. A blast right on the camera (a hit on the
+pilot it rides with) fades so it never fills the frame. A hit on a shield flares across the struck ship's shield
 bubble: a lattice of blue hexagonal cells lit around the impact, and a
 ripple running out over it, under the explosion. Films are 1280x720, 30 fps, H.264, with the default art
 only, callsigns over the ships and a title card (sector, nearest body,

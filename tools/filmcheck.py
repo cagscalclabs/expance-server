@@ -156,28 +156,33 @@ def evaluate(path, verbose=False):
     r = BF.load(str(path))
     fps = 30
     eye, look, shots = BF.plan(r, fps)
-    hero = BF.pick_hero(r)
-    n = hero_in = foe_n = foe_in = 0
-    sizes_h, sizes_f = [], []
-    foe = None
+    n = hero_in = foe_n = foe_in = beyond = 0
+    sizes_h, sizes_f, dists = [], [], []
     bases = [BF.camera_basis(eye[i], look[i], None) for i in range(len(eye))]
+    switches = sum(1 for i in range(1, len(shots)) if shots[i] != shots[i - 1])
     for i in range(0, len(eye), 3):
         tau = i / 3
-        k = min(r.n - 1, int(tau))
-        hs = BF.sample_track(hero, tau)
-        if hs is None or shots[i] == BF.KILL or not hero.part[k]:
+        pair = shots[i]
+        if pair is None:
+            continue
+        pt = r.tracks[pair[0]]
+        hs = BF.sample_track(pt, tau)
+        if hs is None:
             continue
         n += 1
         ph = proj(eye[i], bases[i], hs[0])
         hero_in += inside(ph)
-        sizes_h.append(px(BF._radius(hero), ph))
-        foe = BF._foe_of(r, hero, k, hs[0], foe)
-        fs = BF.sample_track(foe, tau) if foe is not None else None
+        sizes_h.append(px(BF._radius(pt), ph))
+        dp = float(np.linalg.norm(hs[0] - eye[i]))
+        dists.append(dp)
+        ft = r.tracks.get(pair[1]) if pair[1] else None
+        fs = BF.sample_track(ft, tau) if ft is not None else None
         if fs is not None:
             foe_n += 1
             pf = proj(eye[i], bases[i], fs[0])
             foe_in += inside(pf)
-            sizes_f.append(px(BF._radius(foe), pf))
+            beyond += float(np.linalg.norm(fs[0] - eye[i])) > dp
+            sizes_f.append(px(BF._radius(ft), pf))
     kills = []
     for d in deaths(r):
         kr = killing_round(r, d)
@@ -213,6 +218,8 @@ def evaluate(path, verbose=False):
         for j in np.argsort(step)[-3:]:
             print("   big step", j, round(float(step[j] * fps)), shots[max(0, j - 2):j + 3])
     return dict(sec=round((r.n - 1) / 10), hero=hero_in / max(n, 1), foe=foe_in / max(foe_n, 1),
+                beyond=beyond / max(foe_n, 1), dist=float(np.median(dists)) if dists else 0,
+                dist90=float(np.percentile(dists, 90)) if dists else 0, switches=switches,
                 hero_px=float(np.median(sizes_h)) if sizes_h else 0,
                 foe_px=float(np.median(sizes_f)) if sizes_f else 0,
                 jerk=float(np.abs(np.diff(step)).max()), top=float(step.max() * fps),
@@ -226,7 +233,8 @@ def main(names):
         for p in films:
             m = evaluate(p, verbose='-v' in sys.argv)
             ks = m.pop("kills")
-            print(f"{name:5s} {m['sec']:3d}s hero {m['hero']:.2f} foe {m['foe']:.2f} "
+            print(f"{name:5s} {m['sec']:3d}s pilot {m['hero']:.2f} at {m['dist']:.0f}/{m['dist90']:.0f} m "
+                  f"foe {m['foe']:.2f} beyond {m['beyond']:.2f} switches {m['switches']} "
                   f"px h {m['hero_px']:5.1f} f {m['foe_px']:5.1f} jerk {m['jerk']:4.1f} "
                   f"top {m['top']:5.0f} m/s  films {len(films)}")
             for k in ks:

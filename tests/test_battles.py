@@ -95,7 +95,9 @@ def test_a_fight_is_recorded_and_closed_when_quiet(recording):
     row = frames[0]["s"][0]
     assert len(row) == 19 and row[1] in (1, 2, 3)      # stock model numbers only
     assert any(f["b"] for f in frames) and any(f["e"] for f in frames)
-    assert all(len(b) == 12 for f in frames for b in f["b"])
+    assert all(len(b) == 13 for f in frames for b in f["b"])
+    assert all(len(r) == 11 for f in frames for r in f["r"])
+    assert any(b[12] for f in frames for b in f["b"])          # what each bolt was fired at
     assert all(len(e) == 13 for f in frames for e in f["e"])
     deaths = [e for f in frames for e in f["e"] if e[8] == FX.DEATH]
     assert deaths and all(e[11] and e[12] == 1 for e in deaths)   # who died; pilot 1 killed them
@@ -173,6 +175,38 @@ def test_one_battle_however_far_the_shooters_are(tmp_path):
     rec.close()
 
 
+def test_a_standoff_keeps_the_battle_on(tmp_path):
+    """Nobody firing for a while (circling, lining up, missing) while a Vex
+    is still hostile and near: the battle goes on, up to STANDOFF_QUIET;
+    once the Vex is gone, BATTLE_QUIET ends it as usual."""
+    sim, pid, s, vs = stage(nvex=1)
+    v = vs[0]
+    rec = B.Recorder(tmp_path, lambda p: None)
+    sim._fire_laser(s)
+    sim._step_vex = lambda _v: None                    # it holds its fire (and its place)
+    for _ in range(B.BATTLE_QUIET + 50):
+        sim.step()
+        rec.observe(sim)
+    (b,) = rec.battles                                 # still on: a standoff
+    assert sim.dist(s, v) < B.STANDOFF_RANGE           # (the shot missed: v is not in it)
+    for _ in range(B.STANDOFF_QUIET):
+        sim.step()
+        rec.observe(sim)
+    assert not rec.battles                             # ... but not for ever
+    # a Vex gone: the usual 10 s
+    sim, pid, s, vs = stage(nvex=1)
+    rec = B.Recorder(tmp_path, lambda p: None)
+    sim._fire_laser(s)
+    sim._step_vex = lambda _v: None
+    sim.step()
+    rec.observe(sim)
+    del sim.ships[vs[0].id]
+    for _ in range(B.BATTLE_QUIET + 2):
+        sim.step()
+        rec.observe(sim)
+    assert not rec.battles
+
+
 def test_practice_and_slight_scraps_are_not_filmed(tmp_path):
     done = []
     sim, pid, s, vs = stage(practice=True)
@@ -201,13 +235,20 @@ def test_recording_failure_does_not_stop_the_game(tmp_path, monkeypatch):
 
 
 # ------------------------------------------------------------------ director
+def _seen(eye, look, p, share=1.0):
+    f, r, u = BF.camera_basis(eye, look, None)
+    d = p - eye
+    z = float(np.dot(d, f))
+    return z > 0 and abs(np.dot(d, u)) <= z * BF.TAN_HALF_Y * share \
+        and abs(np.dot(d, r)) <= z * BF.TAN_HALF_X * share
+
+
 def test_camera_moves_and_never_jumps(recording):
     rec = BF.load(str(recording))
     fps = 30
     eye, look, shots = BF.plan(rec, fps)
     assert len(eye) == (rec.n - 1) * 3 + 1 and np.isfinite(eye).all() and np.isfinite(look).all()
-    hero = BF.pick_hero(rec)
-    assert rec.names[hero.id] == "A"
+    assert rec.names[BF.pick_hero(rec).id] == "A"
     step = np.linalg.norm(np.diff(eye, axis=0), axis=1)
     top = max(float(np.linalg.norm(BF._velocity(t, k))) for t in rec.tracks.values()
               for k in range(rec.n))
@@ -215,103 +256,130 @@ def test_camera_moves_and_never_jumps(recording):
     assert step.max() <= (top + 2 * BF.CAM_SPEED) / fps
     # and its speed changes smoothly (no snap from one framing to the next)
     assert np.abs(np.diff(step)).max() < 8.0
-    # the hero is always in the frame, and the ship it is fighting nearly
-    # always too (kill shots frame the blast instead)
-    def seen(p, f, r, u, e):
-        d = p - e
-        z = float(np.dot(d, f))
-        half = math.tan(math.radians(BF.FOV_Y) / 2) * z
-        return z > 0 and abs(np.dot(d, u)) < half and abs(np.dot(d, r)) < half * 16 / 9
-    n = hero_in = foe_n = foe_in = 0
-    foe = None
-    for i in range(0, len(eye), 3):
-        tau = i / 3
-        s = BF.sample_track(hero, tau)
-        if s is None or shots[i] == BF.KILL or not hero.part[int(tau)]:
-            continue
-        f, r, u = BF.camera_basis(eye[i], look[i], None)
-        n += 1
-        hero_in += seen(s[0], f, r, u, eye[i])
-        foe = BF._foe_of(rec, hero, min(rec.n - 1, int(tau)), s[0], foe)
-        fs = BF.sample_track(foe, tau) if foe is not None else None
-        if fs is not None:
-            foe_n += 1
-            foe_in += seen(fs[0], f, r, u, eye[i])
-    assert hero_in == n and foe_n > 0
-    assert foe_in >= 0.7 * foe_n, (foe_in, foe_n)
-    assert {BF.CHASE, BF.KILL} <= set(shots)
 
 
-def test_every_kill_is_filmed_from_the_shot_to_the_explosion(recording):
-    """The killing round from the killer's guns to the impact, with both
-    ships in the picture, then the explosion; and closer than the ships'
-    distance apart (the camera goes in as far as it can)."""
+def test_the_pilot_is_close_and_the_engaged_hostile_beyond(recording):
+    """Through the fight: the pilot in the action always in the picture and
+    near the camera; the hostile it is engaged with in the picture too,
+    out beyond it."""
     rec = BF.load(str(recording))
     eye, look, shots = BF.plan(rec, 30)
-    kills = BF.find_kills(rec)
-    assert kills and all(k.victim is not None and k.killer is not None for k in kills)
-    assert all(k.path and k.fire < k.death for k in kills)
-
-    def inside(p, i, share=1.0):
-        f, r, u = BF.camera_basis(eye[i], look[i], None)
-        d = p - eye[i]
-        z = float(np.dot(d, f))
-        return z > 0 and abs(np.dot(d, u)) <= z * BF.TAN_HALF_Y * share \
-            and abs(np.dot(d, r)) <= z * BF.TAN_HALF_X * share
-    for k in kills:
-        ticks = range(k.fire, k.death)
-        seen = [inside(BF.sample_track(k.killer, t)[0], t * 3)
-                and inside(BF.sample_track(k.victim, t)[0], t * 3)
-                and (t not in k.path or inside(k.path[t], t * 3)) for t in ticks]
-        assert sum(seen) >= 0.9 * len(seen), (k.victim.id, sum(seen), len(seen))
-        assert all(shots[t * 3] == BF.KILL for t in range(k.death - 5, k.death + 15))
-        blast = [inside(k.pos + k.vel * j * BF.TICK_S, (k.death + j) * 3, 0.9)
-                 for j in range(0, 25) if (k.death + j) * 3 < len(eye)]
-        assert all(blast), (k.victim.id, blast)
-        # ... and it fills a good part of the frame once the camera is in
-        j = min(len(eye) - 1, (k.death + 15) * 3)
-        dist = float(np.linalg.norm(eye[j] - (k.pos + k.vel * 1.5)))
-        assert k.size / (dist * BF.TAN_HALF_Y) > 0.05, dist
+    n = close = foe_n = foe_in = beyond = 0
+    for i in range(0, len(eye), 3):
+        tau = i / 3
+        pair = shots[i]
+        assert pair is not None
+        ps = BF.sample_track(rec.tracks[pair[0]], tau)
+        if ps is None:
+            continue
+        n += 1
+        assert _seen(eye[i], look[i], ps[0]), i
+        dp = float(np.linalg.norm(ps[0] - eye[i]))
+        close += dp < 250.0
+        fs = BF.sample_track(rec.tracks[pair[1]], tau) if pair[1] else None
+        if fs is not None:
+            foe_n += 1
+            foe_in += _seen(eye[i], look[i], fs[0])
+            beyond += float(np.linalg.norm(fs[0] - eye[i])) > dp
+    assert n and close >= 0.9 * n, (close, n)
+    assert foe_n and foe_in >= 0.85 * foe_n, (foe_in, foe_n)
+    assert beyond >= 0.9 * foe_n, (beyond, foe_n)
 
 
-def test_fit_frames_everything_as_close_as_it_can():
-    pts = [(np.array((0.0, 0.0, 0.0)), 15.0), (np.array((1000.0, 120.0, -40.0)), 15.0)]
-    view = np.array((1.0, 0.12, -0.04))
-    eye, look = BF._fit(view, pts, [(pts[0][0], 15.0)])
-    f, r, u = BF.camera_basis(eye, look, None)
-    for p, rad in pts:
-        d = p - eye
-        z = float(np.dot(d, f))
-        assert abs(np.dot(d, r)) + rad <= z * BF.TAN_HALF_X * BF.FIT_SHARE + 1e-6
-        assert abs(np.dot(d, u)) + rad <= z * BF.TAN_HALF_Y * BF.FIT_SHARE + 1e-6
-    # one of them is right at the edge: no closer would do
-    edge = max(max((abs(np.dot(p - eye, r)) + rad) / (np.dot(p - eye, f) * BF.TAN_HALF_X),
-                   (abs(np.dot(p - eye, u)) + rad) / (np.dot(p - eye, f) * BF.TAN_HALF_Y))
-               for p, rad in pts)
-    near = float(np.dot(pts[0][0] - eye, f))
-    assert edge == pytest.approx(BF.FIT_SHARE, rel=1e-3) or near == pytest.approx(
-        BF.NEAR_GAP + 3.5 * 15.0, rel=1e-3)
-
-
-def test_a_far_off_kill_is_flown_to_in_time():
-    """A kill across the battle: the camera flies there (no cut) and is
-    in place before the killing round is fired."""
-    rec = _two_fights()
+def test_every_kill_by_the_pilot_is_in_the_picture(recording):
+    """The pilot's kills happen in view: the victim (the engaged hostile)
+    as the round lands, and the explosion."""
+    rec = BF.load(str(recording))
     eye, look, shots = BF.plan(rec, 30)
-    k = next(x for x in BF.find_kills(rec) if x.victim.id == 20)
-    assert k.killer.id == 2 and k.fire == 56
+    kills = [k for k in BF.find_kills(rec) if k.killer is not None and k.killer.team == 0]
+    assert kills
+    for k in kills:
+        i = min(len(eye) - 1, k.death * 3)
+        assert shots[i] == (k.killer.id, k.victim.id)
+        before = BF.sample_track(k.victim, k.death - 1)[0]
+        assert _seen(eye[i - 3], look[i - 3], before)
+        assert all(_seen(eye[j], look[j], k.pos + k.vel * (j / 3 - k.death) * BF.TICK_S)
+                   for j in range(i, min(len(eye), i + 30)))
+
+
+def _bolt(bid, owner, frm, to, target=None):
+    d = np.subtract(to, frm)
+    d = (d / np.linalg.norm(d)).tolist()
+    row = [bid, owner, *frm, *d, 2000, 40, 0, 0]
+    return row if target is None else row + [target]
+
+
+def _three_ships(n=150, fire=(), fmt=3):
+    """Pilot 1 at the origin, Vex 10 ahead of it and Vex 11 off to the side;
+    `fire`: (tick, owner, target, recorded) bolts."""
+    pos = {1: (0.0, 0.0, 0.0), 10: (1500.0, 0.0, 0.0), 11: (0.0, 1500.0, 0.0)}
+    rows = []
+    for k in range(n):
+        s = [[1, 1, 0, *pos[1], 1, 0, 0, 0, 0, 1, 1, 1, 0, 0, 1, 0, 0],
+             [10, 3, 1, *pos[10], -1, 0, 0, 0, 0, 1, 1, 1, 0, 0, 1, 0, 0],
+             [11, 3, 1, *pos[11], 0, -1, 0, 0, 0, 1, 1, 1, 0, 0, 1, 0, 0]]
+        b = [_bolt(1000 + k * 10 + j, o, pos[o], pos[t], t if rec_t else None)
+             for j, (tk, o, t, rec_t) in enumerate(fire) if tk == k]
+        rows.append({"t": 1000 + k, "s": s, "b": b, "r": [], "e": [], "c": [0, 0, 0]})
+    return BF.load(_write_rec(rows, fmt=fmt))
+
+
+def test_the_engaged_hostile_is_the_one_fired_at():
+    rec = _three_ships(fire=[(t, 1, 11, True) for t in range(40, 100, 5)])
+    sched = BF.schedule(rec)
+    assert sched[60] == (1, 11)
+    assert sched[40 - BF.ENGAGE_LEAD + 1] == (1, 11)        # taken up before the first shot
+    eye, look, shots = BF.plan(rec, 30)
+    i = 70 * 3
+    p, q = rec.tracks[1].pos[70], rec.tracks[11].pos[70]
+    assert _seen(eye[i], look[i], p) and _seen(eye[i], look[i], q, 0.5)
+    assert float(np.linalg.norm(eye[i] - p)) < 250.0
+    # looking past the pilot at Vex 11 (not at Vex 10, ahead of its nose)
+    f, _, _ = BF.camera_basis(eye[i], look[i], None)
+    assert np.dot(f, BF._norm(q - p)) > 0.8
+
+
+def test_a_hostile_opening_fire_is_engaged_and_rounds_need_no_target():
+    rec = _three_ships(fire=[(t, 10, 1, False) for t in range(30, 70, 5)], fmt=2)
+    assert BF.schedule(rec)[50] == (1, 10)
+
+
+def test_switching_hostile_swings_round_the_pilot():
+    fire = [(t, 1, 10, True) for t in range(10, 50, 5)] + \
+           [(t, 1, 11, True) for t in range(100, 140, 5)]
+    rec = _three_ships(n=150, fire=fire)
+    sched = BF.schedule(rec)
+    assert sched[30] == (1, 10) and sched[120] == (1, 11)
+    eye, look, shots = BF.plan(rec, 30)
+    p = rec.tracks[1].pos[0]
+    dist = np.linalg.norm(eye - p, axis=1)
+    step = np.linalg.norm(np.diff(eye, axis=0), axis=1)
+    assert dist.max() < 300.0                       # round the pilot, not through the battle
+    assert step.max() < BF.CAM_SPEED / 30 + 1e-6 and np.abs(np.diff(step)).max() < 3.0
+
+
+def test_the_camera_flies_to_another_pilot_in_time():
+    """The action moves to a pilot 15 km off: the camera flies there (no
+    cut) and is behind it before its killing shot."""
+    rec = _two_fights()
+    sched = BF.schedule(rec)
+    assert sched[15] == (1, 10) and sched[60] == (2, 20)
+    eye, look, shots = BF.plan(rec, 30)
     step = np.linalg.norm(np.diff(eye, axis=0), axis=1)
     assert np.abs(np.diff(step)).max() < 25.0                  # a glide, however fast
+    k = next(x for x in BF.find_kills(rec) if x.victim.id == 20)
+    assert k.killer.id == 2 and k.fire == 86
     i = k.fire * 3
-    f, r, u = BF.camera_basis(eye[i], look[i], None)
-    d = BF.sample_track(k.killer, k.fire)[0] - eye[i]
-    assert np.dot(d, f) > 0 and float(np.linalg.norm(d)) < 3000.0
+    p = BF.sample_track(k.killer, k.fire)[0]
+    assert _seen(eye[i], look[i], p) and float(np.linalg.norm(p - eye[i])) < 300.0
+    assert _seen(eye[i], look[i], BF.sample_track(k.victim, k.fire)[0])
 
 
 def _two_fights():
     """A synthetic recording (format 2): pilot 1 fights Vex 10 at the
-    origin; 15 km off, pilot 2 kills Vex 20 with a bolt at tick 60."""
-    n = 120
+    origin until tick 20; 15 km off, pilot 2 opens fire on Vex 20 at tick
+    60 and kills it with a bolt at tick 90."""
+    n = 150
     rows = []
     for k in range(n):
         s = []
@@ -319,12 +387,16 @@ def _two_fights():
         s.append([1, 1, 0, x, 0.0, 0.0, 1, 0, 0, 0, 0, 1, 1, 1, 0, 0, 1, 0, 0])
         s.append([10, 3, 1, x + 900, 100.0, 0.0, -1, 0, 0, 0, 0, 1, 1, 1, 0, 0, 1, 0, 0])
         s.append([2, 2, 0, 15000.0, 0.0, 0.0, 0, 1, 0, 0, 0, 1, 1, 1, 0, 0, 1, 0, 0])
-        s.append([20, 3, 1, 15000.0, 800.0, 0.0, 0, -1, 0, 0, 0, 1, int(k < 60), 1, 0, 0, 1, 0, 0])
+        s.append([20, 3, 1, 15000.0, 800.0, 0.0, 0, -1, 0, 0, 0, 1, int(k < 90), 1, 0, 0, 1, 0, 0])
         b = []
-        if 56 <= k < 60:                                  # the killing bolt, 200 m a tick
-            b.append([500, 2, 15000.0, 0.0 + 200 * (k - 56) + 100, 0.0, 0, 1, 0, 2000, 40, 0, 0])
+        if k < 20 and k % 5 == 0:
+            b.append(_bolt(100 + k, 1, (x, 0.0, 0.0), (x + 900, 100.0, 0.0)))
+        if 60 <= k < 86 and k % 4 == 0:
+            b.append(_bolt(300 + k, 2, (15000.0, 0.0, 0.0), (15000.0, 800.0, 0.0)))
+        if 86 <= k < 90:                                  # the killing bolt, 200 m a tick
+            b.append([500, 2, 15000.0, 0.0 + 200 * (k - 86) + 100, 0.0, 0, 1, 0, 2000, 40, 0, 0])
         e = []
-        if k == 60:
+        if k == 90:
             e.append([600, 0, 15000.0, 800.0, 0.0, 0, 0, 0, 3, 30.0, 0, 20, 2])
         rows.append({"t": 1000 + k, "s": s, "b": b, "r": [], "e": e, "c": [0, 0, 0]})
     path = _write_rec(rows)
@@ -355,7 +427,7 @@ def test_format_1_recordings_still_load():
     (k,) = BF.find_kills(rec)
     assert k.victim.id == 9 and k.killer is None          # (format 1: the ship at the blast)
     eye, look, shots = BF.plan(rec, 30)
-    assert np.isfinite(eye).all() and BF.KILL in shots
+    assert np.isfinite(eye).all() and shots[0] == (1, 9)
 
 
 def test_titles():

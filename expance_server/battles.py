@@ -9,7 +9,10 @@ Three parts, all in this module except the compositor:
   joins the same battle. While it lasts, the ships in it (and any other
   ship within BATTLE_FIELD of the action), the bolts, the rockets and the
   new explosions are written each tick to a temporary file (gzip, one JSON
-  line a tick). BATTLE_QUIET ticks without action end the battle. Fights
+  line a tick). BATTLE_QUIET ticks without action end the battle, unless
+  it is a standoff: a ship in it still hostile to a pilot in it and within
+  STANDOFF_RANGE (circling, lining up, missing), which ends it only after
+  STANDOFF_QUIET ticks without action, or when it breaks up. Fights
   against a practice drone are not recorded, and nor are scraps too short
   or without a single hit. A battle over is only *offered*: its pilots are
   told they can press [sto->] (ACTION 11) within OFFER_TICKS to have it
@@ -52,8 +55,10 @@ from .sim import body_name
 
 log = logging.getLogger("expance.battles")
 
-FORMAT = 2                    # recording format version (the compositor reads 1 and 2)
+FORMAT = 3                    # recording format (battlefilm.FORMATS); 3 adds the rounds' targets
 BATTLE_QUIET = 100            # ticks (10 s) without a shot or a hit: the battle is over
+STANDOFF_RANGE = 15_000.0     # m: a hostile this close to a pilot in the battle keeps it on ...
+STANDOFF_QUIET = 600          # ... for up to this many ticks (60 s) without a shot or a hit
 BATTLE_TAIL = 30              # ticks kept after the last action (the wreck burning out)
 BATTLE_MIN_TICKS = 30         # shorter scraps (3 s) are not filmed
 BATTLE_MAX_TICKS = 3000       # 5 min: then the recording closes; more fighting starts a new one
@@ -177,10 +182,33 @@ class Recorder:
                 self._action(sim, e.sx, e.sy, e.pos, (e.on,), hit=True)
         self._merge()
         for b in list(self.battles):
-            if sim.ticks - b.last >= BATTLE_QUIET or sim.ticks - b.start >= BATTLE_MAX_TICKS:
+            quiet = sim.ticks - b.last
+            if (quiet >= STANDOFF_QUIET or sim.ticks - b.start >= BATTLE_MAX_TICKS
+                    or (quiet >= BATTLE_QUIET and not self._standoff(b, sim))):
                 self._finish(b, sim)
             else:
                 self._frame(b, sim)
+
+    @staticmethod
+    def _standoff(b: Battle, sim) -> bool:
+        """Is the battle still on, quiet as it is: a ship hostile to a pilot
+        in it (a Vex that has chosen to fight them, or a player who shot at
+        them lately; in the battle or not: shots that missed name nobody)
+        within STANDOFF_RANGE of them, both in space?"""
+        from .protocol import ContactKind
+        pilots = [s for i in b.participants if (s := sim.ships.get(i)) is not None
+                  and s.is_player and s.in_space and s.docked is None]
+        if not pilots:
+            return False
+        for o in sim.ships.values():
+            if not o.in_space or o.docked is not None or o.practice:
+                continue
+            for p in pilots:
+                if (o is not p and sim.near(p, o.sx, o.sy)
+                        and sim.dist(p, o) <= STANDOFF_RANGE
+                        and sim.disposition(p, o) == ContactKind.HOSTILE):
+                    return True
+        return False
 
     def _filmable(self, sim, ids) -> bool:
         """Action by or at a pilot, and not practice."""
@@ -354,7 +382,8 @@ class Recorder:
             if V.dist(r, b.centre) > BATTLE_FIELD:
                 continue
             bolts.append([bo.id, bo.owner, *_vec(r), *_vec(bo.dir, 3), _r(bo.spec.speed, 0),
-                          _r(min(bo.spec.streak, bo.travelled), 0), bo.team, bo.spec.style])
+                          _r(min(bo.spec.streak, bo.travelled), 0), bo.team, bo.spec.style,
+                          bo.target])
             if len(bolts) >= MAX_BOLTS:
                 break
         rockets = []
@@ -365,7 +394,7 @@ class Recorder:
             if V.dist(r, b.centre) > BATTLE_FIELD:
                 continue
             rockets.append([rk.id, rk.owner, *_vec(r), *_vec(rk.vel, 1), int(rk.fuel > 0),
-                            rk.spec.style])
+                            rk.spec.style, rk.target])
             if len(rockets) >= MAX_ROCKETS:
                 break
         effects = []
@@ -379,8 +408,8 @@ class Recorder:
                             int(e.shield), e.victim, e.by])
         # rows (battlefilm.py reads them by position):
         #  s: id model team x y z fwd(3) up(3) alive thrust dead_mask hot_mask part jump shield
-        #  b: id owner x y z dir(3) speed streak team style
-        #  r: id owner x y z vel(3) burning style
+        #  b: id owner x y z dir(3) speed streak team style target (0: none; format 3)
+        #  r: id owner x y z vel(3) burning style target
         #  e: id on x y z vel(3) kind size shield victim by (DEATH: who died, who killed)
         line = {"t": sim.ticks, "s": rows, "b": bolts, "r": rockets, "e": effects,
                 "c": _vec(b.centre, 0)}

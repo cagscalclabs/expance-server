@@ -191,7 +191,8 @@ name.
 A fight is filmed when one of its pilots asks for it: the server records
 every fight (who was where, every bolt, rocket and explosion, ten times a
 second) to a temporary file in `{data-dir}/battles/rec/`. When it is over
-(10 s without a shot or a hit) its pilots are told "Battle over: press [sto]
+(10 s without a shot or a hit, with no hostile left within 15 km of its
+pilots; 60 s if one is) its pilots are told "Battle over: press [sto]
 within 30 s to film it." If one of them presses [sto->] (ACTION 11) in
 time, a background thread composes it into a third-person video for the
 World Map page ("Battle films", under the map; `/battles.json`,
@@ -199,13 +200,11 @@ World Map page ("Battle films", under the map; `/battles.json`,
 if nobody does, the recording is deleted. Offers left open when the server
 stops are deleted too.
 
-- A virtual camera director frames each shot as close as it can with
-  everything in it in the picture. Every kill is filmed from just before
-  the killing round is fired, over the killer's shoulder (the shot, the
-  tracer, the impact), then in on the explosion. Between kills it follows
-  the pilot who did the most fighting: over their shoulder toward the foe,
-  from behind the foe, and from the side. The camera flies between
-  framings (smoothed, speed-capped); it never cuts.
+- A virtual camera director rides with the pilot in the action (firing,
+  or being fired at): close behind them, looking past them at the hostile
+  they are engaged with, so the pilot is large in the foreground and the
+  enemy in the distance. When the action moves to another hostile it swings
+  round the pilot; to another pilot, it flies there. It never cuts.
 - Action involving a ship already in a battle is part of that battle,
   however far off (reinforcements, chases); battles that come to share a
   ship are merged.
