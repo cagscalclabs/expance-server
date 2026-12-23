@@ -50,7 +50,7 @@ from .protocol import (Action, AssetFormat, AssetTag, BodyKind, Channel, Color, 
                        WarpDrop,
                        WeaponState)
 from . import actions as A
-from .tech import Emitter, Launcher, Munition
+from .tech import Emitter, Launcher, Munition, stack_warp
 from .ships import (ALLOYS, AMMO, EMITTERS, LASERS, LAUNCHERS, MUNITIONS, SHIELDS, WEAPON_PARTS,
                     C, ENGINES, FRAMES, GENERATORS, ITEMS, PARTS, POD_RELOAD_TICKS,
                     POD_ROCKETS, REFUND_RATE, SECTION_NAMES, SELL_RATE, SENSOR_BASE,
@@ -1788,11 +1788,10 @@ class Sim:
         return self.sublight_rating(s) * s.levels[System.ENGINES] / LEVEL_MAX
 
     def warp_rating(self, s: Ship) -> float:
-        best = 0.0
-        for pid in _WARP_DRIVES:
-            for m in s.hull.working(pid):
-                best = max(best, m.tech.warp * m.efficiency)
-        return best
+        """Max warp from the working warp engines (each x its health),
+        stacked like the design's (tech.stack_warp)."""
+        return stack_warp([m.tech.warp * m.efficiency
+                           for pid in _WARP_DRIVES for m in s.hull.working(pid)])
 
     def warp_cap(self, s: Ship) -> float:
         """Highest warp factor allowed now (engine health x engine level)."""

@@ -90,6 +90,52 @@ def test_upgrades_boost_the_stat_they_name():
     assert T.upgrade_cost(1000, 2) == 700 and T.upgrade_cost(10, 1) == 50
 
 
+def test_engine_max_warp_upgrade_adds_a_quarter_a_half_then_one():
+    fusion = SH.PARTS[P_.FUSION_DRIVE].tech
+    assert StatId.WARP in fusion.upgrades and T.STATS[StatId.WARP].max_level == 3
+    got = [fusion.upgraded({StatId.WARP: n}).warp for n in (1, 2, 3)]
+    assert got == pytest.approx([2.25, 2.75, 3.75])
+    assert fusion.upgraded({StatId.WARP: 2, StatId.THRUST: 1}).thrust == \
+        pytest.approx(fusion.thrust * 1.1)
+    # an engine with no warp has none to raise
+    ion = SH.PARTS[P_.ION_DRIVE].tech
+    assert StatId.WARP not in ion.upgrades and StatId.THRUST in ion.upgrades
+    assert ion.upgraded({StatId.WARP: 3}).warp == 0.0
+    assert [ln for ln in fusion.upgraded({StatId.WARP: 1}).lines() if ln[0] == "Warp"] == \
+        [("Warp", "2.25")]
+
+
+def test_warp_engines_stack_best_plus_a_share_of_the_rest():
+    assert T.stack_warp([2.0, 2.0]) == pytest.approx(3.2)
+    assert T.stack_warp([2.0, 6.0]) == pytest.approx(6.0 + T.WARP_STACK * 2.0)
+    assert T.stack_warp([2.0, 0.0]) == 2.0 and T.stack_warp([]) == 0.0
+    warden = next(t.design for t in SH.TEMPLATES if t.name == "Corvette Warden")
+    assert SH.validate(warden).warp == pytest.approx(3.2)
+
+
+def test_a_warp_upgrade_is_part_of_the_design():
+    import dataclasses
+    aft = list(PATROL.slots[Section.AFT])
+    i = aft.index(P_.FUSION_DRIVE)
+    d = dataclasses.replace(PATROL, mods=((int(Section.AFT), i, int(StatId.WARP), 2),))
+    assert SH.validate(d).warp == pytest.approx(2.75)
+    assert SH.Design.from_json(d.to_json()).level(Section.AFT, i, StatId.WARP) == 2
+    # a saved warp level on an ion drive is dropped on load
+    ion = SH._d(FrameId.SKIFF, (0, 0), (P_.ION_DRIVE, 0), (0, 0), (0, 0), (P_.BRIDGE,),
+                (P_.FISSION,))
+    bad = dataclasses.replace(ion, mods=((int(Section.AFT), 0, int(StatId.WARP), 1),))
+    assert SH.Design.from_json(bad.to_json()).level(Section.AFT, 0, StatId.WARP) == 0
+
+
+def test_live_warp_rating_stacks_working_engines(world):
+    warden = next(t.design for t in SH.TEMPLATES if t.name == "Corvette Warden")
+    pid, s = pilot(world, warden)
+    assert world.warp_rating(s) == pytest.approx(3.2)
+    m = s.hull.working(P_.FUSION_DRIVE)[1]
+    m.hp = 0
+    assert world.warp_rating(s) == pytest.approx(2.0)
+
+
 # ---- arcs and follow ----------------------------------------------------------------
 
 def test_a_weapon_engages_only_within_its_mounts_arc(world):
@@ -249,6 +295,11 @@ def test_part_stats_and_an_upgrade_while_docked(world):
     assert "Dock" in world.systems(pid, WS.OP_UPGRADE, sec, slot, StatId.DAMAGE).text
     assert "cannot be upgraded" in world.systems(pid, WS.OP_UPGRADE, sec, slot,
                                                  StatId.POOL).text
+    assert "cannot be upgraded" in world.systems(pid, WS.OP_UPGRADE, sec, slot,
+                                                 StatId.WARP).text
+    eng = s.hull.working(P_.FUSION_DRIVE)[0]
+    assert {u.stat for u in world.systems(pid, WS.OP_PART, eng.section, eng.slot).upgrades} \
+        == {StatId.THRUST, StatId.WARP}
     dock(world, s)
     c0 = st.credits
     cost = T.upgrade_cost(SH.PARTS[P_.LASER].cost, 1)

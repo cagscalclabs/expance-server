@@ -72,6 +72,7 @@ class StatId(IntEnum):
     RANGE = 12        # sensor range
     CAPACITY = 13     # capacitor charge / hold space
     TURN = 14         # RCS turning
+    WARP = 15         # engine max warp factor (warp-capable engines only)
 
 
 @dataclass(frozen=True)
@@ -79,9 +80,13 @@ class StatSpec:
     id: int
     name: str                 # <= 12 chars (wire)
     step: float               # per level: fraction (mul / less) or units (add)
-    mode: str                 # "mul": x (1 + step L), "less": x (1 - step L), "add": + step L
+    mode: str                 # "mul": x (1 + step L), "less": x (1 - step L), "add": + step L,
+                              # "steps": + the sum of the first L entries of `steps`
     max_level: int = 3
+    steps: tuple[float, ...] = ()
 
+
+WARP_STEPS = (0.25, 0.50, 1.00)   # warp factor each engine upgrade level adds (+1.75 at 3)
 
 STATS: dict[int, StatSpec] = {s.id: s for s in (
     StatSpec(StatId.DAMAGE, "Damage", 0.10, "mul"),
@@ -98,6 +103,7 @@ STATS: dict[int, StatSpec] = {s.id: s for s in (
     StatSpec(StatId.RANGE, "Range", 0.15, "mul"),
     StatSpec(StatId.CAPACITY, "Capacity", 0.20, "mul"),
     StatSpec(StatId.TURN, "Turning", 0.10, "mul"),
+    StatSpec(StatId.WARP, "Max warp", 0.0, "steps", steps=WARP_STEPS),
 )}
 UPGRADE_COST_SHARE = 0.35     # credits per level: this x the part's price x the level
 UPGRADE_S_PER_TONNE = 15.0    # s per tonne of the part x the level (station rate)
@@ -105,6 +111,8 @@ UPGRADE_S_PER_TONNE = 15.0    # s per tonne of the part x the level (station rat
 
 def boosted(value: float, stat: int, level: int) -> float:
     spec = STATS[stat]
+    if spec.mode == "steps":
+        return value + sum(spec.steps[:level])
     if spec.mode == "add":
         return value + spec.step * level
     if spec.mode == "less":
@@ -153,7 +161,7 @@ class Tech:
         changes = {}
         for stat, lvl in levels.items():
             spec = self.BOOST.get(stat)
-            if spec is None or lvl <= 0:
+            if spec is None or lvl <= 0 or stat not in self.upgrades:
                 continue
             fields, whole = spec
             for f in fields:
@@ -192,16 +200,40 @@ class Drive(Tech):
     thrust: float                       # N
     sublight: float                     # fraction of c
     warp: float                         # max warp factor, 0 = none
-    BOOST: ClassVar = {StatId.THRUST: (("thrust",), False)}
+    BOOST: ClassVar = {StatId.THRUST: (("thrust",), False), StatId.WARP: (("warp",), False)}
+
+    @property
+    def upgrades(self) -> tuple[int, ...]:
+        # an engine with no warp coil has no warp to raise
+        return tuple(s for s in self.BOOST if s != StatId.WARP or self.warp > 0)
 
     def contribute(self, st, fit):
         st.thrust += self.thrust
         st.sublight = max(st.sublight, self.sublight * C)
-        st.warp = max(st.warp, self.warp)
+        if self.warp > 0:                 # ships.derive stacks these (stack_warp)
+            st.warp_drives.append(self.warp)
 
     def lines(self):
         return [("Thrust", f"{self.thrust / 1e6:.2f} MN"), ("Sublight", f"{self.sublight:.2f} c"),
-                ("Warp", f"{self.warp:.0f}" if self.warp else "none")]
+                ("Warp", warp_text(self.warp) if self.warp else "none")]
+
+
+WARP_STACK = 0.6    # share of each extra warp engine's factor added to the best one's
+
+
+def stack_warp(factors) -> float:
+    """A ship's max warp from its engines' factors: the best engine's, plus
+    WARP_STACK x each other warp engine's (two warp-2 engines: 2 + 0.6 x 2
+    = 3.2). Engines with no warp (0) add nothing."""
+    fs = sorted((f for f in factors if f > 0), reverse=True)
+    if not fs:
+        return 0.0
+    return fs[0] + WARP_STACK * sum(fs[1:])
+
+
+def warp_text(w: float) -> str:
+    """A warp factor for people: 6, 2.25, 3.2."""
+    return f"{round(w, 2):g}"
 
 
 @dataclass(frozen=True)

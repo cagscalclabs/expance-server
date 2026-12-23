@@ -82,7 +82,9 @@ Derived performance:
 - acceleration = Σ engine thrust / mass
 - sublight rating = best working engine's rating (× 0.5 if that engine is
   below half HP) × engine power level
-- warp rating = best working warp-capable engine's factor, likewise
+- warp rating = the best working warp-capable engine's factor + 0.6 × each
+  other one's (`tech.stack_warp`; two warp-2 engines: 2 + 0.6 × 2 = 3.2),
+  each factor × 0.5 if that engine is below half HP, × engine power level
 - turn = min(120, 25 + 6000 × RCS / mass) °/s (25 °/s with no working RCS),
   scaled by the RCS power level
 - cargo adds its mass: acceleration and the turn bonus above 25 °/s scale
@@ -209,7 +211,7 @@ every part, frame and item has one.
 | **Skiff Patrol** (default) | LASR RCKT / FDRV COOL / ARMR RCS / HOLD ARMR / BRDG / FISN | 7,300 | 166 t | 12 / 11.5 | 0.3c / W2 | 61 | 4 + hold | 8/8/28/28/8/8 |
 | Skiff Lancer | LASR LASR / FDRV COOL / ARMR RCS / COOL ARMR / BRDG / FUSN | 8,300 | 167 t | 20 / 12 | 0.3c / W2 | 61 | 0 | 8/8/28/28/8/8 |
 | Skiff Courier | LASR SENS / WARP COOL / ARMR RCS / BATT ARMR / BRDG / FUSN | 9,200 | 174 t | 20 / 17 | 0.2c / W6 | 59 | 0 | 8/8/28/28/8/8 |
-| Corvette Warden | LASR RCKT RCKT / FDRV FDRV COOL / SHLD ARMR / ARMR ARMR / BRDG RCS / FUSN HOLD | 13,700 | 300 t | 20 / 23 | 0.3c / W2 | 45 | 8 + hold | 8/8/28/48/8/8, 40 shield |
+| Corvette Warden | LASR RCKT RCKT / FDRV FDRV COOL / SHLD ARMR / ARMR ARMR / BRDG RCS / FUSN HOLD | 13,700 | 300 t | 20 / 23 | 0.3c / W3.2 | 45 | 8 + hold | 8/8/28/48/8/8, 40 shield |
 | Vex raider (AI) | LASR RCKT / FDRV COOL / ARMR / RCS / BRDG / FISN | — | 155 t | 12 / 11.5 | 0.3c / W2 | 64 | 4 | 5/5/25/5/5/5 |
 
 Patrol is the all-rounder and fits a new pilot's budget with room for a
@@ -381,7 +383,7 @@ through refits that keep it in its slot.
 | Energy weapons | damage +10 %, fire rate −10 % cooldown, efficiency −10 % PU/shot, volley +1 |
 | Launchers | magazine +1, reload −15 % |
 | Shields | pool +15 %, recharge +15 % |
-| Engines | thrust +10 % |
+| Engines | thrust +10 %; max warp +0.25 / +0.5 / +1 at levels 1 / 2 / 3 (+1.75 in all; warp-capable engines only) |
 | Generators | output +10 % |
 | Radiator | cooling +15 % |
 | Sensor array | range +15 % |

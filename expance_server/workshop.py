@@ -474,7 +474,7 @@ def systems_msg(sim: Sim, pid: int, text: str = "") -> P.Systems:
 
 def _upgrade(sim: Sim, s: Ship, st: PlayerState, section: int, slot: int, stat: int) -> str:
     part = PARTS[_part(s, section, slot)]
-    if stat not in part.tech.BOOST:
+    if stat not in part.tech.upgrades:
         return "That stat cannot be upgraded."
     if s.docked is None:
         return "Dock at a station to upgrade."

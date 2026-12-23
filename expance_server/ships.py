@@ -25,7 +25,8 @@ from enum import IntEnum
 
 from . import actions as A
 from .tech import (ArmorPlate, Bridge, Capacitor, Drive, Emitter, Family, Fit, Generator, Hold,
-                   Launcher, Munition, Radiator, Rcs, Sensor, Shield, StatId, Tech)
+                   Launcher, Munition, Radiator, Rcs, Sensor, Shield, StatId, STATS, Tech,
+                   stack_warp)
 
 ARC = A.WEAPON_ARC   # every weapon's half-angle (dorsal/ventral mounts see wider: A.mount_arc)
 
@@ -596,7 +597,8 @@ class Design:
             if isinstance(m, list) and len(m) == 4 and all(whole(v) for v in m):
                 s, i, stat, lvl = m
                 if 0 <= s < len(slots) and 0 <= i < len(slots[s]) and slots[s][i] in PARTS \
-                        and stat in PARTS[slots[s][i]].tech.BOOST and 1 <= lvl <= 3:
+                        and stat in PARTS[slots[s][i]].tech.upgrades \
+                        and 1 <= lvl <= STATS[stat].max_level:
                     mods.append((s, i, stat, lvl))
         return cls(int(d["frame"]), slots, alloys, hull, extra, tuple(sorted(mods)) or None)
 
@@ -689,7 +691,7 @@ class Stats:
     draw: float = 0.0          # PU/s full-load continuous draw
     accel: float = 0.0         # m/s^2 combat acceleration
     sublight: float = 0.0      # m/s max sublight speed
-    warp: float = 0.0          # max warp factor
+    warp: float = 0.0          # max warp factor (tech.stack_warp of the warp engines)
     turn: float = BASE_TURN    # deg/s
     cooling: float = 0.0       # heat/s from radiators at full level
     rockets: int = 0           # ready rounds in all launchers' magazines
@@ -701,6 +703,7 @@ class Stats:
     weapons: int = 0
     thrust: float = 0.0        # N, all engines
     turn_k: float = 0.0        # RCS turning (deg/s x t)
+    warp_drives: list[float] = field(default_factory=list)   # each warp engine's factor
 
 
 def derive(d: Design) -> Stats:
@@ -721,6 +724,7 @@ def derive(d: Design) -> Stats:
             st.rockets += t.mag
         if p.is_weapon:
             st.weapons += 1
+    st.warp = stack_warp(st.warp_drives)
     st.mass = round(mass)
     m = max(1, st.mass)
     st.accel = st.thrust / (m * 1000.0)
