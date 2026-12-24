@@ -694,7 +694,8 @@ BOSS_SPAWN_OFF = 30_000.0         # m from the pilot it wakes for (the Sun), out
 WAKE_START = 8_000.0              # m: a boss's wake runs while a pilot it fights is this close
 WAKE_R = 30_000.0                 # m: ... and carries all this close (a wing stays together)
 WAKE_STOP = 1.15                  # x the gravity well: no nearer (warp still works there)
-BOSS_SUN_ZONE = 5.0 / 3.0         # x the star stop: pilots this close to the Sun wake its boss
+BOSS_SUN_ZONE = 1.1               # x the star stop (166 ls): pilots this close to the Sun wake its
+#                                   boss (183 ls: not those at Mercury, 193 ls out)
 AI_COMBAT = (AI_ATTACK, AI_CIRCLE, AI_EVADE, AI_EXTEND)
 
 
@@ -1714,6 +1715,27 @@ class Sim:
                 v.hostile.clear()
                 v.ai, v.waypoint = AI_PATROL, None
             v.awake = awake
+            if not awake and v.garrison is not None:
+                self._send_home(v)
+
+    def _send_home(self, v: Ship) -> None:
+        """An idle Vex far from its post (a chase, or the Sun's boss drew the
+        fight away: _boss_wakes) is back there, unseen: left where it stopped,
+        it would hold its post's place (and be a patrol's quarry) for good."""
+        sx, sy, body = v.garrison
+        info = self.galaxy.sector(sx, sy)
+        g = next((x for x in info.garrisons if x.body == body), None)
+        if g is None:
+            return
+        at = self.garrison_pos(info, g)
+        if (self.near(v, sx, sy) and V.length(self.rel_to(v, sx, sy, at)) <= VEX_LEASH
+                or self._player_within(sx, sy, at, VEX_RESPAWN_CLEAR)):
+            return
+        off = (self.rng.uniform(-1, 1), self.rng.uniform(-1, 1), self.rng.uniform(-0.3, 0.3))
+        v.sx, v.sy = sx, sy
+        v.pos = V.add(at, V.mul(V.norm(off), self.rng.uniform(2000.0, 6000.0)))
+        v.post = (sx, sy, v.pos)
+        v.ref, v.fall = -2, V.ZERO
 
     def unspawned_vex(self, sx: int, sy: int) -> int:
         """Vex at this sector's posts that haven't spawned yet (one each:

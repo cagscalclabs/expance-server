@@ -533,7 +533,7 @@ bigger and recoloured:
 | Boss | Where | Frame | Guns | Defence | Toughness | Bounty |
 |---|---|---|---|---|---|---|
 | Vex Champion | Pluto's high orbit (wakes as a pilot nears it) | Vex champion, 36 m, gold | 2 beam lasers and a torpedo tube with **one torpedo** (no spares) fore, a burst laser each side, a beam laser aft; lasers upgraded 3 levels, firing every 2.8 s | light shield, armour 1 plate each side; bridge not fatal | hull and heat × 4 | 6,000 cr + steel/titanium/durasteel plates + **Advanced drive** blueprint |
-| Vex Corona | in orbit around the Sun, out of sight of the first pilot within 277 ls | Vex corona, 60 m, white-hot | 2 **solar pulses** and a rocket pod (7 rounds, no spares) fore, a solar pulse dorsal and one aft, a burst laser each side | 2 heavy shields (port and starboard facets), titanium hull; bridge not fatal | hull and heat × 5 | 20,000 cr + titanium/durasteel plates + **Corona drive** and **Solar pulse** blueprints |
+| Vex Corona | in orbit around the Sun, out of sight of the first pilot within 183 ls (the autopilot stops at 166; Mercury, at 193, is left alone) | Vex corona, 60 m, white-hot | 2 **solar pulses** and a rocket pod (7 rounds, no spares) fore, a solar pulse dorsal and one aft, a burst laser each side | 2 heavy shields (port and starboard facets), titanium hull; bridge not fatal | hull and heat × 5 | 20,000 cr + titanium/durasteel plates + **Corona drive** and **Solar pulse** blueprints |
 
 **Blueprints** go to the pilot who destroys the boss (`Boss.drops`), unless one
 is aboard already or shared with everyone. They take no hold space, are saved

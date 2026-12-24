@@ -73,7 +73,8 @@ A small world for testing combat with other people: **one sector** (Home,
   | Jupiter, Saturn, Uranus, Neptune, Pluto | 3 each | 1.8, 2.1, 2.4, 2.7, 3.0 |
 
   All are more than 300,000 km from the station. A destroyed Vex respawns
-  at its post 90 s later, once no player is within 100 km of it.
+  at its post 90 s later, once no player is within 100 km of it. One drawn
+  far from its post is back there once no pilot is near it or the post.
 - **PvP**: players are hostile to each other (lasers gimbal on, rockets lock
   on), outside the Waypoint's no-combat zone (below).
 - `--world galaxy` is the full generated galaxy (PvE only).
