@@ -114,6 +114,9 @@ class PartId(IntEnum):
     LIGHT_SHIELD = 21
     PLASMA_CANNON = 22
     DISRUPTOR = 23
+    ADVANCED_DRIVE = 24  # these three from blueprints (BLUEPRINTS)
+    CORONA_DRIVE = 25
+    SOLAR_PULSE = 26
 
 
 class ItemId(IntEnum):
@@ -148,7 +151,7 @@ class Part:
 
 
 P_ = PartId
-L, PL, DS = Family.LASER, Family.PLASMA, Family.DISRUPTOR
+L, PL, DS, SL = Family.LASER, Family.PLASMA, Family.DISRUPTOR, Family.SOLAR
 PARTS: dict[int, Part] = {p.id: p for p in (
     Part(P_.BRIDGE, "Bridge", "BRDG", Cat.COMMAND, 0, 10, -1.0, ALL, 30,
          "Lose it, lose the ship.", Bridge()),
@@ -161,7 +164,16 @@ PARTS: dict[int, Part] = {p.id: p for p in (
     Part(P_.FUSION_DRIVE, "Fusion drive", "FDRV", Cat.ENGINE, 1200, 18, -8.0,
          mask(Section.AFT), 25, "0.3c sublight, warp 2.", Drive(4.5e6, 0.3, 2.0)),
     Part(P_.WARP_DRIVE, "Warp drive", "WARP", Cat.ENGINE, 2600, 22, -12.0,
-         mask(Section.AFT), 25, "0.2c sublight, warp 6.", Drive(3.5e6, 0.2, 6.0)),
+         mask(Section.AFT), 25, "0.2c sublight, warp 3.", Drive(3.5e6, 0.2, 3.0)),
+    # (no drive a shipyard sells to everyone is rated above warp 4; the faster ones
+    # are Vex designs, from blueprints)
+    # a bigger fusion chamber (18 t in the fusion drive) and a compact Vex warp coil:
+    # still lighter than the Warp drive (22 t), whose coil is an older, bulkier one
+    Part(P_.ADVANCED_DRIVE, "Advanced drive", "ADRV", Cat.ENGINE, 3400, 20, -10.0,
+         mask(Section.AFT), 28, "0.35c sublight, warp 4.", Drive(5.5e6, 0.35, 4.0)),
+    # a bigger coil than the Warp drive's, and shielding against a star: the heaviest
+    Part(P_.CORONA_DRIVE, "Corona drive", "CDRV", Cat.ENGINE, 6800, 26, -14.0,
+         mask(Section.AFT), 32, "0.4c sublight, warp 7.", Drive(7.0e6, 0.4, 7.0)),
     Part(P_.RCS, "RCS cluster", "RCS", Cat.MANEUVER, 400, 4, -1.0, ALL, 15,
          "Faster turning.", Rcs(6000.0)),
     # energy weapons: (family, arc, fire), then cooldown (ticks), energy, damage,
@@ -186,6 +198,11 @@ PARTS: dict[int, Part] = {p.id: p for p in (
          "22 dmg 3.5 km, 1/2 pierce 7 PU",
          Emitter(DS, ARC, A.fire_emitter, fticks(0.8), 7.0, 22.0, 12.0, 1500.0, 3500.0, 4.0, 2600.0,
                  700.0, 4, 3, A.hit_disruptor)),
+    # a beam laser's optics (11 t) and a collector: stronger near a star (A.star_gain)
+    Part(P_.SOLAR_PULSE, "Solar pulse", "SOLR", Cat.WEAPON, 4800, 13, -1.2, ALL, 24,
+         "18 dmg x starlight, 4.5 km.",
+         Emitter(SL, ARC, A.fire_emitter, fticks(2), 10.0, 18.0, 10.0, 2000.0, 4500.0, 7.0, 2200.0,
+                 700.0, 5, 2, A.hit_solar, A.star_gain)),
     # launchers: (family, arc, fire), then magazine, reload, cooldown (ticks)
     Part(P_.ROCKET_POD, "Rocket pod", "RCKT", Cat.WEAPON, 1000, 8, -0.5, ALL, 20,
          "4 rounds, 1 reload per 3s.",
@@ -213,7 +230,19 @@ PARTS: dict[int, Part] = {p.id: p for p in (
     Part(P_.CAPACITOR, "Capacitor bank", "BATT", Cat.UTILITY, 600, 8, 0.0, ALL, 15,
          "+60 PU stored power.", Capacitor(60.0)),
 )}
-del P_, L, PL, DS
+del P_, L, PL, DS, SL
+
+# parts no shipyard sells until a blueprint is handed in: a boss drops it
+# (sim.BOSSES), the pilot's own station unlocks the part for them, a Waypoint
+# for everyone (Sim.redeem_blueprint)
+BLUEPRINT_PAY = 10_000       # cr for sharing one at a Waypoint (and a diplomacy point)
+BLUEPRINTS = frozenset({PartId.ADVANCED_DRIVE, PartId.CORONA_DRIVE, PartId.SOLAR_PULSE})
+
+
+def buildable(part: int, unlocked=()) -> bool:
+    """A pilot with these blueprints `unlocked` can have this part built."""
+    return part not in BLUEPRINTS or part in unlocked
+
 
 # ---- munitions ------------------------------------------------------------------
 # A launcher fires any round of its family; the pilot picks which (Systems,
@@ -226,9 +255,9 @@ MUNITIONS: dict[int, Munition] = {m.item: m for m in (
     # unguided: faster and harder-hitting casing, no lock, no homing
     Munition(ItemId.SALVO_ROCKET, Family.ROCKET, 14.0, 22.0, 120.0, 260.0, 900.0, 0.0, ticks(6), ticks(9),
              20.0, 0.0, 24.0, 0, A.hit_warhead),
-    Munition(ItemId.TORPEDO, Family.TORPEDO, 30.0, 140.0, 40.0, 60.0, 350.0, 25.0, ticks(30), ticks(35),
+    Munition(ItemId.TORPEDO, Family.TORPEDO, 30.0, 140.0, 43.0, 65.0, 378.0, 25.0, ticks(30), ticks(35),
              40.0, 12000.0, 70.0, 1, A.hit_warhead),
-    Munition(ItemId.HEAVY_TORPEDO, Family.TORPEDO, 45.0, 260.0, 30.0, 40.0, 250.0, 15.0, ticks(36),
+    Munition(ItemId.HEAVY_TORPEDO, Family.TORPEDO, 45.0, 260.0, 32.0, 43.0, 270.0, 15.0, ticks(36),
              ticks(45), 50.0, 14000.0, 110.0, 1, A.hit_warhead),
     Munition(ItemId.DART, Family.DART, 3.0, 9.0, 120.0, 300.0, 900.0, 180.0, ticks(5), ticks(7),
              15.0, 5000.0, 14.0, 2, A.hit_warhead),
@@ -669,7 +698,7 @@ TEMPLATES: tuple[Template, ...] = (
     Template("Skiff Lancer", "Twin lasers, big reactor",
              _d(FrameId.SKIFF, (P.LASER, P.LASER), (P.FUSION_DRIVE, P.RADIATOR),
                 (P.ARMOR, P.RCS), (P.RADIATOR, P.ARMOR), (P.BRIDGE,), (P.FUSION_REACTOR,))),
-    Template("Skiff Courier", "Warp 6 explorer, long sensors",
+    Template("Skiff Courier", "Warp 3 explorer, long sensors",
              _d(FrameId.SKIFF, (P.LASER, P.SENSOR), (P.WARP_DRIVE, P.RADIATOR),
                 (P.ARMOR, P.RCS), (P.CAPACITOR, P.ARMOR), (P.BRIDGE,), (P.FUSION_REACTOR,))),
     Template("Corvette Warden", "Shielded, rocket barrage",
@@ -685,30 +714,34 @@ VEX_DESIGN = _d(FrameId.VEX_RAIDER, (P.LASER, P.ROCKET_POD), (P.FUSION_DRIVE, P.
 
 
 def _armed(d: Design, level: int) -> Design:
-    """d with every weapon's upgradeable stats at `level` (a boss's guns)."""
+    """d with every weapon's upgradeable stats at `level` (a boss's guns),
+    but for a torpedo tube's magazine (a boss has the one torpedo in it) and
+    solar pulses (the Sun is upgrade enough)."""
     mods = []
     for sec, i, part in d.parts():
         if part.cat == Cat.WEAPON and part.tech is not None:
-            mods += [(int(sec), i, int(stat), level) for stat in part.tech.upgrades]
+            mods += [(int(sec), i, int(stat), level) for stat in part.tech.upgrades
+                     if (part.id, stat) != (PartId.TORPEDO_TUBE, StatId.MAGAZINE)
+                     and part.id != PartId.SOLAR_PULSE]
     return dataclasses.replace(d, mods=tuple(sorted(mods)) or None)
 
 
-# Pluto's champion: twin lasers and the Corvette Warden's rocket pods fore,
-# burst lasers on the flanks and a tail gun (no blind side to sit in),
-# guns upgraded to the top level, armour, no shield
+# Pluto's champion: twin beam lasers and a torpedo tube (one torpedo, no
+# spares) fore, burst lasers on the flanks and a tail gun (no blind side to
+# sit in), guns upgraded to the top level, armour, a light shield
 VEX_CHAMPION_DESIGN = _armed(_d(
-    FrameId.VEX_CHAMPION, (P.LASER, P.LASER, P.ROCKET_POD, P.ROCKET_POD),
-    (P.FUSION_DRIVE, P.FUSION_DRIVE, P.LASER),  # a tail gun
+    FrameId.VEX_CHAMPION, (P.BEAM_LASER, P.BEAM_LASER, P.TORPEDO_TUBE, P.LIGHT_SHIELD),
+    (P.FUSION_DRIVE, P.FUSION_DRIVE, P.BEAM_LASER),  # a tail gun
     (P.BURST_LASER, P.ARMOR), (P.BURST_LASER, P.ARMOR), (P.BRIDGE, P.RADIATOR),
     (P.FUSION_REACTOR, P.FISSION)), 3)
-# the Sun's corona: heavy shields both sides, beam laser and plasma fore,
-# burst lasers on the flanks, a laser dorsal and one aft, guns upgraded to
-# the top level, a titanium hull
+# the Sun's corona: heavy shields both sides, solar pulses fore, dorsal and
+# aft (most ships fight it from behind), a rocket pod fore, burst lasers on
+# the flanks, all but the pulses upgraded to the top level, a titanium hull
 VEX_CORONA_DESIGN = _armed(dataclasses.replace(
-    _d(FrameId.VEX_CORONA, (P.BEAM_LASER, P.PLASMA_CANNON, P.ROCKET_POD, P.ROCKET_POD),
-       (P.FUSION_DRIVE, P.FUSION_DRIVE, P.LASER),  # a tail gun
+    _d(FrameId.VEX_CORONA, (P.SOLAR_PULSE, P.SOLAR_PULSE, P.ROCKET_POD, P.RADIATOR),
+       (P.FUSION_DRIVE, P.FUSION_DRIVE, P.SOLAR_PULSE),  # a tail gun
        (P.HEAVY_SHIELD, P.BURST_LASER, P.RADIATOR), (P.HEAVY_SHIELD, P.BURST_LASER, P.RADIATOR),
-       (P.BRIDGE, P.LASER), (P.FUSION_REACTOR, P.FUSION_REACTOR)),
+       (P.BRIDGE, P.SOLAR_PULSE), (P.FUSION_REACTOR, P.FUSION_REACTOR)),
     hull_alloy=Alloy.TITANIUM), 3)
 del P
 

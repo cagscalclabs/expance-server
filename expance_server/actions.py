@@ -16,6 +16,7 @@ from __future__ import annotations
 import math
 from typing import TYPE_CHECKING
 
+from . import physics as PH
 from . import vec as V
 from .clock import TICK, fticks
 
@@ -30,6 +31,8 @@ PLASMA_BURN = 0.3         # of a plasma bolt's damage is blast; it also leaves h
 PLASMA_HEAT = 0.5         # heat per point of damage, into the section it hit
 DISRUPT_PIERCE = 0.5      # of a disruptor bolt passes through shields
 DISRUPT_JOLT = 0.6        # x its damage, straight into the modules of the section hit
+SOLAR_HEAT = 0.75         # of a solar pulse is pure heat (no armor stops it), the rest thermal
+STAR_GAIN_MIN, STAR_GAIN_MAX = 0.25, 5.0   # a solar pulse's power, far from any star .. close in
 
 # a section's facing in body axes (fwd, right, up); sections in wire order
 SECTION_AXES = ((1.0, 0.0, 0.0), (-1.0, 0.0, 0.0), (0.0, -1.0, 0.0),
@@ -86,6 +89,29 @@ def can_engage(sim: Sim, s: Ship, w: Weapon, o: Ship | None) -> bool:
         sim, s, w.section, w.tech.arc, o, weapon_reach(w))
 
 
+def has_target(sim: Sim, s: Ship, w: Weapon) -> bool:
+    """Would a shot from w now be aimed at anything? The trigger ([2nd])
+    holds the fire of a mount with nothing in its arc."""
+    if w.tech.energy_weapon:
+        return aim_at(sim, s, w.section, w.tech) is not None
+    return any(can_engage(sim, s, w, o) for o in _hostiles(sim, s))
+
+
+def aim_at(sim: Sim, s: Ship, section: int, e) -> Ship | None:
+    """What a bolt from the mount in `section` flies at: the locked target if
+    it is in the arc, else a hostile within ASSIST_DEG of the facing."""
+    t = sim.ships.get(s.target)
+    if t is not None and sim._hostile_to(s, t) and in_arc(sim, s, section, e.arc, t, e.range):
+        return t
+    best, best_ang = None, math.inf
+    for o in _hostiles(sim, s):
+        d, ang = off_axis(sim, s, section, o)
+        if d <= e.range and ang <= ASSIST_DEG + math.degrees(math.atan2(o.radius, d)) \
+                and ang < best_ang:
+            best, best_ang = o, ang
+    return best
+
+
 def _hostiles(sim: Sim, s: Ship):
     for o in sim.ships.values():
         if o is not s and o.in_space and sim._hostile_to(s, o) and sim.near(s, o.sx, o.sy):
@@ -121,25 +147,16 @@ def fire_emitter(sim: Sim, s: Ship, w: Weapon, salvo: bool = False) -> bool:
 
 
 def emit_bolt(sim: Sim, s: Ship, section: int, e, name: str = "laser") -> None:
-    """A bolt from the mount in `section`: at the locked target if it is in
-    the arc, else at a hostile within ASSIST_DEG of the facing, else
-    straight out along the facing (a miss)."""
+    """A bolt from the mount in `section`: at what it bears on (aim_at),
+    else straight out along the facing (a miss)."""
     from . import fx as FX
     from .sim import Bolt
-    t = sim.ships.get(s.target)
-    best = t if t is not None and sim._hostile_to(s, t) and in_arc(
-        sim, s, section, e.arc, t, e.range) else None
-    if best is None:
-        best_ang = math.inf
-        for o in _hostiles(sim, s):
-            d, ang = off_axis(sim, s, section, o)
-            if d <= e.range and ang <= ASSIST_DEG + math.degrees(math.atan2(o.radius, d)) \
-                    and ang < best_ang:
-                best, best_ang = o, ang
+    best = aim_at(sim, s, section, e)
     muzzle = sim._muzzle(s, section)
     team = FX.TEAM_PLAYER if s.is_player else FX.TEAM_VEX
     bolt = Bolt(sim._alloc_id(), s.id, team, s.sx, s.sy, muzzle, mount_axis(s.frame, section),
-                0, V.ZERO, 0.0, spec=e, name=name, ref=sim.ref_of(s))
+                0, V.ZERO, 0.0, spec=e, name=name, ref=sim.ref_of(s),
+                section=section, reach=e.range)
     st = sim.players.get(s.id) if s.is_player else None
     if st is not None:
         st.combat["shots"] += 1
@@ -151,10 +168,13 @@ def emit_bolt(sim: Sim, s: Ship, section: int, e, name: str = "laser") -> None:
         bolt.target = best.id
         bolt.offset = V.mul(V.norm(rel), -best.radius * 0.6)    # the near side
         bolt.amount = e.damage - (e.damage - e.damage_far) * k
+        if e.gain is not None:
+            bolt.amount *= e.gain(sim, s)
         # the bolt first moves next tick, the target once before that
         # (bolts step before ships): lead from where it will be then
         start = V.add(V.sub(rel, V.sub(muzzle, s.pos)), V.mul(best.vel, sim.dt))
         bolt.dir = sim._lead_dir(start, best.vel, e.speed)
+        bolt.reach = max(1.0, V.length(start))
     sim.bolts[bolt.id] = bolt
 
 
@@ -183,6 +203,28 @@ def hit_disruptor(sim: Sim, target: Ship, from_world: V.Vec, tech, amount: float
     from .combat import Damage
     return sim.damage(target, from_world, Damage(kinetic=amount), attacker, name,
                       pierce=DISRUPT_PIERCE, jolt=amount * DISRUPT_JOLT)
+
+
+def star_gain(sim: Sim, s: Ship) -> float:
+    """A solar pulse is charged by starlight: x1 in Earth's sunlight, in
+    proportion to 1 / distance (the square root of the flux), so x2.6 at
+    Mercury and x3 where the autopilot stops at the Sun; STAR_GAIN_MIN with
+    no star near, at most STAR_GAIN_MAX."""
+    info = sim.galaxy.sector(s.sx, s.sy)
+    if not info.hot:
+        return STAR_GAIN_MIN
+    where = sim.where(s.sx, s.sy)
+    f = max(PH.flux(info.bodies[i].lum, V.dist(s.pos, where[i])) for i in info.hot)
+    return max(STAR_GAIN_MIN, min(STAR_GAIN_MAX, math.sqrt(f / PH.SOLAR_CONSTANT)))
+
+
+def hit_solar(sim: Sim, target: Ship, from_world: V.Vec, tech, amount: float, attacker: int,
+              name: str):
+    """Solar pulse: SOLAR_HEAT of it heats the struck section, whatever its
+    armor; the rest is thermal. Radiators are the answer to it."""
+    from .combat import Damage
+    return sim.damage(target, from_world, Damage(thermal=amount * (1 - SOLAR_HEAT),
+                                                 heat=amount * SOLAR_HEAT), attacker, name)
 
 
 # ---- launchers -----------------------------------------------------------------------
@@ -242,4 +284,5 @@ def hit_warhead(sim: Sim, target: Ship, from_world: V.Vec, mun, amount: float, a
 __all__ = ["ASSIST_DEG", "SALVO_TICKS", "SECTION_AXES", "VERTICAL_ARC", "WEAPON_ARC",
            "can_engage", "emit_bolt",
            "fire_emitter", "fire_launcher", "hit_disruptor", "hit_laser", "hit_plasma",
+           "hit_solar", "star_gain", "STAR_GAIN_MAX", "STAR_GAIN_MIN",
            "hit_warhead", "in_arc", "launch_round", "mount_arc", "mount_axis", "off_axis", "weapon_reach"]

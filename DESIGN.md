@@ -170,7 +170,8 @@ and luminosity, densities).
   [4]/[6] roll.
 - **Engines have ratings.** For example, a fusion drive does **0.3c
   sublight, warp 2**. An ion drive does 0.1c and has no warp; a warp drive
-  does 0.2c and warp 6.
+  does 0.2c and warp 3. No drive sold to everyone is rated above warp 4; the
+  Vex blueprints go further.
 - **Sublight**: [+]/[−] step the set speed up a ladder: 10, 25, 50, 100 m/s …
   1, 10, 100, 1000 km/s … up to the engine rating × engine power level.
   Flight assist pushes the velocity toward set speed × nose. The approach is
@@ -261,7 +262,8 @@ Pressing [graph] or [trace] again goes back to the space view.
 
 ## Combat
 
-[2nd] fires the selected weapon **group** (every weapon of that type; rocket
+[2nd] fires the selected weapon **group** (every weapon of that type with a
+target in its arc, `actions.py has_target`; the others hold their fire; rocket
 pods alternate), [mode] cycles groups, [X,T,θ,n] **engages** (below) and
 [alpha] orders **fire at will**: 5 PU from the capacitor, and
 every weapon with the locked hostile in its arc empties at it (a launcher
@@ -274,7 +276,10 @@ the selected target (other ships get a 2.5° aim assist). Lasers fire a bolt fro
 hull side for the others) with a small aim assist; it flies at 2 km/s (pulse),
 aimed where the target will be (lead), and bends only 1°/s after launch. It
 hits if its path passes within the target's radius + 4 m, so a target that
-jinks hard enough while the bolt is in flight makes it miss. Each shot needs 4 PU of capacitor.
+jinks hard enough while the bolt is in flight makes it miss. Views draw a
+bolt on the line from its gun, where that is now, to the point it was aimed
+at (`sim.py _bolt_seen`): the shooter turns and flies on after the shot, and
+drawn from where it truly left, a bolt seemed to come from beside the ship. Each shot needs 4 PU of capacitor.
 Rockets are slower (up to about 600 m/s). A pod fires from its 4-round
 magazine and reloads one round every 3 s from the cargo hold, until the hold
 runs out. Rockets home on the selected target if it is within the pod's
@@ -282,8 +287,9 @@ arc (otherwise the nearest hostile in it). Launchers fire only rounds of
 their own family (rocket pods: homing or salvo rockets; torpedo tubes:
 torpedoes or heavy torpedoes; dart racks: darts), chosen per launcher on
 the part's stats screen. The energy weapons are lasers (thermal), the plasma
-cannon (thermal + explosive, heats the section it hits) and the disruptor
-bank (kinetic, half through shields, jolts modules). Shield emitters absorb damage
+cannon (thermal + explosive, heats the section it hits), the disruptor
+bank (kinetic, half through shields, jolts modules) and the solar pulse
+(mostly heat, stronger near a star; from a blueprint). Shield emitters absorb damage
 first and recharge 2 s after the last hit. Details and numbers are in
 SHIPS.md.
 
@@ -430,8 +436,11 @@ their total (setting it shares a total out by the facets' pools).
   server stops without warning. Launching the same design again puts it back
   exactly so, at rest; a different design, or a ship that was destroyed,
   starts fresh at the home station. Leaving ends a practice (the ship as it
-  was before it) and empties the workshop queue (what the jobs took goes
-  back into the hold or the wallet).
+  was before it). The workshop queue is saved with the ship: at a dock the
+  work goes on while the pilot is away (the time is credited at the next
+  sign-in, or after a server restart), in space it waits. Launching a
+  different design ends the jobs and gives back what they took. Nobody
+  should have to keep a calculator on for a long job.
 
 ## Docking and orbit
 
@@ -468,6 +477,17 @@ One key, [y=] (ACTION 9), and the pilot decides; nothing docks by itself.
   the Vex at the post now; an unwoken post counts one)) at a garrisoned
   body, for example "Destroy 2 Vex at Moon, sector 128,128, for about
   1,200 cr. Set course on the map."
+- **Bosses and blueprints**: the Champion (Pluto) and the Corona (the Sun)
+  drop blueprints for parts no shipyard sells (Advanced drive; Corona drive
+  and Solar pulse). At their own station the pilot unlocks the part for
+  themself alone; at a Waypoint they share it with every pilot, for 10,000 cr
+  and a diplomacy point. Either way the part is still to be bought. Losing the
+  ship first loses the blueprint (SHIPS.md, Vex bosses).
+- **Points** (`store.py POINTS`): diplomacy, combat and stealth, saved with
+  the pilot and shown on the Cargo screen. Diplomacy: 1 for each blueprint
+  shared. Combat: 1 for the Corona's end, to every pilot who damaged it, once
+  in a pilot's life (`sim.py FEATS`; one who has signed off gets it when they
+  next launch). Nothing gives stealth points yet.
 - Patrols cover **every post but Pluto's** (its champion is a boss, not a
   patrol). A new pilot's first is the nearest, easiest post (distance
   weighted by level: the Moon). After that the post is picked at random
@@ -698,8 +718,9 @@ on or back by the difference. Network jitter (and the calculator's Nagle
 delays) then changes when the ship turns, never how far, and the server's
 heading stays the pilot's. `Ship.lead` bounds how far the client's clock
 may run ahead (250 ms, forgiven at 1 ms/s), so timestamps cannot buy
-extra turning. The VIEW carries the turn rate, which primitives are the
-own ship, and the INPUT it reflects with how long that INPUT's controls
+extra turning. The VIEW carries the turn rate, how far each primitive slides
+in a turn (`slide`: the camera swings round the ship, so a shot at its muzzle
+hardly moves and the ship itself not at all), and the INPUT it reflects with how long that INPUT's controls
 had turned the ship (`in_seq`, `in_age`); the client knows its own
 orientation when it sent that INPUT, so it pans the last view by exactly
 how far it has turned beyond what the view shows (turn prediction). Clients get 16 VIEWs a second (one a
@@ -714,6 +735,10 @@ second) sets the rate:
 | 80 % | 8 (every 2nd) | 75 % |
 | 90 % | 4 (every 4th) | 85 % |
 | 95 % | 1 (every 16th) | 90 % |
+
+When a pilot leaves, the log has their views drawn a second and the delay from
+sending a view to its VIEW_ACK (`player ... views:`, session.ViewDelays), the
+numbers to set the views in flight by.
 
 The rate drops at once to the lowest step the load reaches and climbs back
 one step per reading (once a second), each when the load is 5 % under that

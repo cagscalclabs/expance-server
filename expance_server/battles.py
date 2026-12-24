@@ -110,6 +110,10 @@ class _Anchor:
             now = sim.where(self.sx, self.sy)[self.ref]
             self.pos = V.add(self.start, V.sub(now, self.base))
 
+    def tow(self, d: V.Vec) -> None:
+        """A boss's wake (Sim._boss_wakes) carried the whole fight by d."""
+        self.start, self.pos = V.add(self.start, d), V.add(self.pos, d)
+
 
 @dataclass
 class Battle:
@@ -181,6 +185,9 @@ class Recorder:
     def _observe(self, sim) -> None:
         for b in self.battles:
             b.anchor.follow(sim)
+            d = next((sim.towed[i] for i in b.participants if i in sim.towed), None)
+            if d is not None:
+                b.anchor.tow(d)
         bolts = sim.bolts
         rockets = sim.rockets
         new_bolts = [b for i, b in bolts.items() if i not in self.prev_bolts]

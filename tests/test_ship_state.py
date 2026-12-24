@@ -8,6 +8,7 @@ from expance_server import ships as SH
 from expance_server import sim as S
 from expance_server import vec as V
 from expance_server import workshop as WS
+from expance_server.clock import ticks
 from expance_server.galaxy import LS, Galaxy
 from expance_server.ships import Alloy, ItemId, PartId
 from expance_server.store import PilotStore
@@ -119,19 +120,141 @@ def test_a_saved_magazine_never_grows(world):
     assert [w.mag for w in s2.weapons] == [w.mag for w in fresh.weapons]
 
 
-def test_leaving_stops_a_rebuild_and_refunds_it(world):
+# ---- the workshop while the pilot is signed off
+
+def order(world, pid, s, part=PartId.LASER, stat=None):
+    """Order an upgrade of the first `part` (docked). Returns the job."""
+    sec, i = next((int(a), b) for a, b, p in s.design.parts() if p.id == part)
+    if stat is None:
+        stat = next(iter(SH.PARTS[part].tech.upgrades))
+    n = len(world.players[pid].jobs)
+    world.players[pid].credits = max(world.players[pid].credits, 50_000)
+    world.systems(pid, WS.OP_UPGRADE, sec, i, stat)
+    assert len(world.players[pid].jobs) == n + 1
+    return world.players[pid].jobs[-1]
+
+
+def away(world, seconds):
+    t = world.book.now() + seconds
+    world.book.clock = lambda: t
+
+
+def texts(world, pid):
+    return [m.text for m in world.drain(pid) if hasattr(m, "text")]
+
+
+def test_a_docked_workshop_goes_on_while_signed_off(world):
+    pid, s = pilot(world)
+    dock(world, s)
+    a = order(world, pid, s)
+    b = order(world, pid, s, PartId.ROCKET_POD)
+    state = world.ship_state(pid)
+    assert len(world.players[pid].jobs) == 2                  # leaving stops nothing
+    away(world, a.need / WS.STATION_SPEEDUP + 1.0)            # the first, and 1 s of the second
+    credits = world.players[pid].credits
+    pid2, s2 = relaunch(world, pid, PATROL, state)
+    st = world.players[pid2]
+    assert s2.design.levels(a.section, a.slot) == {a.alloy: 1} and st.design_dirty
+    assert s2.design.levels(b.section, b.slot) == {}
+    assert len(st.jobs) == 1 and st.jobs[0].done == pytest.approx(WS.STATION_SPEEDUP, abs=0.01)
+    assert st.credits != credits + a.paid                     # paid for, not given back
+    said = texts(world, pid2)
+    assert any("while you were away" in x for x in said) and any("to level 1" in x for x in said)
+
+
+def test_the_time_away_is_the_time_it_would_have_taken(world):
+    """Signed off just short of a job's end, it is not done; and what is left
+    then finishes in flight time."""
+    pid, s = pilot(world)
+    dock(world, s)
+    a = order(world, pid, s)
+    state = world.ship_state(pid)
+    away(world, a.need / WS.STATION_SPEEDUP - 0.5)
+    pid2, s2 = relaunch(world, pid, PATROL, state)
+    assert s2.design.mods is None
+    run(world, ticks(1.0))
+    assert s2.design.levels(a.section, a.slot) == {a.alloy: 1}
+
+
+def test_away_from_a_dock_the_work_waits(world):
     pid, s = pilot(world)
     undock(world, pid, s)
     world.step()
     sec, i = next((int(a), b) for a, b, p in s.design.parts() if p.id == PartId.LASER)
-    n = SH.build_plates(PartId.LASER)
-    s.cargo[ItemId.TITANIUM] = n
+    s.cargo[ItemId.TITANIUM] = SH.build_plates(PartId.LASER)
     world.systems(pid, WS.OP_BUILD, sec, i, Alloy.TITANIUM)
-    assert ItemId.TITANIUM not in s.cargo
-    assert world.ship_state(pid, leaving=False) is not None
-    assert world.players[pid].job is not None                 # a periodic save leaves it be
-    world.ship_state(pid)
-    assert world.players[pid].job is None and s.cargo[ItemId.TITANIUM] == n
+    run(world, ticks(1.0))
+    done = world.players[pid].job.done
+    state = world.ship_state(pid)
+    assert ItemId.TITANIUM not in s.cargo                     # the plates stay in the job
+    away(world, 1e6)
+    pid2, s2 = relaunch(world, pid, PATROL, state)
+    job = world.players[pid2].job
+    assert job.kind == WS.BUILD and job.done == pytest.approx(done)
+    assert s2.design.alloy(sec, i) == Alloy.STEEL
+
+
+def test_another_ship_gives_back_what_the_jobs_took(world):
+    pid, s = pilot(world)
+    dock(world, s)
+    a = order(world, pid, s)
+    s.cargo[ItemId.TITANIUM] = SH.build_plates(PartId.LASER)
+    world.systems(pid, WS.OP_BUILD, a.section, a.slot, Alloy.TITANIUM)
+    state = json.loads(json.dumps(world.ship_state(pid)))
+    world.remove_player(pid)
+    away(world, 1e6)
+    pid2 = world.add_player("B", 1000)
+    s2 = world.launch(pid2, PATROL.with_alloy(0, 0, Alloy.TITANIUM), state)
+    st = world.players[pid2]
+    assert st.jobs == [] and st.credits == 1000 + a.paid
+    assert s2.cargo[ItemId.TITANIUM] == SH.build_plates(PartId.LASER)
+    assert "work" not in world.ship_state(pid2)               # once
+
+
+def test_a_hardpoint_gives_back_the_plates_it_took(world):
+    """...of the alloy the hull was then, not the one it is now."""
+    pid, s = pilot(world)
+    dock(world, s)
+    s.cargo[ItemId.HARDPOINT_KIT] = 1
+    n = s.cargo[ItemId.STEEL] = SH.slot_plates(s.design.frame)
+    assert world.systems(pid, WS.OP_HARDPOINT, 4).job == WS.HARDPOINT
+    assert ItemId.STEEL not in s.cargo
+    s.design = s.design.with_hull_alloy(Alloy.DURASTEEL)
+    world.systems(pid, WS.OP_STOP)
+    assert s.cargo[ItemId.STEEL] == n and ItemId.DURASTEEL not in s.cargo
+
+
+def test_a_clock_set_back_takes_nothing_away(world):
+    pid, s = pilot(world)
+    dock(world, s)
+    order(world, pid, s)
+    run(world, ticks(1.0))
+    done = world.players[pid].job.done
+    state = world.ship_state(pid)
+    away(world, -5000)
+    pid2, _ = relaunch(world, pid, PATROL, state)
+    assert world.players[pid2].job.done == pytest.approx(done)
+
+
+GOOD = {"kind": WS.UPGRADE, "section": 0, "slot": 0, "alloy": 1, "level": 1, "paid": 100,
+        "plates": 0, "metal": 0, "need": 10.0, "done": 1.0}
+
+
+@pytest.mark.parametrize("work", [
+    "junk", 7, {}, {"jobs": "x"}, {"at": "x", "jobs": [3, None]},
+    {"at": float("nan"), "jobs": []}, {"at": 0, "jobs": [{**GOOD, "kind": 9}]},
+    {"at": 0, "jobs": [{**GOOD, "section": 200}]}, {"at": 0, "jobs": [{**GOOD, "alloy": 99}]},
+    {"at": 0, "jobs": [{**GOOD, "level": 50}]}, {"at": 0, "jobs": [{**GOOD, "need": float("nan")}]},
+    {"at": 0, "jobs": [{**GOOD, "paid": -5}]}, {"at": 0, "jobs": [{**GOOD, "slot": True}]},
+])
+def test_bad_saved_work_is_left_out(world, work):
+    pid, s = pilot(world)
+    dock(world, s)
+    state = {**world.ship_state(pid), "work": work}
+    pid2, s2 = relaunch(world, pid, PATROL, state)
+    assert world.players[pid2].jobs == [] and s2.design == PATROL and s2.docked is not None
+    pid3, _ = relaunch(world, pid2, LANCER, state)
+    assert world.players[pid3].jobs == []
 
 
 def test_a_periodic_save_in_practice_keeps_the_ship_from_before_it(world):

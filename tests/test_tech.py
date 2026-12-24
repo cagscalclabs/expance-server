@@ -55,7 +55,7 @@ def test_every_part_has_a_tech_record_and_weapons_a_family():
     for pid in SH.EMITTERS:
         e = SH.PARTS[pid].tech
         assert isinstance(e, T.Emitter) and e.energy_weapon and 0 < e.arc <= 45
-        assert e.family in (Family.LASER, Family.PLASMA, Family.DISRUPTOR) and callable(e.fire)
+        assert e.family in (Family.LASER, Family.PLASMA, Family.DISRUPTOR, Family.SOLAR) and callable(e.fire)
         assert callable(e.hit)
     for pid in SH.LAUNCHERS:
         ln = SH.PARTS[pid].tech

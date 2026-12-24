@@ -71,13 +71,16 @@ draws.
 | Fusion reactor | 1,500 | 25 t | +20 | any | 30 | generator |
 | Ion drive | 600 | 14 t | −4 | aft | 25 | 3.0 MN; **0.1c sublight, no warp** |
 | Fusion drive | 1,200 | 18 t | −8 | aft | 25 | 4.5 MN; **0.3c sublight, warp 2** |
-| Warp drive | 2,600 | 22 t | −12 | aft | 25 | 3.5 MN; **0.2c sublight, warp 6** |
+| Warp drive | 2,600 | 22 t | −12 | aft | 25 | 3.5 MN; **0.2c sublight, warp 3** (4.75 fully upgraded) |
+| Advanced drive | 3,400 + blueprint | 20 t | −10 | aft | 28 | 5.5 MN; **0.35c sublight, warp 4** (5.75 fully upgraded) |
+| Corona drive | 6,800 + blueprint | 26 t | −14 | aft | 32 | 7.0 MN; **0.4c sublight, warp 7** (8.75 fully upgraded) |
 | RCS cluster | 400 | 4 t | −1 | any | 15 | turn rate |
 | Pulse laser | 1,400 | 6 t | −0.5 | any (1 aft) | 20 | thermal beam; 4 PU from the capacitor per shot |
 | Burst laser | 1,100 | 5 t | −0.4 | any (1 aft) | 18 | rapid light thermal bolts; 1.5 PU per shot |
 | Beam laser | 2,600 | 11 t | −1 | any (1 aft) | 24 | slow heavy thermal bolt, long reach; 12 PU per shot |
 | Plasma cannon | 2,200 | 12 t | −1 | any (1 aft) | 22 | slow hot slug: thermal + explosive, heats the section; 9 PU per shot |
 | Disruptor bank | 2,000 | 9 t | −0.8 | any (1 aft) | 20 | kinetic bolt, half pierces shields, jolts modules; 7 PU per shot |
+| Solar pulse | 4,800 + blueprint | 13 t | −1.2 | any (1 aft) | 24 | mostly heat, stronger near a star; 10 PU per shot |
 | Rocket pod | 1,000 | 8 t | −0.5 | any (1 aft) | 20 | 4-round magazine; reloads 1 round per 3 s from the cargo hold |
 | Torpedo tube | 2,400 | 14 t | −0.5 | any (1 aft) | 24 | one heavy torpedo; reloads in 10 s |
 | Dart rack | 1,200 | 6 t | −0.5 | any (1 aft) | 18 | 8 small agile darts; 1 s per round |
@@ -89,6 +92,14 @@ draws.
 | Light shield | 700 | 4 t | −1.5 | any | 10 | 15-point shield; **station module**, not in the shipyard (see below) |
 | Sensor array | 700 | 5 t | −2 | any | 12 | +1 ls contact range, +1 LONGSCAN radius |
 | Capacitor bank | 600 | 8 t | 0 | any | 15 | +60 PU stored power |
+
+**Blueprint parts** (`ships.py BLUEPRINTS`) are in no shipyard until a
+blueprint a boss drops is handed in (below). No other drive is rated above warp
+4. Their masses: the Advanced drive (20 t) is a bigger fusion chamber and a
+compact Vex warp coil, between the Fusion drive's 18 t and the Warp drive's 22
+(an older, bulkier coil); the Corona drive (26 t) has a larger coil
+than the Warp drive's and shielding against a star; the Solar pulse (13 t) is
+a beam laser's optics (11 t) and a light collector.
 
 Derived performance:
 
@@ -105,7 +116,7 @@ Derived performance:
 
 ### Weapons and shields
 
-Ten types, all for sale in the shipyard and refittable at a docked
+Eleven types, all but the solar pulse (it needs a blueprint) for sale in the shipyard and refittable at a docked
 Waypoint station. Ticks are 0.1 s.
 
 **Tech records.** Every part carries a tech record (`tech.py`): an
@@ -137,6 +148,14 @@ against the old fixed 2 km.
 | Beam laser | laser | 1.2 s | 12 | 60 → 30 thermal | 2.5 / 6.0 km | 8 | 3.5 km/s | 45° | 1 |
 | Plasma cannon | plasma | 1.0 s | 9 | 48 → 24: 70 % thermal, 30 % explosive, + half as heat | 1.5 / 3.5 km | 6 | 1.4 km/s | 45° | 2 |
 | Disruptor bank | disruptor | 0.8 s | 7 | 22 → 12 kinetic; half passes shields; 0.6 × into the section's modules | 1.5 / 3.5 km | 4 | 2.6 km/s | 45° | 3 |
+| Solar pulse | solar | 2.0 s | 10 | (18 → 10) × starlight: 75 % heat, 25 % thermal | 2.0 / 4.5 km | 7 | 2.2 km/s | 45° | 2 |
+
+**Starlight** (`actions.star_gain`): a solar pulse does its listed damage in
+Earth's sunlight and changes as 1 / distance to the star: × 2.6 at Mercury,
+× 3 at the autopilot's stop at the Sun (166 ls), at most × 5 (100 ls), at
+least × 0.25 (the outer planets, sectors with no star). Its heat part
+(`Damage.heat`) goes straight into the section it hits: armor does nothing to
+it, a shield soaks it like any damage, radiators carry it off.
 
 | Launcher | Family | Magazine | Reload/round | Cooldown | Arc |
 |---|---|---|---|---|---|
@@ -152,8 +171,8 @@ saved with the ship). A new launcher loads its family's first round.
 |---|---|---|---|---|---|---|
 | Homing rocket | rocket | 8 + 32 | 600 m/s | 90 °/s | 8 km | the pod's default |
 | Salvo rocket | rocket | 14 + 22 | 900 m/s | — | — | unguided, fast and cheap: for fire at will at close range |
-| Torpedo | torpedo | 30 + 140 | 350 m/s | 25 °/s | 12 km | the tube's default |
-| Heavy torpedo | torpedo | 45 + 260 | 250 m/s | 15 °/s | 14 km | slower still, breaks a corvette |
+| Torpedo | torpedo | 30 + 140 | 378 m/s | 25 °/s | 12 km | the tube's default |
+| Heavy torpedo | torpedo | 45 + 260 | 270 m/s | 15 °/s | 14 km | slower still, breaks a corvette |
 | Dart | dart | 3 + 9 | 900 m/s | 180 °/s | 5 km | |
 
 **Fire at will** (ACTION 10, 5 PU from the capacitor, a hostile lock):
@@ -234,7 +253,7 @@ every part, frame and item has one.
 
 Patrol is the all-rounder and fits a new pilot's budget with room for a
 refit. Lancer trades rockets for a second laser, a second radiator and a big
-reactor. Courier is the explorer: warp 6, long sensors and a deep capacitor,
+reactor. Courier is the explorer: warp 3, long sensors and a deep capacitor,
 but one gun and a light frame. Warden is the brick: slow to turn, heavy armor,
 a shield, two pods (8 rounds ready) fed from a hold, and more draw than its
 reactor at full load. "Rockets" is the rounds ready in the magazines; the
@@ -436,6 +455,13 @@ A job that has to wait for a dock (upgrade) or a station (hardpoint) lets
 the first one that doesn't go ahead. A repair's plate, once taken, stays
 credited to that part: switching jobs never loses it.
 
+The queue is saved with the ship. Signed off **at a dock** (a Waypoint or a
+player station), the work goes on at the station rate: at the next sign-in
+the time away is credited, job by job in order, the shipyard shows the
+result and the console lists what was finished. Signed off anywhere else,
+the queue waits as it was. If the ship itself cannot come back (another
+design is launched), the jobs end and what they took is given back.
+
 ### Repair
 
 Docked at a Waypoint station ([y=] within the ring + 600 m; the ship slows
@@ -506,26 +532,53 @@ bigger and recoloured:
 
 | Boss | Where | Frame | Guns | Defence | Toughness | Bounty |
 |---|---|---|---|---|---|---|
-| Vex Champion | Pluto's high orbit (wakes as a pilot nears it) | Vex champion, 36 m, gold | 2 pulse lasers + 2 rocket pods fore, a burst laser each side, a pulse laser aft; every gun upgraded 3 levels | armour 1 plate each side; bridge not fatal | hull and heat × 2 | 6,000 cr + steel/titanium/durasteel plates |
-| Vex Corona | in orbit around the Sun, out of sight of the first pilot within 5 solar radii | Vex corona, 60 m, white-hot | beam laser, plasma cannon, 2 rocket pods fore, a burst laser each side, pulse lasers dorsal and aft; every gun upgraded 3 levels | 2 heavy shields (port and starboard facets), titanium hull; bridge not fatal | hull and heat × 5 | 20,000 cr + titanium/durasteel plates |
+| Vex Champion | Pluto's high orbit (wakes as a pilot nears it) | Vex champion, 36 m, gold | 2 beam lasers and a torpedo tube with **one torpedo** (no spares) fore, a burst laser each side, a beam laser aft; lasers upgraded 3 levels, firing every 2.8 s | light shield, armour 1 plate each side; bridge not fatal | hull and heat × 4 | 6,000 cr + steel/titanium/durasteel plates + **Advanced drive** blueprint |
+| Vex Corona | in orbit around the Sun, out of sight of the first pilot within 277 ls | Vex corona, 60 m, white-hot | 2 **solar pulses** and a rocket pod (7 rounds, no spares) fore, a solar pulse dorsal and one aft, a burst laser each side | 2 heavy shields (port and starboard facets), titanium hull; bridge not fatal | hull and heat × 5 | 20,000 cr + titanium/durasteel plates + **Corona drive** and **Solar pulse** blueprints |
+
+**Blueprints** go to the pilot who destroys the boss (`Boss.drops`), unless one
+is aboard already or shared with everyone. They take no hold space, are saved
+with the pilot, and are lost if the ship is. The pilot hands them in, one by
+one, in the station's Refit tab (`Sim.redeem_blueprint`):
+
+- at a station they *own* (being a member is not enough): the part is in their
+  shipyard from then on, at any station, and in nobody else's;
+- at a Waypoint: the part is in **every** pilot's shipyard for good
+  (`shared.json` in the data dir), and the one who brought it gets **10,000 cr
+  and 1 diplomacy point**. That happens once a blueprint: from then on the boss
+  no longer drops it, and other copies aboard are worth nothing.
+
+The part itself is still bought like any other. A pilot who has unlocked one for
+themself can win another and share it.
+
+**The Corona's end gives a combat point** to every pilot who damaged it, once in a
+pilot's life.
+
+**The Corona leads the fight into the Sun** (`sim.py _boss_wakes`), where its
+pulses are strongest. Dogfight speeds would take days, so its wake does it:
+while a pilot it fights is within 8 km, everything within 30 km (ships, shots) is
+carried sunward together at 0.3c, about 45 ls in a typical fight. Nothing
+changes between them. It stops at 80 ls, outside the Sun's gravity well, so warp
+always works; warping out, or opening the range past 8 km, ends it. Pilots are
+warned when it starts.
 
 Bosses never stop to look: they attack the first pilot they see, and never
 withdraw. Unlike other Vex, a boss fires every gun that bears, not only the
 nose (`sim.py _boss_fire`), so with its tail gun there is no blind side to
 sit in. Toughness scales the hull and how slowly it
 heats (`Hull.heat_soak`), and losing the bridge doesn't kill it
-(`HullFrame.bridge_fatal`). Pods fire every 6 s (Champion) or 10 s (Corona;
-a raider: 10 s). It comes back 30 min after it is destroyed, and every
-pilot hears who did it. Headless fights (`Boss.gun_cd` scales the gun
-cooldowns; 1.0) against bots in Corvette Wardens with upgraded weapons,
-locked on with ATK eZ80 and firing at will, 8 seeds each:
+(`HullFrame.bridge_fatal`). It comes back 30 min after it is destroyed, and
+every pilot hears who did it. Headless fights (`Boss.gun_cd` scales the gun
+cooldowns) against bots in Corvette Wardens with upgraded weapons, engaged
+in ATK Z80 and firing at will, 12 seeds each (the wing: 8):
 
-- Champion vs 1 Warden: pilot 4, boss 4; winners keep about 80% hull, the
-  boss keeps about 80% when it wins. Toughness 2.5 made it pilot 1 of 8.
-  (Before: the Warden won every time with 96–98% hull, by sitting behind it.)
-- Corona vs 1 Warden: boss 8 of 8, in under 2 minutes.
-- Corona vs 2 Wardens: pilots win 1–5 of 8 depending on the seed (about a
-  third overall), in 4–6 minutes. Bring a wing.
+- Champion vs 1 Warden: pilot 8, boss 4; about 40 s of contact.
+- Corona vs 1 Warden with its one radiator: pilot 6, boss 6. With three upgraded
+  radiators (in place of three armor plates): pilot 10, boss 2.
+- Corona vs 2 Wardens (guns only): pilots 8 of 8, in about 2 minutes.
+- A stock Warden that only flies straight lasts 7–38 s from the first hit
+  against the Champion, 21–62 s against the Corona (mostly lost to heat).
+
+The bots never lose the target or look away: expect people to do worse.
 
 Tuning knobs, all in one place each: part table (`ships.py PARTS`), engines
 (`ENGINES`), frames (`FRAMES`), economy (`START_CREDITS`, `REFUND_RATE`,

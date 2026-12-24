@@ -16,10 +16,13 @@ Panels and their tabs ([left]/[right] on the calculator):
     also shows the station's stock of rounds and its daily supply budget
     (the owner sets it); - marks rounds to take aboard (free for the
     owner, half price for members), [enter] takes them.
-  - Refit opens the shipyard (PANEL_REFIT).
+  - Refit opens the shipyard (PANEL_REFIT), and hands in the blueprints
+    aboard: at a Waypoint for every pilot, at the pilot's own station for
+    them alone (Sim.redeem_blueprint).
   - Station: the pool (give credits and steel), slots, modules and their
     upgrade levels, members, the name (stations.py has the rules).
-* CARGO (Systems [left]/[right]): Systems | Cargo; the hold.
+* CARGO (Systems [left]/[right]): Systems | Cargo; the hold,
+  the blueprints aboard and the pilot's points.
 * SPACE ([y=] in space with nothing in range, PANEL_SHOW): found a
   station, or deliver steel to your construction site.
 
@@ -34,11 +37,15 @@ from dataclasses import dataclass, field
 from . import protocol as P
 from . import stations as SN
 from .protocol import PanelId, PanelKey
-from .ships import (ITEMS, MODULE_ITEM, PARTS, PRACTICE_ITEM, STATION_MODULES, ItemCat, ItemId,
+from .ships import (BLUEPRINT_PAY, ITEMS, MODULE_ITEM, PARTS, PRACTICE_ITEM, STATION_MODULES, ItemCat, ItemId,
                     cargo_kg, fit_module)
+from .store import POINTS
 from .tech import STATS, max_level, upgrade_cost
 
 ORDERED_ITEMS = tuple(sorted(ITEMS.values(), key=lambda i: (i.cat, i.id)))
+POINT_HELP = {"diplomacy": "For what helps every pilot: sharing a|blueprint at a Waypoint.",
+              "combat": "For great fights: the Vex Corona's end,|once, to all who damaged it.",
+              "stealth": "No way to earn these yet."}
 WINDOW = 10                  # rows sent at a time (what the calculator shows)
 GIVE_STEP = 1_000            # cr a press when giving credits to a station
 STEEL_STEP = 10              # plates a press when giving steel
@@ -211,7 +218,7 @@ def build(sim, pid: int, note: str = "", flags: int = 0) -> P.Panel:
         kind = _tabs(sim, s)[ui.tab][0]
         title, cols, heads, keys = _layout(sim, s, kind)
         if kind == "refit":
-            keys = "[enter] shipyard  [<][>] tabs"
+            keys = "[enter] choose  [<][>] tabs"
     corner, info = _header(sim, pid, ui)
     total = len(rows)
     first = max(0, min(ui.sel - WINDOW // 2, total - WINDOW))
@@ -296,6 +303,14 @@ def _rows_cargo(sim, s) -> list[Row]:
             rows.append(Row(0, f"{it.name}|{n}|{_fmt(n * it.mass_kg)}", (), _item_detail(it)))
     if not rows:
         rows.append(Row(DIM, "The hold is empty.", ()))
+    p = sim.players[s.id]
+    if p.blueprints:
+        rows.append(Row(HEAD, "Blueprints aboard"))
+        rows += [Row(0, PARTS[k].name, (), "Hand it in at a Waypoint or your own|"
+                                           "station. Lost if the ship is.")
+                 for k in sorted(p.blueprints)]
+    rows.append(Row(HEAD, "Your points"))
+    rows += [Row(0, f"{k.capitalize()}|{p.points[k]}|", (), POINT_HELP[k]) for k in POINTS]
     return rows
 
 
@@ -429,9 +444,29 @@ def _rows_stock(sim, st, s, ui, stn) -> list[Row]:
 
 
 def _rows_refit(sim, pid, s, ui) -> list[Row]:
-    return [Row(0, "Refit in the shipyard", ("refit",),
+    rows = [Row(0, "Refit in the shipyard", ("refit",),
                 "Change the frame and the parts; parts|that stay keep their alloy and levels."),
             Row(DIM, "Docked ships are repaired as they wait.")]
+    p = sim.players[pid]
+    if not p.blueprints:
+        return rows
+    where = sim._blueprint_place(s)
+    rows.append(Row(HEAD, "Blueprints aboard"))
+    for k in sorted(p.blueprints):
+        name = PARTS[k].name
+        if where == "share":
+            rows.append(Row(GOOD, f"{name}|share: +{_fmt(BLUEPRINT_PAY)} cr", ("blueprint", k),
+                            "[enter]: every pilot can buy it from now|"
+                            "on. Pays you, and 1 diplomacy point."))
+        elif where == "own" and k not in p.unlocked:
+            rows.append(Row(GOOD, f"{name}|unlock", ("blueprint", k),
+                            "[enter]: you alone can buy it. (Shared|"
+                            f"at a Waypoint it pays {_fmt(BLUEPRINT_PAY)} cr.)"))
+        else:
+            rows.append(Row(DIM, f"{name}|{'yours already' if where else ''}", (),
+                            f"Shared at a Waypoint it pays|{_fmt(BLUEPRINT_PAY)} cr "
+                            "and 1 diplomacy point."))
+    return rows
 
 
 def _rows_station(sim, pid, s, ui) -> list[Row]:
@@ -502,6 +537,8 @@ def _act(sim, pid: int, ui: UiState, row: Row, key: int, text: str) -> str:
         return _keys_sell(sim, pid, s, ui, row, key)
     if kind == "store":
         return _keys_store(sim, pid, s, st, ui, row, key)
+    if kind == "refit" and row.act[:1] == ("blueprint",):
+        return sim.redeem_blueprint(pid, row.act[1]) if key == PanelKey.ENTER else ""
     if kind == "station":
         return _keys_station(sim, pid, s, st, ui, row, key, text)
     return ""

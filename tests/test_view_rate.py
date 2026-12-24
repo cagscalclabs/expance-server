@@ -11,12 +11,15 @@ from expance_server import protocol as P
 from expance_server import ships as SH
 from expance_server import sim as S
 from expance_server import vec as V
+from expance_server import actions as A
+from expance_server import vec as V
+from expance_server import view as VW
 from expance_server.galaxy import Galaxy
 from expance_server.protocol import Controls
 
 from expance_server.load import ContainerLoad
 from expance_server.session import GameServer
-from tests.test_session import Client
+from tests.test_session import Client, wire
 from tests.test_sim import garrisons
 
 PATROL = SH.TEMPLATES[0].design
@@ -64,25 +67,77 @@ def test_turn_rate_in_the_view_only_when_the_pilot_steers():
     assert sim.view_msg(pid).turn > 0
 
 
-def test_own_ship_range_is_the_own_ship_in_third_person_only():
+def slides(v):
+    """Each primitive's slide share, in SLIDE_ONE-ths."""
+    out = [s for n, s in v.slide for _ in range(n)]
+    return out + [P.SLIDE_ONE] * (len(v.prims) - len(out))
+
+
+def test_the_own_ship_stays_put_in_a_turn_and_the_stars_do_not():
     sim, pid, s = flying()
     s.third_person = True
     v = sim.view_msg(pid)
-    assert v.own_n > 0 and v.own_at + v.own_n <= len(v.prims)
-    assert all(p.op == P.Op.SPRITE for p in v.prims[v.own_at:v.own_at + v.own_n])
-    # firing puts bolts in front of it: the range still covers the ship
-    s.controls = Controls.FIRE
-    for _ in range(3):
-        sim.step()
-    v2 = sim.view_msg(pid)
-    assert v2.own_n == v.own_n
-    assert v2.prims[v2.own_at].args[1:] == v.prims[v.own_at].args[1:]  # same place
-    s.third_person = False
-    assert sim.view_msg(pid).own_n == 0
+    own = [p for p, k in zip(v.prims, slides(v)) if k == 0]
+    assert own and all(p.op == P.Op.SPRITE for p in own)
+    assert slides(v)[-1] == P.SLIDE_ONE
+    s.course = S.Course(s.sx, s.sy, 0xFF, (0.0, 0.0, 0.0), 0.0)
+    assert not sim.view_msg(pid).slide                     # not steering: nothing to pan
+    s.course, s.third_person = None, False
+    assert 0 not in slides(sim.view_msg(pid))
+
+
+def test_a_camera_slide_is_what_turning_does_to_a_point():
+    f = V.Frame((1.0, 0.0, 0.0))
+    d = 0.01
+    for third in (True, False):
+        cam = VW.Camera.for_ship(V.ZERO, f, third)
+        g = V.Frame((1.0, 0.0, 0.0))
+        g.yaw(d)
+        turned = VW.Camera.for_ship(V.ZERO, g, third)
+        for ahead in (20.0, 200.0, 2000.0, -40.0):
+            p = (ahead, 0.0, 0.0)
+            a, b = VW.project(cam.to_cam(p)), VW.project(turned.to_cam(p))
+            if a is None:
+                continue
+            assert (b[0] - a[0]) / (-d * VW.FOCAL) == pytest.approx(cam.slide(p), abs=0.05)
+
+
+def test_slide_runs_fit_and_keep_the_own_ship():
+    assert P.slide_runs([32, 32]) == [] and P.slide_runs([0, 0, 8, 32]) == [(2, 0), (1, 8)]
+    many = [2 * (i % 13) + 4 for i in range(60)] + [0, 0] + [30, 28] * 10
+    runs = P.slide_runs(many)
+    assert len(runs) <= P.MAX_SLIDES and sum(n for n, _ in runs) == len(many)
+    flat = [s for n, s in runs for _ in range(n)]
+    assert [i for i, s in enumerate(flat) if s == 0] == [60, 61]
+
+
+@pytest.mark.parametrize("section", [SH.Section.FORE, SH.Section.STARBOARD])
+def test_your_shots_come_from_where_your_gun_is_now(section):
+    sim, pid, s = flying()
+    s.vel = V.mul(s.frame.fwd, 250.0)
+    spec = SH.PARTS[SH.PartId.DISRUPTOR].tech
+    A.emit_bolt(sim, s, section, spec)
+    (b,) = sim.bolts.values()
+    aim = V.add(b.pos, V.mul(b.dir, b.reach))              # (world: nothing moves but the ship)
+    for _ in range(5):
+        tail, head, own = sim._bolt_seen(s, b)
+        gun = V.sub(sim._muzzle(s, section), s.pos)
+        to = V.sub(V.sub(aim, s.pos), gun)
+        for q in (tail, head):                             # both on the line gun -> aim point
+            off = V.cross(V.sub(q, gun), V.norm(to))
+            assert V.length(off) < 0.01
+        assert V.dot(V.sub(head, tail), to) > 0 and own is not None
+        s.frame.yaw(0.05)
+        s.pos = V.add(s.pos, V.mul(s.vel, sim.dt))
+        b.pos = V.add(b.pos, V.mul(b.dir, spec.speed * sim.dt))
+        b.travelled += spec.speed * sim.dt
+    b.travelled = b.reach                                  # there: drawn where it is
+    b.pos = aim
+    assert V.dist(sim._bolt_seen(s, b)[1], sim.rel(s, b)) < spec.speed * sim.dt
 
 
 def test_the_view_header_round_trips():
-    v = P.View(7, 1, [P.Prim(P.Op.DOT, (1, 2, 3, 1)), P.Prim(P.Op.SPRITE, (2, 4, 5))], 90, 1, 1)
+    v = P.View(7, 1, [P.Prim(P.Op.DOT, (1, 2, 3, 1)), P.Prim(P.Op.SPRITE, (2, 4, 5))], 90, 1, 1, [(1, -4), (1, 0)])
     (t, payload), = P.FrameDecoder().feed(P.encode(v))
     assert P.decode(t, payload) == v
 
@@ -306,3 +361,45 @@ def test_container_load_outside_a_container(tmp_path):
     write(tmp_path, memory_current="5", memory_max="max")           # no memory limit
     load.sample()
     assert load.memory is None
+
+
+def test_view_delays_are_measured_for_the_log():
+    from expance_server.session import ViewDelays
+    now = [0.0]
+    d = ViewDelays(lambda: now[0])
+    for n in range(20):                       # sent every 0.25 s, drawn 0.2 s later
+        now[0] = n * 0.25
+        d.sent(n)
+        now[0] += 0.2 if n < 18 else 0.24
+        d.acked(n)
+    assert d.count == 20 and d.share(0.5) == pytest.approx(200, abs=11)
+    assert d.share(0.99) == pytest.approx(240, abs=11)
+    assert "20 drawn, 4.0/s" in str(d)
+    now[0] += 60.0                            # on another screen: not a delay, not a rate
+    d.acked(999)
+    d.sent(20)
+    now[0] += 30.0
+    d.acked(20)
+    assert d.count == 20 and d.flying < 5.0
+    for n in range(100, 200):                 # never acknowledged: not kept
+        d.sent(n)
+    assert len(d.waiting) < 10
+
+
+def test_the_view_delay_is_logged_when_a_pilot_leaves(caplog):
+    async def main():
+        server = GameServer(seed=7470)
+        port = await server.start("127.0.0.1", 0)
+        try:
+            c = await Client.connect(port)
+            await c.play("Lag", wire(PATROL))
+            for _ in range(5):
+                await c.until(lambda m: isinstance(m, P.View))
+            c.send(P.Bye())
+            assert await c.closed()
+        finally:
+            await server.stop()
+    with caplog.at_level("INFO"):
+        asyncio.run(main())
+    assert any("'Lag' views: " in r.getMessage() and "drawn" in r.getMessage()
+               for r in caplog.records)

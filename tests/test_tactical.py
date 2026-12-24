@@ -1,6 +1,7 @@
 """Protocol 1.5: Vex that roam, look and decide; per-viewer contact kinds;
 TARGET lock and intercept; damage-dealt events; station modules; records
 that survive a server restart."""
+import dataclasses
 import asyncio
 import math
 
@@ -485,3 +486,47 @@ def test_records_survive_a_server_restart(tmp_path):
     saved = __import__("json").loads((tmp_path / "designs.json").read_text())["kai"]
     run_server(second, data_dir=str(tmp_path))
     assert saved["credits"] >= 1234
+
+
+# ---- the trigger holds fire on mounts with nothing in their arc
+def test_only_the_mounts_with_a_target_fire():
+    from expance_server.ships import PartId as Pt
+    from expance_server.ships import Section
+    rows = [list(r) for r in SH.TEMPLATES[3].design.slots]
+    rows[Section.FORE][:2] = [Pt.DISRUPTOR] * 2
+    rows[Section.STARBOARD][0] = Pt.DISRUPTOR
+    d = dataclasses.replace(SH.TEMPLATES[3].design, slots=tuple(map(tuple, rows)))
+    sim = S.Sim(Galaxy(11, "alpha"), seed=4)
+    pid = sim.add_player("A")
+    s = sim.launch(pid, d)
+    s.docked, s.pos = None, V.add(s.pos, (4e6, 2e6, 3e6))
+    s.ref = sim.frame_at(s.sx, s.sy, s.pos)
+    s.weapon_sel = next(i for i, w in enumerate(s.weapons) if w.part == Pt.DISRUPTOR)
+    said = lambda: [m.text for m in sim.drain(pid) if isinstance(m, P.Msg)   # noqa: E731
+                    and "Holding fire" in m.text]
+
+    def trigger():
+        sim.bolts.clear()
+        said()
+        for w in s.weapons:
+            w.cooldown = 0
+        s.capacitor = 100.0
+        s.controls = P.Controls.FIRE
+        sim._step_player(s)
+        return sorted(int(b.section) for b in sim.bolts.values())
+    assert trigger() == [] and s.capacitor == s.hull.stats.capacitor    # nothing about: no shot, no charge
+    assert len(said()) == 1                                # (then not again for a while)
+    v = sim.spawn_vex(s.sx, s.sy, V.add(s.pos, V.mul(s.frame.fwd, 1500.0)))
+    s.target = v.id
+    assert trigger() == [Section.FORE] * 2
+    v.pos = V.add(s.pos, V.mul(s.frame.right, 1500.0))
+    assert trigger() == [Section.STARBOARD]
+    s.target = 0                                           # dead ahead of a mount, unlocked: assist
+    assert trigger() == [Section.STARBOARD]
+    v.pos = V.add(s.pos, V.mul(s.frame.fwd, -1500.0))
+    s.target = v.id
+    assert trigger() == []
+    sim.ticks += S.NO_TARGET_GAP
+    s.controls = P.Controls.FIRE
+    sim._step_player(s)
+    assert len(said()) == 1

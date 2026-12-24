@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections import deque
+from collections import Counter, deque
 import logging
 import secrets
 import time
@@ -23,7 +23,7 @@ from . import raster as R
 from .load import ContainerLoad
 from .render_pool import RenderPool, WorldConfig
 from .sprites import SpriteCache
-from .store import PilotStore, account_key
+from .store import PilotStore, SharedBook, account_key
 from . import stations as SN
 from .stations import StationBook
 
@@ -110,6 +110,60 @@ class TokenBucket:
         return True
 
 
+class ViewDelays:
+    """How old each VIEW is when the calculator has drawn it (VIEW sent, or
+    asked of a render worker, to its VIEW_ACK), for the log. With more VIEWs
+    in flight than the link and the calculator keep busy with, the extra ones
+    only wait: the delay grows and the rate does not."""
+
+    STEP = 0.01                          # s per histogram bucket
+    PAUSE = 2.0                          # s without an ack: on another screen, not flying
+
+    def __init__(self, clock=time.monotonic) -> None:
+        self.clock = clock
+        self.waiting: dict[int, float] = {}          # VIEW number -> when it was sent
+        self.ages: Counter[int] = Counter()          # bucket -> VIEWs
+        self.count = 0
+        self.flying = 0.0                            # s between acks, pauses left out
+        self.spans = 0                               # ... and how many of those
+        self.last: float | None = None
+
+    def sent(self, number: int) -> None:
+        self.waiting[number] = self.clock()
+        while len(self.waiting) > 2 * MAX_VIEWS_IN_FLIGHT:      # never acknowledged
+            del self.waiting[next(iter(self.waiting))]
+
+    def acked(self, number: int) -> None:
+        at = self.waiting.get(number)
+        if at is None:
+            return
+        while next(iter(self.waiting)) != number:               # older ones: skipped
+            del self.waiting[next(iter(self.waiting))]
+        del self.waiting[number]
+        now = self.clock()
+        gap, self.last = (now - self.last if self.last is not None else None), now
+        if gap is not None and gap <= self.PAUSE:
+            self.flying += gap
+            self.spans += 1
+        if now - at <= self.PAUSE:
+            self.ages[int((now - at) / self.STEP)] += 1
+            self.count += 1
+
+    def share(self, p: float) -> int:
+        """The delay (ms) that a share `p` of the VIEWs stay within."""
+        left = p * self.count
+        for bucket in sorted(self.ages):
+            left -= self.ages[bucket]
+            if left <= 0:
+                break
+        return round((bucket + 0.5) * self.STEP * 1000)
+
+    def __str__(self) -> str:
+        rate = self.spans / self.flying if self.flying else 0.0
+        return (f"{self.count} drawn, {rate:.1f}/s, delay (10/50/90 %) {self.share(0.1)}/"
+                f"{self.share(0.5)}/{self.share(0.9)} ms, up to {MAX_VIEWS_IN_FLIGHT} in flight")
+
+
 class Session:
     # HANDSHAKE until HELLO; on servers with OIDC, CHALLENGE while a saved
     # sign-in is proven, LOGIN while the player signs in with the code;
@@ -141,6 +195,7 @@ class Session:
         self.notice_sent = False
         self.views_skipped = 0
         self.view_error_logged = False
+        self.delays = ViewDelays()
         self.views_unacked: deque[int] = deque()
         self.outbuf = bytearray()        # frames queued this event-loop pass
         self.flush_soon = False
@@ -524,6 +579,12 @@ class Session:
             self.server.store.forget(self.key)
         self.pid = self.server.join(self)
         saved = self.server.store.get(self.key)
+        if saved is not None:
+            # docked, the workshop went on without them: the shipyard shows the result
+            work = self.server.sim.work_away(self.pid, saved, self.server.store.ship(self.key))
+            if work is not None:
+                saved, ship = work
+                self.server.store.put(self.key, design=saved, ship=ship)
         credits = self.server.sim.players[self.pid].credits
         log.info("%s: joined as %r id=%d (%s, %d cr)", self.peer, name, self.pid,
                  "saved design" if saved else "new pilot", credits)
@@ -531,7 +592,7 @@ class Session:
         self.send(P.Welcome(P.PROTO_MAJOR, P.PROTO_MINOR, self.pid, self.server.rate,
                             int(flags), self.server.motd))
         self.send(self.server.sim.palette_msg(self.pid))
-        for m in catalog_msgs(saved, credits):
+        for m in catalog_msgs(saved, credits, self.server.sim.builds(self.pid)):
             self.send(m)
         return True
 
@@ -550,6 +611,10 @@ class Session:
                             SH.Design(msg.design.frame, msg.design.slots))
         try:
             stats = SH.validate(d)
+            locked = next((p for p in d.part_ids() if not SH.buildable(p, self.server.sim.builds(self.pid))),
+                          None)
+            if locked is not None:
+                raise SH.DesignError(f"{SH.PARTS[locked].name}: no blueprint.")
         except SH.DesignError as e:
             ok_shape = d.frame in SH.FRAMES and SH.FRAMES[d.frame].player and _shape_ok(d)
             stats = SH.derive(d) if ok_shape else None
@@ -609,6 +674,7 @@ class Session:
                 return
             self._forced(window_open)
             self.views_unacked.append(number & 0xFFFF)
+            self.delays.sent(number & 0xFFFF)
             return
         self._forced(window_open)
         try:
@@ -622,6 +688,7 @@ class Session:
             self.send(m)
         if msgs:
             self.views_unacked.append(msgs[-1].tick)
+            self.delays.sent(msgs[-1].tick)
 
     def _forced(self, window_open: bool) -> None:
         if not window_open:
@@ -636,6 +703,7 @@ class Session:
             return                           # unknown or already retired
         while self.views_unacked and self.views_unacked.popleft() != tick:
             pass
+        self.delays.acked(tick)
         self.last_view_ack = self.server.sim.ticks
 
     def reject(self, reason: int, text: str) -> bool:
@@ -664,6 +732,11 @@ class Session:
             self.send(m)
             if self.state == self.CLOSED:
                 return
+        me = sim.players[self.pid]
+        if me.catalog_dirty:                 # a blueprint home: the shipyard has a new part
+            me.catalog_dirty = False
+            for m in parts_msgs(self.server.sim.builds(self.pid)):
+                self.send(m)
         if not self.launched or self.pid not in sim.ships:
             return
         self.send_status()
@@ -677,7 +750,7 @@ class Session:
 
     def save_ship(self, leaving: bool = True) -> None:
         """Save where the ship is and its damage, so the pilot comes back
-        to it (leaving: also ends a practice and stops a workshop job)."""
+        to it (leaving: also ends a practice)."""
         if not self.launched or self.pid is None:
             return
         self.server.store.put_ship(self.key, self.server.sim.ship_state(self.pid, leaving))
@@ -692,7 +765,13 @@ class Session:
             st.credits_dirty = st.cargo_dirty = st.design_dirty = st.record_dirty = False
             self.server.store.put(self.key, design=ship.design if ship else None,
                                   credits=st.credits, cargo=st.cargo,
-                                  missions=st.missions_done, stored=st.stored)
+                                  missions=st.missions_done, stored=st.stored,
+                                  unlocked=st.unlocked, blueprints=st.blueprints,
+                                  points=st.points, feats=st.feats,
+                                  # with the workshop's queue: what a job took and the
+                                  # job itself must never be saved one without the other
+                                  ship=(sim.ship_state(self.pid, leaving=False)
+                                        if self.launched else False))
             if ship is not None and self.state == Session.PLAYING:
                 # the client's shipyard starts from its copy of the saved design
                 self.send(templates_msg(ship.design))
@@ -727,18 +806,23 @@ def _wire(d: SH.Design) -> P.WireDesign:
 PARTS_PER_FRAME = 12      # 12 x at most 61 bytes: well inside a frame
 
 
-def catalog_msgs(current: SH.Design | None, credits: int = SH.START_CREDITS) -> list[P.Message]:
-    """PARTS (in frames of PARTS_PER_FRAME), FRAMES and TEMPLATES (+ the
-    saved design) for the shipyard."""
+def parts_msgs(unlocked=()) -> list[P.Message]:
+    """PARTS, in frames of PARTS_PER_FRAME: what the pilot's shipyard builds
+    (blueprint parts only once `unlocked`). Sent again when that grows."""
     wire = [P.WirePart(int(p.id), p.name, p.abbr, int(p.cat), p.cost, p.mass,
                        int(round(p.power * 10)), p.sections, p.blurb)
-            for p in SH.PARTS.values()]
-    parts = [P.Parts(wire[i:i + PARTS_PER_FRAME], i, len(wire))
-             for i in range(0, len(wire), PARTS_PER_FRAME)]
+            for p in SH.PARTS.values() if SH.buildable(p.id, unlocked)]
+    return [P.Parts(wire[i:i + PARTS_PER_FRAME], i, len(wire))
+            for i in range(0, len(wire), PARTS_PER_FRAME)]
+
+
+def catalog_msgs(current: SH.Design | None, credits: int = SH.START_CREDITS,
+                 unlocked=()) -> list[P.Message]:
+    """PARTS, FRAMES and TEMPLATES (+ the saved design) for the shipyard."""
     frames = P.Frames(min(0xFFFFFFFF, credits), [
         P.WireFrame(int(f.id), f.name, f.slots, f.structure, f.keel, f.mass, f.cost)
         for f in SH.FRAMES.values() if f.player])
-    return [*parts, frames, templates_msg(current)]
+    return [*parts_msgs(unlocked), frames, templates_msg(current)]
 
 
 def templates_msg(current: SH.Design | None) -> P.Templates:
@@ -772,7 +856,8 @@ class GameServer:
         self.policy = AssetPolicy(f"{data_dir}/asset_policy.json" if data_dir else None)
         self.stations = StationBook(f"{data_dir}/stations.json" if data_dir else None)
         self.sim = Sim(self.galaxy, training_drones=training_drones, seed=seed,
-                       policy=self.policy, stock_only=stock_only, stations=self.stations)
+                       policy=self.policy, stock_only=stock_only, stations=self.stations,
+                       shared=SharedBook(f"{data_dir}/shared.json" if data_dir else None))
         self.site_url = site_url
         self.store = PilotStore(f"{data_dir}/designs.json" if data_dir else None)
         # saved sign-ins are masked with a secret kept out of the data dir: the
@@ -866,16 +951,22 @@ class GameServer:
         return self.sim.add_player(session.name, self.store.credits(session.key),
                                    self.store.cargo(session.key),
                                    self.store.missions(session.key),
-                                   self.store.stored(session.key))
+                                   self.store.stored(session.key),
+                                   self.store.unlocked(session.key),
+                                   self.store.blueprints(session.key),
+                                   self.store.points(session.key),
+                                   self.store.feats(session.key))
 
     def leave(self, session: Session) -> None:
         if session.pid is not None:
-            session.save_ship()                 # (may put a rebuild's plates back)
+            session.save_ship()
             session.save_dirty()                # what changed since the last tick
             st = self.sim.players.get(session.pid)
             if st is not None and st.combat["shots"] + st.combat["hit_by"]:
                 log.info("player %r combat: %s", session.name,
                          " ".join(f"{k} {v}" for k, v in st.combat.items()))
+            if session.delays.count:
+                log.info("player %r views: %s", session.name, session.delays)
             self.sim.remove_player(session.pid)
             log.info("player %r (id %d) left", session.name, session.pid)
 

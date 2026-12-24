@@ -7,8 +7,10 @@ that account; without sign-in, the lower-cased callsign.
 
 Record: {"design": {"frame": .., "slots": [..]} | null, "credits": int,
 "cargo": {item: count}, "missions": int (patrols flown), "stored": {station
-key: {item: count}} (items left at stations), "callsign": str (account
-records)}.
+key: {item: count}} (items left at stations), "unlocked": [part id] (blueprints
+redeemed at the pilot's own station), "blueprints": [part id] (aboard, not redeemed yet),
+"points": {"diplomacy" | "combat" | "stealth": int}, "feats": [str] (what gave a
+point that can be earned once only), "callsign": str (account records)}.
 Pre-1.3 files stored the design itself as the record; those still load
 (with the starting credits).
 """
@@ -20,11 +22,12 @@ import os
 import tempfile
 from pathlib import Path
 
-from .ships import ITEMS, START_CREDITS, Design, DesignError, validate
+from .ships import BLUEPRINTS, ITEMS, START_CREDITS, Design, DesignError, validate
 
 log = logging.getLogger("expance.store")
 
 ACCOUNT_PREFIX = "acct:"
+POINTS = ("diplomacy", "combat", "stealth")      # what a pilot is known for
 
 
 def account_key(subject: str) -> str:
@@ -111,10 +114,50 @@ class PilotStore:
                     out[key] = got
         return out
 
+    def _parts(self, name: str, field: str) -> set[int]:
+        raw = self._record(name).get(field)
+        return {int(p) for p in raw if isinstance(p, int) and p in BLUEPRINTS} \
+            if isinstance(raw, list) else set()
+
+    def unlocked(self, name: str) -> set[int]:
+        """Blueprint parts the pilot has redeemed for themself alone (those
+        shared with everyone are in SharedBook)."""
+        return self._parts(name, "unlocked")
+
+    def blueprints(self, name: str) -> set[int]:
+        """Blueprints aboard the pilot's ship, not brought home yet."""
+        return self._parts(name, "blueprints")
+
+    def points(self, name: str) -> dict[str, int]:
+        """The pilot's points, by kind (POINTS)."""
+        raw = self._record(name).get("points")
+        raw = raw if isinstance(raw, dict) else {}
+        return {k: v if isinstance(v := raw.get(k), int) and v > 0 else 0 for k in POINTS}
+
+    def feats(self, name: str) -> set[str]:
+        """What has given the pilot a point and never will again."""
+        raw = self._record(name).get("feats")
+        return {f for f in raw if isinstance(f, str)} if isinstance(raw, list) else set()
+
     def put(self, name: str, design: Design | None = None, credits: int | None = None,
             cargo: dict[int, int] | None = None, missions: int | None = None,
-            stored: dict[str, dict[int, int]] | None = None) -> None:
+            stored: dict[str, dict[int, int]] | None = None, unlocked=None,
+            blueprints=None, points: dict[str, int] | None = None, feats=None,
+            ship: dict | None | bool = False) -> None:
+        """Save what is given, in one write. `ship`: as put_ship() (False:
+        leave it as it is)."""
         rec = dict(self._record(name))
+        if ship is None:
+            rec.pop("ship", None)
+        elif ship is not False:
+            rec["ship"] = ship
+        if points is not None:
+            rec["points"] = {k: int(points.get(k, 0)) for k in POINTS}
+        if feats is not None:
+            rec["feats"] = sorted(feats)
+        for field, parts in (("unlocked", unlocked), ("blueprints", blueprints)):
+            if parts is not None:
+                rec[field] = sorted(int(p) for p in parts)
         if missions is not None:
             rec["missions"] = int(missions)
         if stored is not None:
@@ -180,16 +223,60 @@ class PilotStore:
         self._save()
 
     def _save(self) -> None:
-        if not self.path:
-            return
-        try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".pilots")
-            with os.fdopen(fd, "w") as f:
-                f.write(json.dumps(self.data, indent=1, sort_keys=True))
-            os.replace(tmp, self.path)
-        except OSError as e:
-            log.warning("could not save %s: %s", self.path, e)
+        if self.path:
+            _write(self.path, json.dumps(self.data, indent=1, sort_keys=True), ".pilots")
+
+
+def _write(path: Path, body: str, prefix: str) -> None:
+    """Replace a file whole, or leave it as it was."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=prefix)
+        with os.fdopen(fd, "w") as f:
+            f.write(body)
+        os.replace(tmp, path)
+    except OSError as e:
+        log.warning("could not save %s: %s", path, e)
+
+
+class SharedBook:
+    """What pilots have done for the whole server (shared.json; None: memory
+    only): {"parts": {part id: callsign} (blueprints shared at a Waypoint, and
+    by whom), "owed": {callsign: [feat]} (points earned while signed off)}."""
+
+    def __init__(self, path: str | os.PathLike | None = None) -> None:
+        self.path = Path(path) if path else None
+        self.parts: dict[int, str] = {}
+        self.owed: dict[str, list[str]] = {}
+        if self.path and self.path.is_file():
+            try:
+                raw = json.loads(self.path.read_text())
+                self.parts = {int(k): str(v) for k, v in raw.get("parts", {}).items()
+                              if k.isdigit() and int(k) in BLUEPRINTS}
+                self.owed = {str(k): [f for f in v if isinstance(f, str)]
+                             for k, v in raw.get("owed", {}).items() if isinstance(v, list)}
+            except (OSError, ValueError, AttributeError) as e:
+                log.warning("could not read %s: %s (nothing shared)", self.path, e)
+
+    def share(self, part: int, who: str) -> None:
+        self.parts[int(part)] = who
+        self._save()
+
+    def owe(self, name: str, feat: str) -> None:
+        lst = self.owed.setdefault(name.lower(), [])
+        if feat not in lst:
+            lst.append(feat)
+            self._save()
+
+    def take_owed(self, name: str) -> list[str]:
+        lst = self.owed.pop(name.lower(), [])
+        if lst:
+            self._save()
+        return lst
+
+    def _save(self) -> None:
+        if self.path:
+            _write(self.path, json.dumps({"parts": self.parts, "owed": self.owed}), ".shared")
 
 
 DesignStore = PilotStore      # pre-1.3 name

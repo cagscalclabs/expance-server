@@ -31,6 +31,8 @@ everything itself, so repairs end there.
 """
 from __future__ import annotations
 
+import logging
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -46,6 +48,8 @@ if TYPE_CHECKING:                                   # pragma: no cover
     from .sim import PlayerState, Ship, Sim
 
 from .clock import TICK
+
+log = logging.getLogger(__name__)
 
 REPAIR_S_PER_POINT = 5.0      # s per module (or armor) point
 HULL_POINTS_PER_S = 1.0       # structure / keel points per s
@@ -75,6 +79,7 @@ class Job:
     level: int = 0             # UPGRADE: the level it brings the stat to
     paid: int = 0              # UPGRADE: credits (back if stopped)
     plates: int = 0            # BUILD / HARDPOINT: plates taken (back if stopped)
+    metal: int = 0             # HARDPOINT: the alloy those plates were
     paused: bool = False       # (told the pilot)
     announce: bool = False     # queued behind others: say so when it starts
 
@@ -195,7 +200,7 @@ def _refund(sim: Sim, s: Ship, st: PlayerState, job: Job) -> None:
     elif job.kind == HARDPOINT:
         s.cargo[ItemId.HARDPOINT_KIT] = s.cargo.get(ItemId.HARDPOINT_KIT, 0) + 1
         if job.plates:
-            item = ALLOYS[s.design.hull_alloy].item
+            item = ALLOYS[job.metal].item         # (the hull may be another by now)
             s.cargo[item] = s.cargo.get(item, 0) + job.plates
         sim._cargo_changed(s)
     elif job.kind == UPGRADE and job.paid:
@@ -307,7 +312,7 @@ def _order_hardpoint(sim: Sim, s: Ship, st: PlayerState, section: int) -> str:
     if s.cargo.get(alloy.item, 0) < n:
         return f"Needs {n} {alloy.name.lower()} plates."
     job = Job(HARDPOINT, section, len(s.design.slots[section]) + pending, 0, need=HARDPOINT_S,
-              plates=n)
+              plates=n, metal=s.design.hull_alloy)
     why = _queue(st, job)
     if why:
         return why
@@ -317,7 +322,8 @@ def _order_hardpoint(sim: Sim, s: Ship, st: PlayerState, section: int) -> str:
     return _queued(st, f"Fitting a {SECTION_NAMES[section]} hardpoint: {n} plates.")[:60]
 
 
-def _finish(sim: Sim, s: Ship, st: PlayerState, job: Job) -> None:
+def _finish(sim: Sim, s: Ship, st: PlayerState, job: Job) -> str:
+    """The job's work goes into the ship. Returns the line to tell the pilot."""
     what = _what(s, job)
     if job.kind == BUILD:
         if job.section == HULL:
@@ -328,19 +334,20 @@ def _finish(sim: Sim, s: Ship, st: PlayerState, job: Job) -> None:
             d = s.design.with_alloy(job.section, job.slot, job.alloy)
             s.design = d
             s.hull.rebuild(d, job.section, job.slot)
-        _say(sim, s, f"Rebuilt {what} in {ALLOYS[job.alloy].name.lower()}.")
+        text = f"Rebuilt {what} in {ALLOYS[job.alloy].name.lower()}."
     elif job.kind == UPGRADE:
         d = s.design.with_level(job.section, job.slot, job.alloy, job.level)
         s.design = d
         s.hull.refresh(d)
         sim.rearm(s)
-        _say(sim, s, f"Upgraded {what} to level {job.level}.")
-    elif job.kind == HARDPOINT:
+        text = f"Upgraded {what} to level {job.level}."
+    else:                                    # HARDPOINT
         d = s.design.with_extra_slot(job.section)
         s.design = d
         s.hull.refresh(d)
-        _say(sim, s, f"Fitted {what}: refit [window] to use it.")
+        text = f"Fitted {what}: refit [window] to use it."
     st.design_dirty = True
+    return text
 
 
 def _waits(sim: Sim, s: Ship, job: Job) -> bool:
@@ -387,7 +394,7 @@ def step(sim: Sim, s: Ship, st: PlayerState) -> None:
         job.done += sim.dt * speed
         if job.done >= job.need:
             st.jobs.pop(0)
-            _finish(sim, s, st, job)
+            _say(sim, s, _finish(sim, s, st, job))
             _start_next(st)
         return
     if s.docked is not None:
@@ -414,6 +421,84 @@ def step(sim: Sim, s: Ship, st: PlayerState) -> None:
         credit += per_plate
     st.repair_credit[key] = max(0.0, credit - pts)
     _mend(s, job.section, job.slot, pts)
+
+
+# ---- the queue between sessions (Sim.ship_state, Sim.launch) ------------------------
+
+_SAVED = ("kind", "section", "slot", "alloy", "level", "paid", "plates", "metal")
+
+
+def save_jobs(st: PlayerState) -> list[dict]:
+    """The queue, JSON-ready."""
+    return [{**{k: int(getattr(j, k)) for k in _SAVED}, "need": j.need, "done": j.done}
+            for j in st.jobs]
+
+
+def _load_job(raw) -> Job:
+    """One saved job. ValueError if it makes no sense."""
+    if not isinstance(raw, dict):
+        raise ValueError("not a job")
+    v = {k: raw.get(k, 0) for k in _SAVED}
+    if any(isinstance(x, bool) or not isinstance(x, int) or x < 0 for x in v.values()):
+        raise ValueError("not a number")
+    need, done = raw.get("need"), raw.get("done")
+    for x in (need, done):
+        if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) or x < 0:
+            raise ValueError("bad time")
+    job = Job(need=float(need), done=min(float(done), float(need)), **v)
+    known = STATS if job.kind == UPGRADE else ALLOYS
+    if (job.kind not in (REPAIR, BUILD, UPGRADE, HARDPOINT) or job.alloy not in known
+            or job.metal not in ALLOYS
+            or not (job.section < NSECT or job.section == HULL and job.kind in (REPAIR, BUILD))
+            or job.kind == UPGRADE and not 1 <= job.level <= max_level(job.alloy)):
+        raise ValueError("no such work")
+    return job
+
+
+def _fits(s: Ship, job: Job) -> bool:
+    """The ship still has what the job works on."""
+    if job.section == HULL:
+        return True
+    if job.kind == HARDPOINT:
+        return len(s.design.slots[job.section]) < MAX_SLOTS
+    part = _part(s, job.section, job.slot)
+    return bool(part) and (job.kind != UPGRADE or job.alloy in PARTS[part].tech.upgrades)
+
+
+def load_jobs(s: Ship, rows) -> list[Job]:
+    """The saved queue; what makes no sense is left out."""
+    jobs = []
+    for raw in (rows if isinstance(rows, list) else [])[:QUEUE_MAX]:
+        try:
+            jobs.append(_load_job(raw))
+        except ValueError as e:
+            log.warning("%s: saved workshop job dropped (%s): %r", s.name, e, raw)
+    return jobs
+
+
+def take_up(sim: Sim, s: Ship, st: PlayerState, jobs: list[Job], away: float) -> list[str]:
+    """The queue goes on aboard the ship it was for, after `away` seconds
+    signed off: docked, the station's crew worked through them; elsewhere
+    the work waited. Returns what they finished."""
+    st.jobs = [j for j in jobs if _fits(s, j)]
+    for j in jobs:
+        if not _fits(s, j):
+            _refund(sim, s, st, j)
+    told: list[str] = []
+    if s.docked is not None:
+        while st.jobs:
+            job = st.jobs[0]
+            if job.kind != REPAIR:               # (the station does the repairs)
+                took = min(away, max(0.0, job.need - job.done) / STATION_SPEEDUP)
+                away -= took
+                job.done += took * STATION_SPEEDUP
+                if job.done < job.need - 1e-6:
+                    break
+                told.append(_finish(sim, s, st, job))
+            st.jobs.pop(0)
+    if st.jobs:
+        st.jobs[0].announce = True
+    return told
 
 
 def _start_next(st: PlayerState) -> None:

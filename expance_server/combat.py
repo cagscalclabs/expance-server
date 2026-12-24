@@ -12,6 +12,8 @@ and each part interacts with armor, structure, heat and modules in its own way:
   burns structure every tick until radiators and conduction cool it.
 * **kinetic** (slugs, rocket casings): punches through armor. Armor blunts
   only part of it.
+* **heat** (solar pulses): only heats the struck section; armor does not
+  help, cooling does.
 * **explosive** (rocket warheads): armor soaks it, then structure. A fraction
   splashes onto the four adjacent sections. Also adds a little heat.
 
@@ -71,13 +73,19 @@ class Damage:
     thermal: float = 0.0
     kinetic: float = 0.0
     explosive: float = 0.0
+    heat: float = 0.0
+
+    @property
+    def total(self) -> float:
+        return self.thermal + self.kinetic + self.explosive + self.heat
 
     def scaled(self, k: float) -> "Damage":
-        return Damage(self.thermal * k, self.kinetic * k, self.explosive * k)
+        return Damage(self.thermal * k, self.kinetic * k, self.explosive * k,
+                      self.heat * k)
 
     @property
     def flags(self) -> int:
-        return ((DK_THERMAL if self.thermal > 0 else 0)
+        return ((DK_THERMAL if self.thermal + self.heat > 0 else 0)
                 | (DK_KINETIC if self.kinetic > 0 else 0)
                 | (DK_EXPLOSIVE if self.explosive > 0 else 0))
 
@@ -276,6 +284,8 @@ class Hull:
         if self.dead:
             return rep
         st = self.sections[section]
+        if dmg.heat > 0:
+            self.add_heat(section, dmg.heat)
         if dmg.thermal > 0:
             reflect = min(0.5, st.armor * THERMAL_REFLECT_PER_ARMOR)
             self.add_heat(section, dmg.thermal * (1.0 - reflect))

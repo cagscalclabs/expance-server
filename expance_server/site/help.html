@@ -87,7 +87,11 @@
         <li><a href="#shields">9. Shields</a></li>
         <li><a href="#workshop">10. Alloys and the workshop</a></li>
         <li><a href="#economy">11. Credits and supplies</a></li>
-        <li><a href="#world">12. The Vex and the world</a></li>
+        <li><a href="#world">12. The Vex and the world</a>
+          <ol>
+            <li><a href="#blueprints">Bosses and blueprints</a></li>
+            <li><a href="#points">Points</a></li>
+          </ol></li>
         <li><a href="#stations">13. Your own station</a></li>
       </ol>
     </nav>
@@ -144,7 +148,7 @@
           <tr><td><kbd>+</kbd> <kbd>−</kbd></td><td>Set speed up or down a step (hold to repeat). In warp: the warp factor, in 0.1 steps.</td></tr>
           <tr><td><kbd>×</kbd></td><td>Engage or drop warp.</td></tr>
           <tr><td><kbd>÷</kbd></td><td>All stop (also drops warp and cancels the autopilot).</td></tr>
-          <tr><td><kbd>2nd</kbd></td><td>Fire the selected weapon group (hold to keep firing). After you come back from another screen, release it once first, so a key held on a menu never fires.</td></tr>
+          <tr><td><kbd>2nd</kbd></td><td>Fire the selected weapon group at what is in its arc (hold to keep firing). After you come back from another screen, release it once first, so a key held on a menu never fires.</td></tr>
           <tr><td><kbd>mode</kbd></td><td>Next weapon group.</td></tr>
           <tr><td><kbd>X,T,θ,n</kbd></td><td><strong>Engage</strong>: lock the next contact (nearest first) and follow it in the combat mode. Press again to disengage; the lock stays. See <a href="#weapons-engage">Engaging</a>.</td></tr>
           <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></td><td><strong>Combat mode</strong> while engaged: ATK Z80, ATK eZ80 or DEFENSE. It is kept until you change it.</td></tr>
@@ -211,7 +215,7 @@
           <tr><td>Cargo</td><td>What the hold carries, docked or in space: each item's count and mass, and how full the hold is (rounds already in a launcher are not counted). <kbd>▲</kbd> <kbd>▼</kbd> scroll, <kbd>◀</kbd> <kbd>▶</kbd> back to Systems, <kbd>clear</kbd> back to flight.</td></tr>
           <tr><td>Part (<kbd>stat</kbd>)</td><td><kbd>▲</kbd> <kbd>▼</kbd> pick an upgrade or, on a launcher, a round it can fire. <kbd>enter</kbd> orders the upgrade (docked) or loads the round. <kbd>stat</kbd> or <kbd>clear</kbd> back.</td></tr>
         </tbody></table></div>
-        <p>Jobs queue on the server and keep running when you close the screen; the console tells you when each one finishes.</p>
+        <p>Jobs queue on the server and keep running when you close the screen; the console tells you when each one finishes. Sign off while docked and they carry on without you.</p>
 
         <h3 id="controls-text">Typing text</h3>
         <p>The host field types lowercase letters and the callsign capitals. Letters use the green alpha legends printed above the keys: <kbd>math</kbd> is A, <kbd>apps</kbd> B, <kbd>prgm</kbd> C, and so on to <kbd>2</kbd> for Z. In letter mode <kbd>0</kbd> types a space and <kbd>.</kbd> types a colon. In digit mode the number keys type themselves, <kbd>.</kbd> is a dot and <kbd>,</kbd> a colon. <kbd>(−)</kbd> types a hyphen in both modes.</p>
@@ -224,7 +228,7 @@
 
         <h3 id="flying-hud">The HUD</h3>
         <div class="tablewrap"><table class="keys"><thead><tr><th>Where</th><th>Shows</th></tr></thead><tbody>
-          <tr><td>Left</td><td>Damage diagram: fore at the top, then port, dorsal, ventral and starboard, aft at the bottom. The fill colour is structure, the border is heat, and an orange bar means that section's armor is gone. Below it, <strong>Hull %</strong>.</td></tr>
+          <tr><td>Left</td><td>Damage diagram: fore at the top, then port, dorsal, ventral and starboard, aft at the bottom. The fill colour is structure, the border is heat, and an orange bar means that section's armor is gone. The ring around it is your <strong>shield</strong>: electric blue when healthy, then yellow, orange and red as it drains, a dim line when it is down, and no ring without an emitter. Each piece of the ring is the facet covering that section (the upper corners are dorsal, the lower ones ventral), so with one emitter the whole ring changes together.</td></tr>
           <tr><td>Row 1</td><td>Your weapon groups. The selected one is boxed, with a ready bar under it.</td></tr>
           <tr><td>Row 2</td><td><strong>Speed</strong> now (in warp, the warp factor and speed in c) and the <strong>Set</strong> speed you are heading for.</td></tr>
           <tr><td>Row 3</td><td><strong>Energy</strong> (the capacitor) and <strong>Shields</strong>.</td></tr>
@@ -300,7 +304,7 @@
         <h3 id="ships-templates">Templates</h3>
         <p>New pilots start from a template and can change any slot. Part codes are listed under <a href="#modules-list">Every part</a>.</p>
         {{table:templates}}
-        <p>The <strong>Patrol</strong> is the all-rounder and leaves money for a refit. The <strong>Lancer</strong> trades rockets for a second laser and a bigger reactor. The <strong>Courier</strong> is the explorer: warp 6, long sensors and a deep capacitor, but one gun. The <strong>Warden</strong> is the brick: heavy armor, a shield and two rocket pods, but slow to turn, and it draws more than its reactor makes at full load.</p>
+        <p>The <strong>Patrol</strong> is the all-rounder and leaves money for a refit. The <strong>Lancer</strong> trades rockets for a second laser and a bigger reactor. The <strong>Courier</strong> is the explorer: warp 3, long sensors and a deep capacitor, but one gun. The <strong>Warden</strong> is the brick: heavy armor, a shield and two rocket pods, but slow to turn, and it draws more than its reactor makes at full load.</p>
 
         <h3 id="ships-rules">Building rules</h3>
         <ul>
@@ -308,7 +312,7 @@
           <li>Engines go aft only. Weapons go in any section, but only one weapon aft (a tail gun, of any type).</li>
           <li>You start with 15,000 credits. Commissioning charges the difference from your saved ship: added parts and a new frame at full price, removed parts and the old frame refunded at half. Relaunching the same design is free, and so is being rebuilt after you are destroyed.</li>
           <li>A design that draws more than its generators make is allowed. Flying it means managing power.</li>
-          <li>When you sign off, your ship waits where you left it, damage and all.</li>
+          <li>When you sign off, your ship waits where you left it, damage and all. At a dock, its workshop jobs carry on; in space, they wait for you.</li>
         </ul>
         <a class="top" href="#top">↑ Back to top</a>
       </section>
@@ -344,7 +348,9 @@
         <h3 id="weapons-energy">Energy weapons</h3>
         <p>Energy weapons need no ammunition: each shot takes a charge from the capacitor and adds heat to the weapon's own section. Damage is full out to the first range and falls off linearly to the second. The volley is how many shots fire at will fires.</p>
         {{table:energy}}
-        <p>You can tell the weapon by its bolt, whoever fires it: lasers (pulse, burst and beam) fire <span class="tag red">red</span>, the plasma cannon a <span class="tag yellow">gold</span> slug, and the disruptor a <span class="tag green">green</span> bolt of plasma. Rockets glow orange, torpedoes blue-white and darts white-yellow.</p>
+        <p>You can tell the weapon by its bolt, whoever fires it: lasers (pulse, burst and beam) fire <span class="tag red">red</span>, the plasma cannon a <span class="tag yellow">gold</span> slug, and the disruptor a <span class="tag green">green</span> bolt of plasma. A solar pulse is a white flare. Rockets glow orange, torpedoes blue-white and darts white-yellow.</p>
+
+        <p>The <strong>solar pulse</strong> is charged by starlight, so its damage depends on where you fire it: the table's figures in Earth's sunlight, about 3 times that where the autopilot stops at the Sun, up to 5 times closer in, and a quarter far from any star. Three quarters of it is pure heat, which armor does not stop: shields and <strong>radiators</strong> do. It needs a blueprint (see <a href="#blueprints">Bosses and blueprints</a>).</p>
 
         <h3 id="weapons-launchers">Launchers</h3>
         <p>A launcher fires from its magazine, then reloads one round at a time from the cargo hold for as long as the hold has its rounds. Each launcher fires one family of rounds; pick which round it loads on its part screen.</p>
@@ -356,7 +362,7 @@
 
         <h3 id="weapons-aim">Aiming and firing</h3>
         <ul>
-          <li><kbd>2nd</kbd> fires the selected group: every weapon of that type. Rocket pods take turns.</li>
+          <li><kbd>2nd</kbd> fires the selected group: every weapon of that type that has a target in its arc. The others hold their fire. Rocket pods take turns.</li>
           <li>An energy weapon's bolt goes at your <strong>locked target</strong> if it is hostile and inside the weapon's arc. Otherwise it goes at any hostile within 2.5° of the mount's facing, or straight out. Bolts lead the target but barely bend once fired, so a ship that jinks hard can dodge them.</li>
           <li>Guided rounds home on your locked target if it is in the launcher's arc, otherwise on the nearest hostile in it. A round homing on you within 4 km sets off an alert.</li>
           <li><strong>Fire at will</strong> (<kbd>alpha</kbd>) costs 5 PU and needs a hostile lock. Every weapon with the target in its arc empties at it, one shot or round every 0.2 seconds: an energy weapon its volley (each shot paid as usual), a launcher its magazine.</li>
@@ -385,7 +391,7 @@
         <ul>
           <li>A section above <strong>100 heat</strong> overheats: its modules stop working (guns, drives and RCS there go dark), and it loses 0.2 structure per second for every heat point over 100. Heat tops out at 250.</li>
           <li>Every section sheds 3 heat per second and passes 15 % of the difference per second to the four sections next to it (never to the opposite one). Radiators cool the hottest section first.</li>
-          <li>Your own energy weapons heat their section with every shot. Plasma bolts leave extra heat in the section they hit.</li>
+          <li>Your own energy weapons heat their section with every shot. Plasma bolts leave extra heat in the section they hit, and a solar pulse is mostly heat.</li>
           <li>A generator in a section at 150 heat or more shuts down until it cools.</li>
         </ul>
 
@@ -395,7 +401,7 @@
           <li>A module below half its hit points works at half strength (half the fire rate, half the turning, half the engine rating). At 0 it is offline. A generator loses output gradually as it is damaged.</li>
           <li>A section at 0 structure is <strong>breached</strong>: every module in it is lost, and more damage there goes into the <strong>keel</strong>.</li>
           <li>The ship is destroyed when the keel reaches 0 or the bridge is lost. A cargo hold destroyed while it carries ammunition explodes.</li>
-          <li><strong>Hull %</strong> on the HUD is the keel plus every section's structure, as a share of new.</li>
+          <li><strong>Hull %</strong> (shown for a target) is the keel plus every section's structure, as a share of new.</li>
         </ul>
         <a class="top" href="#top">↑ Back to top</a>
       </section>
@@ -421,7 +427,7 @@
         <header><h2 id="workshop-h">Alloys and the workshop</h2><span>10</span></header>
         <p>Every part, and the hull frame itself, is built of an alloy. A new ship is all steel. Strength multiplies a module's hit points (and an armor plate's armor); the three "taken" columns multiply the damage of that kind that reaches it, so lower is better. Density changes part of the mass. On the frame, the alloy works the same way on every section's structure and on the keel.</p>
         {{table:alloys}}
-        <p>The <strong>Systems</strong> screen (<kbd>window</kbd>, not during a fight) is the workshop. Up to 6 jobs queue and run one at a time in the background, and they pause during a fight.</p>
+        <p>The <strong>Systems</strong> screen (<kbd>window</kbd>, not during a fight) is the workshop. Up to 6 jobs queue and run one at a time in the background, and they pause during a fight. Sign off at a dock and the work goes on while you are away: turn the calculator off and collect the results later.</p>
         <ul>
           <li><strong>Repair</strong> a part with plates of its own alloy from your hold: from nothing to full costs a quarter of a rebuild. The hull row mends structure and keel. Docked, the station repairs everything instead.</li>
           <li><strong>Rebuild</strong> a part in a better alloy (steel, then titanium, then durasteel): 2 plates per tonne of the part, 20 seconds per tonne, four times faster docked or within 50 km of a station. The part keeps working meanwhile and comes back whole.</li>
@@ -454,6 +460,26 @@
           <li>A Vex that spots you within 60 km comes to inspect you. After a few seconds it either turns hostile or leaves you alone for a while. Shooting a Vex turns it, and every Vex within 15 km of it, against you. Docking, warping away or getting 120 km clear ends a Vex's interest in you.</li>
           <li><strong>Players can fight each other</strong> in the alpha world, except within 20 km of a Waypoint and on docked ships. In that zone nobody does or takes damage (practice drones excepted) and the Vex leave you alone.</li>
           <li>If you are destroyed, you respawn after 3 seconds at the nearest station with a fully repaired ship, for free.</li>
+        </ul>
+
+        <h3 id="blueprints">Bosses and blueprints</h3>
+        <p>Two Vex bosses attack on sight and fire from every side. Each comes back 30 minutes after it is destroyed. The pilot who destroys one gets the bounty and its <strong>blueprints</strong>.</p>
+        <ul>
+          <li>The <strong>Vex Champion</strong> waits at Pluto with beam lasers, a light shield and a single torpedo. It carries the blueprint for the <strong>Advanced drive</strong> (warp 4, up to 5.75 upgraded).</li>
+          <li>The <strong>Vex Corona</strong> hunts near the Sun with solar pulses and heavy shields. Its pulses are mostly heat and get stronger the closer to the Sun you are, and while you fight within 8 km of it, it draws you both sunward. Fit good <strong>radiators</strong>, finish it quickly, or break away: get more than 8 km clear, or warp out. It carries the blueprints for the <strong>Corona drive</strong> (warp 7, up to 8.75 upgraded) and the <strong>solar pulse</strong>.</li>
+          <li><strong>Bring them home:</strong> blueprints need no hold space, but if your ship is destroyed first, they are lost. Hand them in on the station's <strong>Refit</strong> tab:
+            <ul>
+              <li><strong>At a station you own</strong>, the part is unlocked for you alone.</li>
+              <li><strong>At a Waypoint</strong>, it is unlocked for every pilot, and you get <strong>10,000 credits and 1 diplomacy point</strong>. Each blueprint can be shared only once.</li>
+            </ul>
+            Either way, you still buy the part in the shipyard.</li>
+        </ul>
+        <h3 id="points">Points</h3>
+        <p>Pilots collect <strong>diplomacy</strong>, <strong>combat</strong> and <strong>stealth</strong> points. Yours are listed on the Cargo screen (<kbd>window</kbd>, then right).</p>
+        <ul>
+          <li><strong>Diplomacy:</strong> 1 for each blueprint you share at a Waypoint.</li>
+          <li><strong>Combat:</strong> 1 when the Vex Corona is destroyed, for every pilot who damaged it. You can earn this one only once, however often you beat it.</li>
+          <li><strong>Stealth:</strong> no way to earn these yet.</li>
         </ul>
         <a class="top" href="#top">↑ Back to top</a>
       </section>

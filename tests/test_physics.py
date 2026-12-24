@@ -19,6 +19,10 @@ from expance_server.protocol import Action, BodyKind, EventKind
 from tests.test_sim import clear_vex, pilot, run, texts
 
 PATROL, COURIER, WARDEN = (SH.TEMPLATES[i].design for i in (0, 2, 3))
+# the Courier with the fastest drive there is (a blueprint part: warp 7)
+RACER = dataclasses.replace(COURIER, slots=tuple(
+    tuple(SH.PartId.CORONA_DRIVE if p == SH.PartId.WARP_DRIVE else p for p in r)
+    for r in COURIER.slots))
 DAY = 86400.0
 
 
@@ -529,7 +533,7 @@ def test_no_line_in_orbit():
 # ---- the autopilot braking out of warp (a Courier flew through Earth) ---------------------
 
 def test_leaving_warp_keeps_no_more_than_sublight_speed():
-    sim, pid, s = sol(design=COURIER)
+    sim, pid, s = sol(design=RACER)
     info, i = idx(sim, "Sun")
     place(s, V.add(sim.body_pos(info, i), (300 * LS, 200 * LS, 0.0)), (1.0, 0.0, 0.0))
     s.ref = sim.frame_at(s.sx, s.sy, s.pos)
@@ -552,12 +556,12 @@ def upgraded_warden():
 
 
 @pytest.mark.parametrize("start,dest,off,warden", [
-    ("Sun", "Waypoint", (50315e6, 8114e6, 1266e6), False),  # warp 6 into Earth's well
+    ("Sun", "Waypoint", (50315e6, 8114e6, 1266e6), False),  # warp 7 into Earth's well
     ("Venus", "Neptune", (31e6, 0.0, 0.0), False),
     ("Earth", "Jupiter", None, True),                       # out of warp 6 into Jupiter
 ])
 def test_the_autopilot_brakes_in_time_out_of_warp(start, dest, off, warden):
-    sim, pid, s = sol(design=upgraded_warden() if warden else COURIER)
+    sim, pid, s = sol(design=upgraded_warden() if warden else RACER)
     info, i = idx(sim, start)
     _, j = idx(sim, dest)
     if off is None:

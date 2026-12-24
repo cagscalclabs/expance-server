@@ -18,7 +18,7 @@ from . import clock
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 23
+PROTO_MINOR = 25
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = clock.TICK_RATE   # ticks (and VIEWs) a second
@@ -61,6 +61,8 @@ CHAT_WEB = 0x01           # CHAT flags: from the website
 CHAT_OWN = 0x02           #   your own message, echoed back
 ASSET_MAGIC = b"ExpanCEASSETS"
 MAX_PRIMS = 120           # VIEW primitive count
+MAX_SLIDES = 24           # VIEW slide runs
+SLIDE_ONE = 32            # a slide share of 1: moves as the stars do
 VIEW_W, VIEW_H = 320, 192
 VIEW_R_MAX = 600          # DISC/RING radius clamp
 NUM_COLORS = 20           # palette indices 0..19
@@ -1057,9 +1059,11 @@ class Status(Message):
     patrol_body: int = 0xFF  # its body there (0xFF: no patrol)
     patrol_done: int = 0    # Vex destroyed so far
     patrol_need: int = 0    # of how many
+    shield_sections: tuple = (255,) * NSECT  # charge of the facet covering each (255: no shield) (1.24)
 
     def write(self, w):
-        if len(self.sections) != NSECT or len(self.weapons) > MAX_WEAPONS:
+        if len(self.sections) != NSECT or len(self.shield_sections) != NSECT \
+                or len(self.weapons) > MAX_WEAPONS:
             raise ValueError("STATUS: bad section/weapon list")
         w.u16(self.id).u8(self.sx).u8(self.sy)
         w.i32(self.x).i32(self.y).i32(self.z).u8(self.heading).u8(int(self.flags))
@@ -1077,6 +1081,8 @@ class Status(Message):
         w.u8(self.grav).u8(self.grav_dir).u8(min(100, self.grav_flat))
         w.u8(self.patrol_sx).u8(self.patrol_sy).u8(self.patrol_body)
         w.u8(self.patrol_done).u8(self.patrol_need)
+        for v in self.shield_sections:
+            w.u8(v)
 
     @classmethod
     def read(cls, r):
@@ -1095,6 +1101,7 @@ class Status(Message):
         m.grav, m.grav_dir, m.grav_flat = r.u8(), r.u8(), r.u8()
         m.patrol_sx, m.patrol_sy, m.patrol_body = r.u8(), r.u8(), r.u8()
         m.patrol_done, m.patrol_need = r.u8(), r.u8()
+        m.shield_sections = tuple(r.u8() for _ in range(NSECT))
         return m
 
 
@@ -1202,38 +1209,74 @@ _PRIM_FMT = {
 }
 
 
+def slide_of(share: float) -> int:
+    """A slide share as sent: SLIDE_ONE x share, in steps of 2 (so that
+    neighbours share a run)."""
+    return max(-2 * SLIDE_ONE, min(2 * SLIDE_ONE, 2 * round(share * SLIDE_ONE / 2)))
+
+
+def slide_runs(slides: list[int]) -> list[tuple[int, int]]:
+    """The runs for a share per primitive: exact if they fit in MAX_SLIDES,
+    else the closest neighbours joined until they do (the own ship's 0 is
+    never blurred)."""
+    runs: list[list[int]] = []
+    for s in slides:
+        if runs and runs[-1][1] == s:
+            runs[-1][0] += 1
+        else:
+            runs.append([1, s])
+    if runs and runs[-1][1] == SLIDE_ONE:
+        runs.pop()
+    while len(runs) > MAX_SLIDES:
+        def cost(i: int) -> int:
+            (n, a), (m, b) = runs[i], runs[i + 1]
+            return min(n, m) * abs(a - b) + (10_000 if 0 in (a, b) else 0)
+        i = min(range(len(runs) - 1), key=cost)
+        (n, a), (m, b) = runs[i], runs[i + 1]
+        runs[i:i + 2] = [[n + m, a if n >= m else b]]
+    return [(n, s) for n, s in runs]
+
+
 @dataclass
 class View(Message):
+    """`slide` (1.25): runs of (count, share) from the first primitive on: how
+    far each moves when the client pans the view for the pilot's own turn,
+    in SLIDE_ONE-ths of what a star does (0: the own ship). Primitives past
+    the last run move like the stars."""
     TYPE: ClassVar[int] = MsgType.VIEW
     tick: int = 0           # view number (two per sim tick), echoed by VIEW_ACK
     flags: int = 0
     prims: list[Prim] = field(default_factory=list)
     turn: int = 0           # deg/s the ship turns at now; 0 = do not predict turns
-    own_at: int = 0         # prims own_at .. own_at+own_n-1: the own ship (third person)
-    own_n: int = 0
     in_seq: int = 0         # the newest INPUT seq the server had applied
     in_age: int = 0         # ms that INPUT had been in effect at this view's time
+    slide: list[tuple[int, int]] = field(default_factory=list)
 
     def write(self, w):
         if len(self.prims) > MAX_PRIMS:
             raise ValueError("VIEW: too many primitives")
-        if self.own_n and self.own_at + self.own_n > len(self.prims):
-            raise ValueError("VIEW: own-ship range past the primitives")
-        w.u16(self.tick).u8(self.flags).u8(self.turn).u8(self.own_at).u8(self.own_n)
+        if len(self.slide) > MAX_SLIDES or sum(n for n, _ in self.slide) > len(self.prims):
+            raise ValueError("VIEW: slides past the primitives")
+        w.u16(self.tick).u8(self.flags).u8(self.turn)
         w.u8(self.in_seq & 0xFF).u16(max(0, min(0xFFFF, self.in_age)))
-        w.u8(len(self.prims))
+        w.u8(len(self.slide)).u8(len(self.prims))
+        for n, share in self.slide:
+            w.u8(n).i8(share)
         for p in self.prims:
             w.u8(int(p.op))
             w.raw(struct.pack("<" + _PRIM_FMT[Op(p.op)], *p.args))
 
     @classmethod
     def read(cls, r):
-        tick, flags, turn, own_at, own_n = r.u16(), r.u8(), r.u8(), r.u8(), r.u8()
-        in_seq, in_age, n = r.u8(), r.u16(), r.u8()
+        tick, flags, turn = r.u16(), r.u8(), r.u8()
+        in_seq, in_age, ns, n = r.u8(), r.u16(), r.u8(), r.u8()
         if n > MAX_PRIMS:
             raise ProtocolError("VIEW: too many primitives")
-        if own_n and own_at + own_n > n:
-            raise ProtocolError("VIEW: bad own-ship range")
+        if ns > MAX_SLIDES:
+            raise ProtocolError("VIEW: too many slides")
+        slide = [(r.u8(), r.i8()) for _ in range(ns)]
+        if sum(k for k, _ in slide) > n:
+            raise ProtocolError("VIEW: slides past the primitives")
         prims = []
         for _ in range(n):
             op = r.u8()
@@ -1247,7 +1290,7 @@ class View(Message):
             elif args[0] >= NUM_COLORS:
                 raise ProtocolError("VIEW: bad colour")
             prims.append(Prim(op, tuple(args)))
-        return cls(tick, flags, prims, turn, own_at, own_n, in_seq, in_age)
+        return cls(tick, flags, prims, turn, in_seq, in_age, slide)
 
 
 @dataclass(frozen=True)

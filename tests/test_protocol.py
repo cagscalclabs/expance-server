@@ -84,12 +84,14 @@ VECTORS = [
     (P.Status(0x0203, 4, 5, 65536, -32768, 7, 64, 0x2D, 300, 250, 89_937_737, 23, 60, 19,
               70, 255, 99, SECS, 0,
               [P.WeaponStatus(5, 0, 1, 255, 100), P.WeaponStatus(6, 2, 0, 3, 40, 20)],
-              0x0010, 123_456, 77, 15_000, 0x01, 92, 160, 75, 128, 129, 5, 1, 3),
+              0x0010, 123_456, 77, 15_000, 0x01, 92, 160, 75, 128, 129, 5, 1, 3,
+              (100, 40, 0, 7, 100, 255)),
      frame(0x92, struct.pack("<HBBiiiBBIIIBBBBBB", 0x0203, 4, 5, 65536, -32768, 7, 64, 0x2D,
                              300, 250, 89_937_737, 23, 60, 19, 70, 255, 99)
            + bytes([100, 80, 5, 90, 0, 120] + [0] * 12
                    + [0, 2, 5, 0, 1, 255, 100, 0xFF, 0xFF, 6, 2, 0, 3, 40, 20, 0])
-           + struct.pack("<HIBIB", 0x0010, 123_456, 77, 15_000, 0x01) + bytes([92, 160, 75, 128, 129, 5, 1, 3]))),
+           + struct.pack("<HIBIB", 0x0010, 123_456, 77, 15_000, 0x01) + bytes([92, 160, 75, 128, 129, 5, 1, 3,
+                                                                               100, 40, 0, 7, 100, 255]))),
     (P.Event(4, (128 << 8) | 7, 0), bytes([0x06, 0x00, 0x93, 0x04, 0x07, 0x80, 0x00, 0x00])),
     (P.Msg(1, "Go"), bytes([0x05, 0x00, 0x94, 0x01, 0x02]) + b"Go"),
     (P.ChatSend("hi"), bytes([0x04, 0x00, 0x1A, 0x02]) + b"hi"),
@@ -101,8 +103,9 @@ VECTORS = [
                            P.Prim(P.Op.DOT, (1, 160, 96, 2)),
                            P.Prim(P.Op.DISC, (7, -5, 10, 600)),
                            P.Prim(P.Op.ARROW, (2, 64)),
-                           P.Prim(P.Op.SPRITE, (5, 100, -20))], 90, 4, 1, 0xC3, 0x0123),
-     bytes([0x2D, 0x00, 0x96, 0x02, 0x01, 0x07, 90, 4, 1, 0xC3, 0x23, 0x01, 0x05,
+                           P.Prim(P.Op.SPRITE, (5, 100, -20))], 90, 0xC3, 0x0123, [(2, 32), (1, 0), (1, -6)]),
+     bytes([0x32, 0x00, 0x96, 0x02, 0x01, 0x07, 90, 0xC3, 0x23, 0x01, 0x03, 0x05,
+            2, 32, 1, 0, 1, 0xFA,
             P.Op.LINE, 4, 0xFF, 0xFF, 2, 0, 0x2C, 0x01, 0xBF, 0x00,
             P.Op.DOT, 1, 0xA0, 0x00, 0x60, 0x00, 2,
             P.Op.DISC, 7, 0xFB, 0xFF, 0x0A, 0x00, 0x58, 0x02,
@@ -283,7 +286,7 @@ def test_decoder_waits_for_partial():
     (0x81, b"\x01\x01\x00"), (0x90, b"\x00\x00\x00\x00\x01\x01" + b"\x00" * 15),
     (0x92, b"\x00" * 40), (0x93, b"\x01\x00\x00\x00"),
     (0x94, b"\x00\x03ab"), (0x95, b"\x01\x00\x00"),
-    (0x96, b"\x00\x00\x00\x01\x01\x00\x00\x00\x00"), (0x97, b"\x01" + b"\x00" * 11),
+    (0x96, b"\x00" * 7 + b"\x01\x01\x01"), (0x97, b"\x01" + b"\x00" * 11),
     (0x98, b"\x00" * 10 + b"\x01\x00"),
     (0xA0, b"\x01\x01"), (0xA1, b"\x00" * 20), (0xA2, b"\x78\x00\x00\x00\x01\x01\x00"),
     (0xA3, b"\x01\x00"), (0xA4, b"\x01\x01\x05ab"),
@@ -299,9 +302,9 @@ def test_count_limits_on_decode():
     with pytest.raises(P.ProtocolError):
         P.decode(0x97, bytes([P.MAX_CONTACTS + 1]) + b"\x00" * 17 * 12)
     with pytest.raises(P.ProtocolError):
-        P.decode(0x96, b"\x00" * 9 + bytes([P.MAX_PRIMS + 1]) + bytes([2, 0, 0, 0, 0, 0, 1]) * 121)
+        P.decode(0x96, b"\x00" * 8 + bytes([P.MAX_PRIMS + 1]) + bytes([2, 0, 0, 0, 0, 0, 1]) * 121)
     with pytest.raises(P.ProtocolError):            # own-ship range past the prims
-        P.decode(0x96, b"\x00" * 4 + bytes([1, 2]) + b"\x00" * 3 + bytes([2]) + bytes([2, 0, 0, 0, 0, 0, 1]) * 2)
+        P.decode(0x96, b"\x00" * 7 + bytes([1, 2]) + bytes([3, 0]) + bytes([2, 0, 0, 0, 0, 0, 1]) * 2)
     with pytest.raises(P.ProtocolError):
         P.decode(0x90, b"\x00\x00\x00\x00" + bytes([33]) + b"\x00" * 33 * 17)
     with pytest.raises(P.ProtocolError):
@@ -362,16 +365,16 @@ def test_frame_too_long():
 # ---- 1.1+ specifics ---------------------------------------------------------
 
 def test_version_constants():
-    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 23)
+    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 25)
     assert (P.Hello(name="x").major, P.Hello(name="x").minor) == P.PROTO_VERSION
 
 
 @pytest.mark.parametrize("payload", [
     b"\x00\x00\x00\x01\x63",                       # unknown op
-    b"\x00" * 9 + b"\x01" + bytes([2, 20, 0, 0, 0, 0, 1]),  # colour out of range
-    b"\x00" * 9 + b"\x01" + bytes([1, 0, 0, 0]),       # truncated LINE
-    b"\x00" * 9 + b"\x01" + bytes([8, 64, 0, 0, 0, 0]),  # sprite slot out of range
-    b"\x00" * 9 + b"\x01" + bytes([8, 1, 0, 0, 0]),     # truncated SPRITE
+    b"\x00" * 8 + b"\x01" + bytes([2, 20, 0, 0, 0, 0, 1]),  # colour out of range
+    b"\x00" * 8 + b"\x01" + bytes([1, 0, 0, 0]),       # truncated LINE
+    b"\x00" * 8 + b"\x01" + bytes([8, 64, 0, 0, 0, 0]),  # sprite slot out of range
+    b"\x00" * 8 + b"\x01" + bytes([8, 1, 0, 0, 0]),     # truncated SPRITE
 ])
 def test_view_rejects_bad_prims(payload):
     with pytest.raises(P.ProtocolError):
@@ -392,10 +395,10 @@ def test_design_slot_limit():
 
 
 def test_sprite_slot_63_is_fine_and_colour_check_does_not_apply():
-    v = P.decode(0x96, b"\x00" * 9 + b"\x01" + bytes([8, 63, 0, 0, 0, 0]))
+    v = P.decode(0x96, b"\x00" * 8 + b"\x01" + bytes([8, 63, 0, 0, 0, 0]))
     assert v.prims == [P.Prim(P.Op.SPRITE, (63, 0, 0))]
     with pytest.raises(P.ProtocolError, match="slot"):
-        P.decode(0x96, b"\x00" * 9 + b"\x01" + bytes([8, 64, 0, 0, 0, 0]))
+        P.decode(0x96, b"\x00" * 8 + b"\x01" + bytes([8, 64, 0, 0, 0, 0]))
 
 
 @pytest.mark.parametrize("hdr", [

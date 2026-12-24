@@ -140,7 +140,8 @@ def test_join_shipyard_launch_sequence():
         w, parts, frames, temps = await c.join("Kai")
         assert isinstance(w, P.Welcome) and (w.major, w.minor) == P.PROTO_VERSION
         assert w.tick_rate == P.TICK_RATE == 16 and not w.flags & P.WelcomeFlags.HAS_DESIGN
-        assert isinstance(parts, P.Parts) and len(parts.parts) == len(SH.PARTS)
+        assert isinstance(parts, P.Parts) and \
+            len(parts.parts) == len(SH.PARTS) - len(SH.BLUEPRINTS)
         assert isinstance(frames, P.Frames) and frames.credits == SH.START_CREDITS
         assert all(f.id != SH.FrameId.VEX_RAIDER for f in frames.frames)
         assert isinstance(temps, P.Templates) and temps.current is None
@@ -243,6 +244,57 @@ def test_hardpoint_resends_the_saved_design():
         assert len(m.current.slots[top]) == rows + 1 and m.current.slots[top][-1] == 0
         assert len(server.store.get("Bay").slots[top]) == rows + 1
     run(t)
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_the_shipyard_shows_what_the_workshop_finished_while_away(tmp_path, restart):
+    """Signed off at a dock: at the next sign-in the finished upgrade is in the
+    design the shipyard offers, launching it is free, and the rest goes on."""
+    from expance_server import workshop as WS
+    kept = {}
+
+    async def first(server, port):
+        a = await Client.connect(port)
+        await a.play("Kai", PATROL)
+        sim = server.sim
+        clear_vex(sim)
+        s = next(x for x in sim.ships.values() if x.name == "Kai")
+        s.docked = sim.galaxy.nearest_station(s.sx, s.sy)[1]
+        sim.players[s.id].credits = 50_000
+        rows = [(int(x), i, p) for x, i, p in s.design.parts() if p.tech and p.tech.upgrades][:2]
+        for sec, i, p in rows:
+            sim.systems(s.id, WS.OP_UPGRADE, sec, i, next(iter(p.tech.upgrades)))
+        jobs = sim.players[s.id].jobs
+        assert len(jobs) == 2
+        if restart:                                  # no goodbye: the tick's own save counts
+            await a.until(lambda m: isinstance(m, P.Status) and m.credits < 50_000)
+            assert len(server.store.ship("Kai")["work"]["jobs"]) == 2
+        a.send(P.Bye())
+        assert await a.closed()
+        while server.player_count():
+            await asyncio.sleep(0.01)
+        kept.update(job=jobs[0], credits=server.store.credits("Kai"))
+        if not restart:
+            await second(server, port)
+
+    async def second(server, port):
+        job, now = kept["job"], server.sim.book.now()
+        server.sim.book.clock = lambda: now + job.need / WS.STATION_SPEEDUP + 0.5
+        b = await Client.connect(port)
+        _, _, frames, temps = await b.join("Kai")
+        d = server.store.get("Kai")
+        assert d.levels(job.section, job.slot) == {job.alloy: 1}
+        assert len(server.store.ship("Kai")["work"]["jobs"]) == 1
+        assert frames.credits == kept["credits"]
+        b.send(P.DesignMsg(1, temps.current))
+        r, _ = await b.until(lambda m: isinstance(m, P.DesignResult))
+        assert r.ok and r.charge == 0
+        await b.until(lambda m: isinstance(m, P.Msg) and "while you were away" in m.text)
+        pid, me = next((i, p) for i, p in server.sim.players.items() if p.name == "Kai")
+        assert len(me.jobs) == 1 and server.sim.ships[pid].design == d
+    run(first, data_dir=str(tmp_path))
+    if restart:
+        run(second, data_dir=str(tmp_path))
 
 
 def test_saved_design_offered_on_rejoin(tmp_path):
@@ -496,7 +548,7 @@ def test_warp_flow():
         assert ev.a >= 10
         st, _ = await c.until(lambda m: isinstance(m, P.Status)
                               and m.flags & StatusFlags.WARPING and m.speed > 2 * SH.C)
-        assert st.warp_max == 60
+        assert st.warp_max == 30
         c.send(P.ActionMsg(Action.WARP))
         ev, _ = await c.until(lambda m: isinstance(m, P.Event)
                               and m.kind == EventKind.WARP_DROPPED)

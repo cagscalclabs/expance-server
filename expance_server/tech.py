@@ -47,11 +47,13 @@ class Family(IntEnum):
     ROCKET = 4
     TORPEDO = 5
     DART = 6
+    SOLAR = 7
 
 
 FAMILY_NAMES = {Family.LASER: "Laser", Family.PLASMA: "Plasma", Family.DISRUPTOR: "Disruptor",
-                Family.ROCKET: "Rocket", Family.TORPEDO: "Torpedo", Family.DART: "Dart"}
-ENERGY_FAMILIES = frozenset({Family.LASER, Family.PLASMA, Family.DISRUPTOR})
+                Family.ROCKET: "Rocket", Family.TORPEDO: "Torpedo", Family.DART: "Dart",
+                Family.SOLAR: "Solar"}
+ENERGY_FAMILIES = frozenset({Family.LASER, Family.PLASMA, Family.DISRUPTOR, Family.SOLAR})
 PROJECTILE_FAMILIES = frozenset({Family.ROCKET, Family.TORPEDO, Family.DART})
 
 
@@ -367,6 +369,7 @@ class Emitter(Mount):
     style: int = 0                      # look (fx.BOLT_STYLES)
     bank: int = 3                       # shots in a fire-at-will volley
     hit: Callable = A.hit_laser         # (sim, target, from_world, tech, amount, attacker, name)
+    gain: Callable | None = None        # (sim, ship) -> x its damage where the ship is
     BOOST: ClassVar = {StatId.DAMAGE: (("damage", "damage_far"), False),
                        StatId.RATE: (("cooldown",), False),
                        StatId.EFFICIENCY: (("energy",), False),
@@ -386,7 +389,9 @@ class Emitter(Mount):
                 ("Damage", f"{self.damage:.0f}-{self.damage_far:.0f}"),
                 ("Range", f"{_fmt_m(self.full)}-{_fmt_m(self.range)}"),
                 ("Cooldown", f"{seconds(self.cooldown):.1f} s"), ("Energy", f"{self.energy:.1f} PU"),
-                ("Arc", f"{self.arc:.0f} deg"), ("Volley", f"{self.bank} shots")]
+                ("Arc", f"{self.arc:.0f} deg"), ("Volley", f"{self.bank} shots"),
+                *([("Starlight", f"x{A.STAR_GAIN_MIN:g} to x{A.STAR_GAIN_MAX:g}")]
+                  if self.gain is not None else [])]
 
 
 @dataclass(frozen=True)

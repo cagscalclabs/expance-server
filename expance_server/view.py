@@ -41,7 +41,7 @@ CHASE_BACK = 75.0               # m behind the ship
 CHASE_UP = 20.0                 # m above
 CHASE_AIM = 250.0               # camera looks at this point ahead of the ship
 AIM_DIST = 1000.0               # m, crosshair projection distance in 3rd person
-BYTE_BUDGET = P.MAX_FRAME - 1 - 10  # frame minus type byte minus VIEW header
+BYTE_BUDGET = P.MAX_FRAME - 1 - 9 - 2 * P.MAX_SLIDES  # frame less type byte, VIEW header, slides
 STAR_COUNT = 480
 STARFIELD_SEED = 0xE5CE
 STAR_DISTANCE = 1.0e7       # m, for projecting star directions
@@ -136,9 +136,10 @@ def scaled(model: dict, radius: float) -> dict:
 
 
 class Camera:
-    def __init__(self, eye: V.Vec, frame: V.Frame) -> None:
+    def __init__(self, eye: V.Vec, frame: V.Frame, back: float = 0.0) -> None:
         self.eye = eye
         self.f = frame
+        self.back = back                     # m the ship it turns with is ahead of it
         self._m: np.ndarray | None = None
 
     def matrix(self) -> np.ndarray:
@@ -162,7 +163,17 @@ class Camera:
             return cls(pos, frame)
         eye = V.add(V.add(pos, V.mul(frame.fwd, -CHASE_BACK)), V.mul(frame.up, CHASE_UP))
         look = V.add(pos, V.mul(frame.fwd, CHASE_AIM))
-        return cls(eye, V.Frame(V.sub(look, eye), frame.up))
+        cam = cls(eye, V.Frame(V.sub(look, eye), frame.up))
+        cam.back = cam.to_cam(pos)[2]
+        return cam
+
+    def slide(self, p: V.Vec) -> float:
+        """How far a world point moves on screen when the ship turns, as a
+        share of what a star does. The camera swings round the ship, not on
+        the spot: a thing beside the ship hardly moves (0), one beyond it
+        nearly as much as the stars (1), one behind it the other way."""
+        z = self.to_cam(p)[2]
+        return (z - self.back) / z if z >= NEAR else 1.0
 
     def to_cam(self, p: V.Vec) -> V.Vec:
         """World point -> camera (x right, y up, z forward)."""
@@ -247,6 +258,18 @@ class DrawList:
         self.reserved_bytes = 0
         self._insert: int | None = None
         self.meshes: R.MeshBatch | None = None
+        self.slides: list[int] = []          # a primitive each: P.SLIDE_ONE x its share
+        self._slide = P.SLIDE_ONE
+
+    @contextmanager
+    def sliding(self, share: float):
+        """What is added now moves `share` as far as the stars when the pilot
+        turns (Camera.slide; View.slide)."""
+        old, self._slide = self._slide, P.slide_of(share)
+        try:
+            yield
+        finally:
+            self._slide = old
 
     def flush_meshes(self):
         if self.meshes is not None:
@@ -282,8 +305,10 @@ class DrawList:
             return False
         if self._insert is None:
             self.prims.append(p)
+            self.slides.append(self._slide)
         else:
             self.prims.insert(self._insert, p)
+            self.slides.insert(self._insert, self._slide)
             self._insert += 1
         self.size += n
         return True
@@ -497,9 +522,12 @@ def draw_model(dl: DrawList, cam: Camera, model: int | dict, pos: V.Vec, frame: 
         sprite = _mesh_sprite(dl, m, fa, pnp, pts, front, A, base, sect_heat, sect_struct,
                               tick, centre, obj if obj is not None else ("mesh", id(faces)))
     if callable(sprite):
+        share = dl._slide / P.SLIDE_ONE          # (drawn later: as it is now)
+
         def finish(data):
-            _emit_model(dl, sprite(data), cam, m, pos, frame, base, sect_heat, sect_struct,
-                        thrust, tick, size_px, pts, faces, front)
+            with dl.sliding(share):
+                _emit_model(dl, sprite(data), cam, m, pos, frame, base, sect_heat, sect_struct,
+                            thrust, tick, size_px, pts, faces, front)
         dl.meshes.add(finish)
     else:
         dl.flush_meshes()
@@ -902,7 +930,8 @@ def draw_rocks(dl: DrawList, cam: Camera, origin: V.Vec, seed: int) -> None:
 # weapons fire and explosions (fx.py makes the pictures)
 # --------------------------------------------------------------------------
 BOLT_MAX_PX = 64.0
-_BOLT_LINE = {3: Color.YELLOW, FX.DISRUPTOR_STYLE: Color.GREEN}   # else a laser: red
+_BOLT_LINE = {3: Color.YELLOW, FX.DISRUPTOR_STYLE: Color.GREEN,
+              FX.SOLAR_STYLE: Color.WHITE}   # else a laser: red
 
 
 def _bolt_line(team: int, style: int) -> int:
@@ -924,9 +953,11 @@ def _clip_near(a: V.Vec, b: V.Vec) -> tuple[V.Vec, V.Vec] | None:
 
 
 def draw_bolt(dl: DrawList, cam: Camera, tail: V.Vec, head: V.Vec, team: int, obj=None,
-              style: int = 0) -> None:
+              style: int = 0, own: tuple | None = None) -> None:
     """A laser bolt streaking from tail to head (positions relative to the
-    viewer): a glowing sprite along its screen direction."""
+    viewer): a glowing sprite along its screen direction. `own`: the
+    viewer's own shot (Sim._bolt_seen), drawn between its gun, which stays put
+    on screen as the ship turns, and its aim point, which does not."""
     seg = _clip_near(cam.to_cam(tail), cam.to_cam(head))
     if seg is None:
         return
@@ -934,6 +965,18 @@ def draw_bolt(dl: DrawList, cam: Camera, tail: V.Vec, head: V.Vec, team: int, ob
     pt, ph = project(ct), project(ch)
     if pt is None or ph is None:
         return
+    if own is None:
+        st, sh = ((c[2] - cam.back) / c[2] for c in seg)
+    else:
+        z = cam.dir_to_cam(own[0])[2]
+        st, sh = own[1] * z / ct[2], own[2] * z / ch[2]
+    n = math.hypot(ph[0] - pt[0], ph[1] - pt[1])
+    st = sh + (st - sh) * min(1.0, BOLT_MAX_PX / max(n, 1.0))      # (a long streak is cut)
+    with dl.sliding((max(-2.0, min(2.0, st)) + max(-2.0, min(2.0, sh))) / 2):
+        _bolt_sprite(dl, ct, ch, pt, ph, team, obj, style)
+
+
+def _bolt_sprite(dl: DrawList, ct: V.Vec, ch: V.Vec, pt, ph, team: int, obj, style: int) -> None:
     if dl.sprites is None:
         dl.add(line3(ct, ch, _bolt_line(team, style)))
         return
@@ -968,10 +1011,11 @@ def draw_rocket(dl: DrawList, cam: Camera, head: V.Vec, trail: list[V.Vec], burn
     c = cam.to_cam(head)
     p = project(c)
     if dl.sprites is None:
-        if trail:
-            dl.add(line3(cam.to_cam(trail[-1]), c, Color.ORANGE))
-        if p:
-            dl.dot(p[0], p[1], Color.YELLOW, 2)
+        with dl.sliding(cam.slide(head)):
+            if trail:
+                dl.add(line3(cam.to_cam(trail[-1]), c, Color.ORANGE))
+            if p:
+                dl.dot(p[0], p[1], Color.YELLOW, 2)
         return
     if p is not None and _on_view(p[0], p[1], 8):
         size = MOTOR_SIZE_M.get(style, 9.0)
@@ -979,8 +1023,9 @@ def draw_rocket(dl: DrawList, cam: Camera, head: V.Vec, trail: list[V.Vec], burn
         ax, ay = int(round(p[0])), int(round(p[1]))
         pl = dl.place(("rk", rid), ("motor", rq, burning, style), (ax, ay),
                       lambda: FX.motor(rq, burning, style).at(ax, ay))
-        if pl is None or not dl.sprite(pl):
-            dl.dot(p[0], p[1], Color.YELLOW, 2)
+        with dl.sliding(cam.slide(head)):
+            if pl is None or not dl.sprite(pl):
+                dl.dot(p[0], p[1], Color.YELLOW, 2)
     # puffs at the recorded positions and half way between them
     pts = trail + [head]
     puffs = []
@@ -996,7 +1041,8 @@ def draw_rocket(dl: DrawList, cam: Camera, head: V.Vec, trail: list[V.Vec], burn
         r = FOCAL * (3.0 + 2.0 * age) / cq[2]
         if r < 1.2:
             if i < 2:                          # far away: just the hot end
-                dl.dot(pq[0], pq[1], Color.ORANGE, 1)
+                with dl.sliding(cam.slide(q)):
+                    dl.dot(pq[0], pq[1], Color.ORANGE, 1)
             continue
         rq = min(12, FX.quantize_px(r))
         ax, ay = int(round(pq[0])), int(round(pq[1]))
@@ -1005,7 +1051,8 @@ def draw_rocket(dl: DrawList, cam: Camera, head: V.Vec, trail: list[V.Vec], burn
                       lambda rq=rq, age=age, seed=seed, ax=ax, ay=ay:
                       FX.puff(rq, age, seed).at(ax, ay))
         if pl is not None:
-            dl.sprite(pl)
+            with dl.sliding(cam.slide(q)):
+                dl.sprite(pl)
 
 
 def draw_explosion(dl: DrawList, cam: Camera, pos: V.Vec, kind: int, size_m: float,

@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.23
+# ExpanCE wire protocol, version 1.25
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -37,6 +37,8 @@ here and lands in both repos together.
 | 1.21 | Station screens the server lays out: PANEL (0xA8) and PANEL_OP (0x1B), replacing MARKET / TRADE on the client (both stay on the server); player stations: CONTACTS kind 8, and finished ones listed in SECTOR after the bodies (the list can change); EVENT 8 reason 6, star heat; the tick rate may drop under load (WELCOME `tick_rate` is the current rate) |
 | 1.22 | Gravity on the sensors: STATUS `grav`, `grav_dir`, `grav_flat` after `flags2`; one weapon may go aft |
 | 1.23 | The patrol mission on the sensors: STATUS `patrol_sx`, `patrol_sy`, `patrol_body`, `patrol_done`, `patrol_need` after `grav_flat`; collision warnings: STATUS `flags2` 0x20 |
+| 1.24 | Blueprints: the PARTS catalog lists only what the pilot can have built, and is sent again when a blueprint is unlocked or shared; up to 32 parts (ids 24 Advanced drive, 25 Corona drive, 26 Solar pulse); shield charge by section: STATUS `shield` after `patrol_need` |
+| 1.25 | Turning and what is near the ship: VIEW `slide` runs say how far each primitive moves when the client pans for the pilot's own turn; they replace `own_at` / `own_n` |
 
 ## Transport
 
@@ -539,7 +541,17 @@ u8    patrol_sy
 u8    patrol_body   // the body index there (as in SECTOR); 0xFF = no patrol
 u8    patrol_done   // Vex destroyed for it so far
 u8    patrol_need   // of how many
+6 × u8 shield       // per section (1.24): 0..100 % charge of the shield facet that
+                    // covers it, 255 = no shield emitter fitted
 ```
+
+**Shield sections** (1.24). Each section with a working emitter is a facet,
+and a hit is taken by the facet nearest its direction. `shield` gives, for
+each section, the facet that takes a hit square on it: a single emitter's
+charge shows in all six. A lost emitter's facet is replaced by whichever
+covers for it; with none working all six are 0. The client draws a ring
+round the damage diagram: fore at the top, port and starboard at the sides,
+aft at the bottom, dorsal the upper corners, ventral the lower ones.
 
 **Collision** (1.23). `flags2` 0x20 is set while the ship's velocity
 runs into the surface of a planet, moon or star and full braking would
@@ -602,11 +614,11 @@ u16 tick            // view number: counts the server's view slots (16/s)
 u8  flags           // 0x01 third-person, 0x02 target on screen, 0x04 in warp
 u8  turn            // deg/s the pilot's own steering turns the ship at now;
                     // 0 = not steering (docked, orbit, autopilot, destroyed)
-u8  own_at          // primitives own_at .. own_at + own_n - 1 are the pilot's
-u8  own_n           // own ship (third person; own_n = 0 otherwise)
 u8  in_seq          // seq of the newest INPUT the server had when it drew this
 u16 in_age          // ms that INPUT's controls had turned the ship by this view
+u8  nslides         // at most 24
 u8  count           // at most 120; the frame stays within 1024 bytes
+nslides × { u8 n, i8 share }    // the next n primitives slide share / 32 (1.25)
 count × { u8 op, fields }
 ```
 
@@ -624,8 +636,15 @@ earlier INPUT is in the view with exactly the client's timing; see INPUT).
 The pan is the difference between that and where its steering has the
 ship now, so it needs no estimate of the network delay. A point at infinity moves 277 px per radian of yaw (right: the
 world slides left) or pitch (up: the world slides down), at `turn` deg/s.
-CROSS and ARROW primitives and the `own_n` own-ship primitives stay where
-they are. A new VIEW replaces the panned one.
+CROSS and ARROW primitives stay where they are. A new VIEW replaces the
+panned one.
+
+**Slides** (1.25). The camera swings round the ship, so what is near it moves
+less than the stars. The `nslides` runs cover the primitives from the first
+one on: the next `n` of them move `share` / 32 of the pan (0: the pilot's own
+ship, which stays put; negative: behind the ship, the other way; −64..64).
+Primitives past the last run move the whole pan (32). The `n` add up to at
+most `count`. There are none while `turn` is 0.
 
 | op | name    | fields |
 |----|---------|--------|
@@ -795,6 +814,12 @@ bit n = allowed in section n. Categories: 1 command, 2 power, 3 engine,
 The catalog takes as many PARTS frames as it needs, in order, `first`
 counting up from 0; it is complete once `first + count` reaches `total`.
 The client keeps the rows of each frame at `first`.
+
+The catalog is the pilot's own: parts that need a blueprint are left out until
+the pilot has unlocked it or any pilot has shared it at a Waypoint, and DESIGN
+refuses them until then. When it grows the
+server sends all of PARTS again, mid-game, from `first` 0. It holds at most 32
+parts.
 
 ### FRAMES
 
@@ -1011,7 +1036,10 @@ order joins the end of the queue (the same job twice is refused); `job`
 describes the one under way and `queued` counts the rest. A job that has to
 wait for a dock or a station (below) lets the first one that does not go
 ahead of it. Op 3 stops the current job, giving back what it took, and the
-next one starts. A refit empties the queue the same way.
+next one starts. A refit empties the queue the same way. The queue outlives
+the session: docked, the work goes on while the pilot is signed off (the
+TEMPLATES design at the next sign-in has the finished work in it), and
+elsewhere it waits.
 
 * **Repair** (op 1) mends the part 1 hit point (or armor point) per 5 s,
   paid in plates of the part's own alloy as it goes (a plate's worth of
@@ -1084,9 +1112,10 @@ torpedoes, dart racks darts. Op 6 loads the launcher with `alloy` (a MARKET
 item of its family; anything else is refused): the rounds in its magazine go
 back to the hold and it reloads with the new ones. The choice is saved with
 the ship. Energy weapons need no rounds: lasers (thermal), the plasma
-cannon (thermal and explosive, and heats the section it hits) and the
+cannon (thermal and explosive, and heats the section it hits), the
 disruptor bank (kinetic; half of it passes through shields, and it jolts
-the modules of the section it hits).
+the modules of the section it hits) and the solar pulse (mostly heat,
+stronger near a star).
 
 When a pilot's fight goes quiet (10 s without a shot fired or taken), the
 server sends a summary on MESSAGE channel 0, e.g. "Fight over, 42s: 31

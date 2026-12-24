@@ -34,7 +34,8 @@ expance_server/
   clock.py      the game clock: 16 ticks/s, seconds to ticks and per-second chances
   sim.py        16 Hz simulation: flight, gravity, warp, autopilot, power, weapons, hazards,
                 docking, orbit, Vex AI, missions, credits, client assets
-  store.py      per-pilot records: saved design + credits (JSON file)
+  store.py      per-pilot records: saved design, credits, points (designs.json);
+                blueprints shared with everyone (shared.json)
   stations.py   player stations: founding, building, pool, modules, members, turrets (stations.json)
   panel.py      station screens (PANEL): Buy / Sell / Store / Refit / Station tabs, founding
   policy.py     takedown strikes / repeat-infringer records + operator CLI
@@ -67,7 +68,8 @@ the pilot left it (where it is, its damage and magazines) (`designs.json`,
 rewritten atomically on every change, so records survive restarts and
 redeploys as long as the directory is on a persistent volume; the startup log
 prints the path and pilot count; records from 1.2 that hold only a design
-still load). Without it, records live
+still load). Blueprints shared with every pilot are kept beside it in
+`shared.json`; delete that file to lock them again. Without `--data-dir`, records live
 in memory only. `--world alpha` (the default) is the one-sector alpha test
 world: the solar system (the Sun at the centre, the planets where they really
 are on 2026-12-20), the Waypoint station over Earth, Vex posts from the Moon

@@ -1,5 +1,6 @@
 """Simulation: flight, power, warp, autopilot, continuous space, weapons,
 damage routing, AI, missions, credits, client assets."""
+import dataclasses
 import math
 
 import pytest
@@ -23,6 +24,10 @@ from expance_server.ships import C, PartId, Section
 PATROL = SH.TEMPLATES[0].design
 LANCER = SH.TEMPLATES[1].design
 COURIER = SH.TEMPLATES[2].design
+# the Courier with the fastest drive there is (a blueprint part: warp 7)
+RACER = dataclasses.replace(COURIER, slots=tuple(
+    tuple(SH.PartId.CORONA_DRIVE if p == SH.PartId.WARP_DRIVE else p for p in r)
+    for r in COURIER.slots))
 WARDEN = SH.TEMPLATES[3].design
 SUBLIGHT = SH._d(SH.FrameId.SKIFF, (PartId.LASER, PartId.ARMOR), (PartId.ION_DRIVE, PartId.RADIATOR),
                  (PartId.RCS, PartId.ARMOR), (PartId.ARMOR, PartId.ARMOR), (PartId.BRIDGE,), (PartId.FISSION,))
@@ -317,7 +322,7 @@ def test_sector_size_matches_int16_chart(world):
 
 def test_warp_engage_speed_and_drop(world):
     clear_vex(world)
-    pid, s = pilot(world, COURIER)
+    pid, s = pilot(world, RACER)
     undock(world, pid, s)
     world.action(pid, Action.WARP)
     assert s.warp
@@ -327,7 +332,7 @@ def test_warp_engage_speed_and_drop(world):
     run(world, 400)
     assert s.speed == pytest.approx(8 * C, rel=1e-3)
     st = world.status_msg(pid)
-    assert st.flags & StatusFlags.WARPING and st.warp_set == 30 and st.warp_max == 60
+    assert st.flags & StatusFlags.WARPING and st.warp_set == 30 and st.warp_max == 70
     assert st.warp_now == 30
     assert world.view_msg(pid).flags & 0x04
     world.action(pid, Action.SPEED_UP)
@@ -348,7 +353,7 @@ def test_warp_factor_limits(world):
     world.action(pid, Action.WARP)
     for _ in range(100):
         world.action(pid, Action.SPEED_UP)
-    assert s.warp_set == pytest.approx(6.0)
+    assert s.warp_set == pytest.approx(3.0)
     for _ in range(100):
         world.action(pid, Action.SPEED_DOWN)
     assert s.warp_set == pytest.approx(S.WARP_MIN)
@@ -641,7 +646,7 @@ def test_autopilot_reaches_planet_orbits_and_docks_back(world):
 
 def test_autopilot_uses_warp_on_long_trips(world):
     clear_vex(world)
-    pid, s = pilot(world, COURIER)
+    pid, s = pilot(world, RACER)
     info = world.galaxy.sector(*HOME)
     far = max((i for i, b in enumerate(info.bodies) if b.kind == BodyKind.PLANET),
               key=lambda i: V.length(info.bodies[i].pos))
@@ -657,12 +662,12 @@ def test_autopilot_uses_warp_on_long_trips(world):
 
 def test_course_to_neighbour_sector(world):
     clear_vex(world)
-    pid, s = pilot(world, COURIER)
+    pid, s = pilot(world, RACER)
     s.docked = None
     s.pos = (SECTOR_HALF - 2000 * LS, 0.0, 0.0)
     world.set_course(pid, HOME[0] + 1, HOME[1], 0xFF)
     msgs = []
-    for _ in range(20000):          # ~34800 ls at up to warp 6 (64c), browned out
+    for _ in range(20000):          # ~34800 ls at up to warp 7, browned out
         world.step()
         msgs += world.drain(pid)
         if s.course is None:

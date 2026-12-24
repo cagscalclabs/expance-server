@@ -16,7 +16,8 @@ from .tech import (STATS, ArmorPlate, Bridge, Capacitor, Drive, Emitter, Family,
                    Launcher, Radiator, Rcs, Sensor, Shield, StatId, upgrade_cost)
 
 DAMAGE_KIND = {Family.LASER: "Thermal", Family.PLASMA: "Thermal 70 % + explosive 30 %, heats the section",
-               Family.DISRUPTOR: "Kinetic, half passes shields, jolts modules"}
+               Family.DISRUPTOR: "Kinetic, half passes shields, jolts modules",
+               Family.SOLAR: "Heat 75 % + thermal 25 %, × the starlight"}
 
 
 def _table(head: list[str], rows: list[list[str]], wrap: tuple[int, ...] = ()) -> str:
@@ -85,6 +86,8 @@ def parts() -> str:
     for p in order:
         power = f"+{num(p.power)}" if p.power > 0 else (num(p.power) if p.power else "0")
         shop = "station only" if p.id == SH.PartId.LIGHT_SHIELD else cr(p.cost)
+        if p.id in SH.BLUEPRINTS:
+            shop += " + blueprint"
         rows.append([f"<strong>{escape(p.name)}</strong> <code>{p.abbr}</code>", shop,
                      f"{p.mass} t", power, where(p.sections) + (" (1 aft)" if p.id in SH.WEAPON_PARTS else ""), str(p.hp) if p.hp else "—",
                      effect(p)])

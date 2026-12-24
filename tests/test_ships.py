@@ -27,7 +27,7 @@ def test_catalog_fits_the_wire():
     for p in SH.PARTS.values():
         assert len(p.name) <= 16 and len(p.abbr) <= 4 and len(p.blurb) <= 30
         assert 0 <= p.cost <= 0xFFFF and -3276 <= p.power <= 3276
-    assert len(SH.PARTS) <= 24                    # client MAX_PARTS
+    assert len(SH.PARTS) <= 32                    # client MAX_PARTS
     for f in SH.FRAMES.values():
         assert f.cost <= 0xFFFF and len(f.name) <= 16
 
@@ -48,9 +48,9 @@ def test_patrol_stats():
     assert st.capacitor == 40.0 and st.shields == 0.0
 
 
-def test_courier_has_warp_6_sensors_and_capacitor():
+def test_courier_has_warp_3_sensors_and_capacitor():
     st = SH.validate(COURIER)
-    assert st.warp == 6.0 and st.sublight == pytest.approx(0.2 * SH.C)
+    assert st.warp == 3.0 and st.sublight == pytest.approx(0.2 * SH.C)
     assert st.sensor_range == SH.SENSOR_BASE + SH.SENSOR_PER_ARRAY
     assert st.capacitor == 40.0 + SH.CAPACITOR_BANK
 
@@ -61,7 +61,7 @@ def test_best_engine_sets_the_ratings():
     assert st.warp == 0.0 and st.sublight == pytest.approx(0.1 * SH.C)
     both = skiff((0, 0), (P.ION_DRIVE, P.WARP_DRIVE), (0, 0), (0, 0), (P.BRIDGE,), (P.FISSION,))
     st = SH.validate(both)
-    assert st.warp == 6.0 and st.sublight == pytest.approx(0.2 * SH.C)
+    assert st.warp == 3.0 and st.sublight == pytest.approx(0.2 * SH.C)
 
 
 @pytest.mark.parametrize("design,msg", [
