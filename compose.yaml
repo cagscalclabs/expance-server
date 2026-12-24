@@ -23,13 +23,20 @@ services:
               "--log-level", "${EXPANCE_LOG_LEVEL:-INFO}",
               "--battle-films", "${EXPANCE_BATTLE_FILMS:-auto}",
               "--battle-films-quota-mb", "${EXPANCE_BATTLE_FILMS_QUOTA_MB:-4096}",
+              "--nightly-at", "${EXPANCE_NIGHTLY_AT:-daily}",
+              "--backup-dir", "/backups", "--backup-keep", "${EXPANCE_BACKUP_KEEP:-14}",
               "--web-chat", "${EXPANCE_WEB_CHAT:-on}",
               "--site-url", "${EXPANCE_SITE_URL:-}",
               "--site-operator", "${EXPANCE_SITE_OPERATOR:-CagsCalcLabs}",
               "--contact-email", "${EXPANCE_CONTACT_EMAIL:-}",
               "--dmca-agent", "${EXPANCE_DMCA_AGENT:-}"]
+    environment:
+      # the clock the nightly restart goes by, e.g. America/New_York
+      TZ: "${EXPANCE_TZ:-UTC}"
     volumes:
       - expance-data:/data
+      # nightly backups of /data (not the films): a volume of their own
+      - expance-backups:/backups
     ports:
       - "7470:7470"
       # website (game info, content & IP policy, contact form); the container
@@ -38,4 +45,5 @@ services:
     restart: unless-stopped
 
 volumes:
+  expance-backups:
   expance-data:

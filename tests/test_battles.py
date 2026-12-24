@@ -471,7 +471,7 @@ def test_library_tidies_half_written_films(tmp_path):
     fake_film(lib, "cccccccccccccccc", 10, 1_800_000_000)
     lib.tidy()
     assert sorted(p.name for p in tmp_path.iterdir()) == [
-        "cccccccccccccccc.jpg", "cccccccccccccccc.json", "cccccccccccccccc.mp4"]
+        ".nobackup", "cccccccccccccccc.jpg", "cccccccccccccccc.json", "cccccccccccccccc.mp4"]
 
 
 # --------------------------------------------------------------------- maker

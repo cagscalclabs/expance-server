@@ -408,7 +408,10 @@ The server sends PALETTE right after WELCOME, before any sprite.
 REJECT reasons: 1 bad version, 2 bad name, 3 server full, 4 name in use,
 5 sign-in failed (denied, expired, too many in progress, or the login service
 failed), 6 the callsign belongs to another account, or this account plays as
-another callsign (the text names it).
+another callsign (the text names it). Reason 7: the
+server's nightly restart, sent to everyone in the game when it begins and to
+whoever connects until it is over (a few minutes); a client that does not know
+it shows the text.
 
 ### LOGIN
 

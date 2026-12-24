@@ -451,6 +451,8 @@ class Session:
         if not (1 <= len(name) <= P.MAX_NAME) or not P.is_valid_text(name) \
                 or name.strip() != name or not name.strip():
             return self.reject(RejectReason.BAD_NAME, "Name must be 1-16 printable chars.")
+        if self.server.closed_text:
+            return self.reject(RejectReason.RESTARTING, self.server.closed_text)
         if self.server.name_in_use(name):
             return self.reject(RejectReason.NAME_IN_USE, "Name in use.")
         if self.server.player_count() >= self.server.max_players:
@@ -847,7 +849,8 @@ class GameServer:
                  max_logins: int = MAX_LOGINS, render_workers: int = 0,
                  raster: str = "numpy", battle_films: str = "off",
                  battle_quota: int = DEFAULT_QUOTA, web_chat: bool = True,
-                 start: float | None = None, dynamic_rate: bool | None = None) -> None:
+                 start: float | None = None, dynamic_rate: bool | None = None,
+                 nightly_films: bool = False) -> None:
         # MOTD goes into every WELCOME; an invalid one would make every join
         # fail at encode time, so refuse it up front.
         if not P.is_valid_text(motd) or len(motd) > P.MAX_STR:
@@ -902,6 +905,8 @@ class GameServer:
         # battle films (battles.py): set up in start()
         self.data_dir, self.world = data_dir, world
         self.battle_films, self.battle_quota = battle_films, battle_quota
+        self.nightly_films = nightly_films     # films wait for the nightly restart
+        self.closed_text = ""                  # the game is closed (nightly.py): why
         self.recorder: Recorder | None = None
         self.films: FilmMaker | None = None
         self.film_library: FilmLibrary | None = None
@@ -980,7 +985,8 @@ class GameServer:
                                    self._pool_failed)
         if self.recorder is None and self.film_library is None:
             self.recorder, self.films, self.film_library = start_films(
-                self.data_dir, self.battle_films, self.battle_quota, self.films_wait, self.world)
+                self.data_dir, self.battle_films, self.battle_quota, self.films_wait, self.world,
+                self.nightly_films)
         self.server = await asyncio.start_server(self._handle, host, port)
         self._tick_task = asyncio.create_task(self._tick_loop())
         return self.server.sockets[0].getsockname()[1]
@@ -992,6 +998,30 @@ class GameServer:
         if self.sim.station_ships:
             SN.save_hulls(self.sim)
         self.stations.save(force)
+
+    async def close_game(self, text: str) -> None:
+        """Stop the world and save it: every pilot is saved and sent off with
+        `text`, and so is whoever connects from now on. The port stays open,
+        and the film maker is left to finish its queue (nightly.py)."""
+        self.closed_text = text
+        if self._tick_task:
+            self._tick_task.cancel()
+            try:
+                await self._tick_task
+            except asyncio.CancelledError:
+                pass
+            self._tick_task = None
+        for s in list(self.sessions):
+            if s.state not in (Session.CLOSED, Session.HANDSHAKE):
+                s.reject(RejectReason.RESTARTING, text)
+                s.close()
+        self.save_stations(force=True)
+        if self.recorder is not None:
+            self.recorder.close()
+            self.recorder = None
+        if self.pool is not None:                # its cores are for the films now
+            pool, self.pool = self.pool, None
+            await asyncio.get_running_loop().run_in_executor(None, pool.close)
 
     async def stop(self) -> None:
         if self._tick_task:

@@ -6,10 +6,13 @@ import asyncio
 import logging
 import os
 import signal
+import sys
 import time
 import urllib.parse
 
 from . import __version__
+from . import backup as BK
+from . import nightly as N
 from . import web as W
 from .battles import DEFAULT_QUOTA, FILM_BACKENDS
 from .galaxy import WORLDS
@@ -72,6 +75,17 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
                    default=dflt("BATTLE_FILMS_QUOTA_MB", DEFAULT_QUOTA >> 20),
                    help="disk space the films may fill; the oldest go first "
                         f"(default {DEFAULT_QUOTA >> 20} MiB)")
+    p.add_argument("--nightly-at", default=dflt("NIGHTLY_AT", "off"),
+                   help="restart once a day at this time on the local clock (TZ): HH:MM, or "
+                        "daily for midnight. Pilots are warned and saved, the data is backed up, "
+                        "and the battle films asked for that day are rendered (without this "
+                        "they are rendered as they are asked for). Default off; the Docker "
+                        "image: daily")
+    p.add_argument("--backup-dir", default=dflt("BACKUP_DIR", None),
+                   help="where the nightly backups of --data-dir go: a volume of their own "
+                        "(default none: no backups, as where the host makes them)")
+    p.add_argument("--backup-keep", type=int, default=dflt("BACKUP_KEEP", BK.DEFAULT_KEEP),
+                   help="how many nightly backups to keep (default %(default)s)")
     w = p.add_argument_group("website (game info, content & IP policy, contact form)")
     w.add_argument("--http-port", type=int, default=8080,
                    help="HTTP port for the website (default 8080; compose maps 80 to it)")
@@ -140,6 +154,16 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
         args.render_workers = default_workers()
     if not 16 <= args.battle_films_quota_mb <= 1 << 20:
         p.error("--battle-films-quota-mb must be 16-1048576")
+    try:
+        args.nightly = N.parse_at(args.nightly_at)
+    except ValueError as e:
+        p.error(f"--nightly-at (or EXPANCE_NIGHTLY_AT): {e}")
+    if not 1 <= args.backup_keep <= 3650:
+        p.error("--backup-keep must be 1-3650")
+    if args.backup_dir and args.data_dir and os.path.commonpath(
+            [os.path.realpath(args.data_dir), os.path.realpath(args.backup_dir)]) \
+            == os.path.realpath(args.data_dir):
+        p.error("--backup-dir must be outside --data-dir")
     if not 0 <= args.game_port <= 65535:
         p.error("--game-port must be 0-65535")
     if args.gallery_url and not args.gallery_url.startswith(W.MEDIA + "/"):
@@ -153,7 +177,9 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
     return args
 
 
-async def amain(args: argparse.Namespace) -> None:
+async def amain(args: argparse.Namespace) -> bool:
+    """Serve until told to stop. True if the server is to start again (the
+    nightly restart)."""
     log = logging.getLogger("expance")
     if getattr(args, "render_auto", False):
         mem, cpus = memory_limit(), cpu_limit()
@@ -168,6 +194,7 @@ async def amain(args: argparse.Namespace) -> None:
                         raster=args.raster, battle_films=args.battle_films,
                         battle_quota=args.battle_films_quota_mb << 20,
                         web_chat=args.web_chat == "on" and not args.no_http,
+                        nightly_films=args.nightly is not None,
                         start=time.time())      # the planets where they are today
     port = await server.start(args.host, args.port)
     log.info("ExpanCE server %s listening on %s:%d (%s world, seed %d, max %d players%s)",
@@ -205,8 +232,27 @@ async def amain(args: argparse.Namespace) -> None:
             loop.add_signal_handler(sig, stop.set)
         except NotImplementedError:  # pragma: no cover
             pass
-    await stop.wait()
-    log.info("shutting down")
+    stopped = asyncio.create_task(stop.wait())
+    again = False
+    if args.nightly is not None:
+        if args.backup_dir and args.data_dir and BK.lost_with_container(args.backup_dir):
+            log.warning("backups: %s is not a mounted volume: they would count toward the "
+                        "container's size and be lost with it. Mount one there.", args.backup_dir)
+        due = asyncio.create_task(N.wait(server, args.nightly))
+        await asyncio.wait({stopped, due}, return_when=asyncio.FIRST_COMPLETED)
+        if due.done() and not stop.is_set():
+            due.result()
+            work = asyncio.create_task(N.work(server, args.backup_dir, args.backup_keep))
+            await asyncio.wait({stopped, work}, return_when=asyncio.FIRST_COMPLETED)
+            again = not stop.is_set()
+            if not again and server.films is not None:       # told to stop meanwhile
+                await loop.run_in_executor(None, server.films.close)
+            await work
+        due.cancel()
+    else:
+        await stopped
+    stopped.cancel()
+    log.info("restarting" if again else "shutting down")
     if map_task is not None:
         map_task.cancel()
     if gallery_task is not None:
@@ -214,13 +260,31 @@ async def amain(args: argparse.Namespace) -> None:
     if web is not None:
         await web.stop()
     await server.stop()
+    return again and not stop.is_set()
+
+
+def reap() -> None:
+    """Collect children that ended after the server before this one, in this
+    same process, had started again (as PID 1 of a container nobody else will)."""
+    try:
+        while os.waitpid(-1, os.WNOHANG)[0]:
+            pass
+    except (ChildProcessError, AttributeError):
+        pass
 
 
 def main(argv=None) -> None:
+    reap()
     args = parse_args(argv)
     logging.basicConfig(level=args.log_level,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    asyncio.run(amain(args))
+    if asyncio.run(amain(args)):
+        # in place, so that it needs no restart policy around it: the same
+        # command, environment and process id, everything else fresh
+        logging.shutdown()
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
 
 
 if __name__ == "__main__":

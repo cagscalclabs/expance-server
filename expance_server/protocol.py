@@ -134,6 +134,7 @@ class RejectReason(IntEnum):
     SERVER_FULL = 3
     NAME_IN_USE = 4
     LOGIN_FAILED = 5         # sign-in denied, expired, or the login service failed
+    RESTARTING = 7           # the nightly restart: try again in a few minutes
     NAME_OWNED = 6           # the callsign is another account's (or the account has another)
 
 

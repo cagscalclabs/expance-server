@@ -5,7 +5,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
 
 RUN useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin expance \
-    && mkdir -p /data /app/data && chown expance:expance /data /app/data
+    && mkdir -p /data /backups /app/data && chown expance:expance /data /backups /app/data
 WORKDIR /app
 # Sprites (expance_server/raster.py): rasterised on the GPU through OpenGL
 # (moderngl over EGL with Mesa's drivers, Intel/AMD) when the host's
@@ -35,7 +35,12 @@ HEALTHCHECK --interval=15s --timeout=3s --start-period=5s --retries=3 \
   CMD ["python", "-c", "import socket; socket.create_connection(('127.0.0.1', 7470), 2).close()"]
 
 # Settings come from EXPANCE_* environment variables (see --help) or flags.
+# Every night at midnight (TZ, else UTC) the server renders the day's battle
+# films and starts again. It also backs /data up first if EXPANCE_BACKUP_DIR
+# names a mounted volume (/backups: see compose.yaml); off here, because
+# CagsCalcLabs hosting makes the backups itself.
 ENV EXPANCE_DATA_DIR=/data \
+    EXPANCE_NIGHTLY_AT=daily \
     NUMBA_CACHE_DIR=/tmp/numba-cache \
     MESA_SHADER_CACHE_DIR=/tmp/mesa-shader-cache
 ENTRYPOINT ["python", "-m", "expance_server"]

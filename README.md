@@ -200,7 +200,8 @@ second) to a temporary file in `{data-dir}/battles/rec/`. When it is over
 (10 s without a shot or a hit, with no hostile left within 15 km of its
 pilots; 60 s if one is) its pilots are told "Battle over: press [sto]
 within 30 s to film it." If one of them presses [sto->] (ACTION 11) in
-time, a background thread composes it into a third-person video for the
+time, it is queued for the nightly restart (below), or, on a server without
+one, composed at once by a background thread, into a third-person video for the
 World Map page ("Battle films", under the map; `/battles.json`,
 `/battles/<id>.mp4` with byte ranges for seeking, `/battles/<id>.jpg`);
 if nobody does, the recording is deleted. Offers left open when the server
@@ -230,6 +231,50 @@ stops are deleted too.
   854x480 when there is none (the log says which); gpu refuses to fall back.
   Films need `--data-dir`. In Docker the GPU is passed in with
   `compose.gpu.yaml`, as for sprites.
+
+## Nightly restart and backups
+
+Once a day the server restarts itself: `--nightly-at HH:MM`
+(`EXPANCE_NIGHTLY_AT`; `daily` is midnight, `off` turns it off). It is off by
+default and `daily` in the Docker image. The time is the container's local
+time, which is **UTC unless `TZ` is set** (compose: `EXPANCE_TZ`, for example
+`EXPANCE_TZ=America/New_York`). What happens (`nightly.py`):
+
+1. Pilots are warned 10, 5 and 1 minutes ahead.
+2. Everyone is saved and disconnected. The game port stays open and tells
+   whoever connects that the server is restarting; the website stays up.
+3. The data directory is backed up, if `--backup-dir` is set (below).
+4. The battle films asked for since the last restart are rendered, for at most
+   60 minutes; the rest wait for the next night (at most 40 can wait).
+5. The server starts again in place: same process, command and settings. It
+   needs no restart policy, but does not pick up a new image either.
+
+A failed backup or film is logged and never keeps the server down. Stopping the
+container meanwhile (`docker stop`) is safe: films not made yet stay queued.
+
+**Backups.** On CagsCalcLabs hosting the platform makes them: see the app's
+Backups tab in the portal, and leave `EXPANCE_BACKUP_DIR` unset. `battles/` holds
+a `.nobackup` file, which keeps the films out of them.
+
+Elsewhere the server makes its own (`backup.py`), into `--backup-dir`
+(`EXPANCE_BACKUP_DIR`; `/backups` with the repo's `compose.yaml`) as `expance-YYYYMMDD-HHMMSS.tar.gz`: everything in the data
+directory except `battles/` (finished films and recordings, up to gigabytes that
+do not compress). The newest 14 are kept (`--backup-keep`,
+`EXPANCE_BACKUP_KEEP`). Mount a volume of its own there (compose:
+`expance-backups`), one per server; otherwise they fill the container's own disk
+and are lost with it, and the log says so at every start. They hold saved
+sign-ins and contact-form messages: keep them private. They are on the same
+machine as the server, so copy them elsewhere now and then.
+
+```sh
+docker compose exec server python -m expance_server.backup          # one now
+docker compose exec server python -m expance_server.backup --list
+# restore one (stops the server; the data there now is overwritten)
+docker compose stop server
+docker compose run --rm --no-deps --entrypoint tar server \
+    -xzf /backups/expance-20261224-000000.tar.gz -C /data
+docker compose start server
+```
 
 ## Home page gallery
 

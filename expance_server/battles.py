@@ -76,8 +76,11 @@ JUMP = 5_000.0                # m in a tick: a respawn or warp, not flight (the 
 BODY_RANGE = 400_000.0        # m: stations (and any planet) this close appear in the film
 BODY_MIN_ANGLE = 0.0015       # rad: farther planets appear while at least this big (~1 px)
 OFFER_TICKS = ticks(30)       # for a pilot to ask for the film of a battle just over
+FILM_NOW = "Filming it: watch for it on the World Map page."
+FILM_NIGHTLY = "Film queued: on the World Map after tonight's restart."
 OFFER_TEXT = "Battle over: press [sto] within 30 s to film it."
 MAX_PENDING = 16              # recordings waiting for the compositor (more: the newest are dropped)
+NIGHTLY_PENDING = 40          # ... on a server that makes its films in the nightly restart
 DEFAULT_QUOTA = 4 << 30       # bytes of finished films kept
 COMPOSE_TIMEOUT = 45 * 60     # s for one film
 BUSY_SHARE = 0.80             # container CPU or memory share above which films wait
@@ -167,6 +170,8 @@ class Recorder:
         self.prev_bolts: set[int] = set()
         self.prev_rockets: set[int] = set()
         self.failed = False
+        self.full: Callable[[], bool] = lambda: False    # no room for another film
+        self.answer = FILM_NOW                           # to a pilot who asks for one
 
     # ---- per tick
     def observe(self, sim) -> None:
@@ -495,6 +500,8 @@ class Recorder:
         o = mine[-1]
         if o.kept:
             return "That battle is being filmed already."
+        if self.full():
+            return "Too many films are waiting: this one can't be made."
         final = o.path.with_name(f"{o.id}.rec.gz")
         try:
             os.replace(o.path, final)
@@ -505,7 +512,7 @@ class Recorder:
         o.kept = True
         log.info("battle %s: film asked for by pilot %d", o.id, pid)
         self.done(final)
-        return "Filming it: watch for it on the World Map page."
+        return self.answer
 
     def _expire(self, tick: int) -> None:
         for o in [o for o in self.offers if tick > o.expires]:
@@ -536,6 +543,11 @@ class Recorder:
 
 
 # --------------------------------------------------------------------- library
+# In a folder, tells the hosting platform's backups (ccl-infrastructure's
+# deployer) to leave it out: films are gigabytes that do not compress.
+NO_BACKUP = ".nobackup"
+
+
 class FilmLibrary:
     """The finished films: ``<id>.mp4``, ``<id>.jpg`` and ``<id>.json`` in
     `root`, at most `quota` bytes in all (oldest out first)."""
@@ -543,6 +555,7 @@ class FilmLibrary:
     def __init__(self, root: Path, quota: int = DEFAULT_QUOTA) -> None:
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
+        (self.root / NO_BACKUP).touch()
         self.quota = quota
         self._lock = threading.Lock()
         self._cache: tuple[float, list[dict]] | None = None
@@ -594,7 +607,7 @@ class FilmLibrary:
         """Delete the oldest films until the rest fit in the quota."""
         groups: dict[str, list[Path]] = {}
         for p in self.root.iterdir():
-            if p.is_file():
+            if p.is_file() and p.name != NO_BACKUP:
                 groups.setdefault(p.name.split(".")[0] or p.name, []).append(p)
         sizes = {k: sum(p.stat().st_size for p in v) for k, v in groups.items()}
         total = sum(sizes.values())
@@ -620,7 +633,7 @@ class FilmLibrary:
     def tidy(self) -> None:
         """Start-up: drop half-written files and films missing a part."""
         for p in self.root.iterdir():
-            if p.name.startswith(".") or p.name.endswith(".part"):
+            if p.name != NO_BACKUP and (p.name.startswith(".") or p.name.endswith(".part")):
                 p.unlink(missing_ok=True)
         for p in list(self.root.glob("*.mp4")):
             if not p.with_suffix(".json").is_file():
@@ -634,7 +647,7 @@ class FilmMaker:
 
     def __init__(self, library: FilmLibrary, rec_dir: Path, backend: str = "auto",
                  busy: Callable[[], bool] | None = None,
-                 command: list[str] | None = None) -> None:
+                 command: list[str] | None = None, nightly: bool = False) -> None:
         self.library = library
         self.rec_dir = Path(rec_dir)
         self.backend = backend
@@ -644,6 +657,8 @@ class FilmMaker:
         self.stopping = threading.Event()
         self.child: subprocess.Popen | None = None
         self.made = 0
+        self.nightly = nightly            # films wait for render_queue()
+        self.limit = NIGHTLY_PENDING if nightly else MAX_PENDING
         self.thread = threading.Thread(target=self._run, name="battle-films", daemon=True)
 
     def start(self) -> None:
@@ -652,10 +667,14 @@ class FilmMaker:
                 p.unlink(missing_ok=True)
         for p in sorted(self.rec_dir.glob("*.rec.gz"), key=lambda p: p.stat().st_mtime):
             self.submit(p)                                   # finished, not yet filmed
-        self.thread.start()
+        if not self.nightly:
+            self.thread.start()
+
+    def full(self) -> bool:
+        return self.jobs.qsize() >= self.limit
 
     def submit(self, rec: Path) -> None:
-        if self.jobs.qsize() >= MAX_PENDING:
+        if self.full():
             log.warning("battle films: %d recordings waiting already; %s is dropped",
                         self.jobs.qsize(), rec.name)
             rec.unlink(missing_ok=True)
@@ -680,13 +699,38 @@ class FilmMaker:
                 self.stopping.wait(BUSY_WAIT)
             if self.stopping.is_set():
                 break
-            try:
-                self._make(rec)
-            except Exception:
-                log.exception("battle film from %s failed", rec.name)
-            rec.unlink(missing_ok=True)
+            self._film(rec)
 
-    def _make(self, rec: Path) -> None:
+    def render_queue(self, window: float) -> tuple[int, int]:
+        """Nightly: make the films waiting, oldest first, for at most `window`
+        seconds (one cut short waits for the next night). Returns (films
+        made, recordings still waiting)."""
+        end, before = time.monotonic() + window, self.made
+        while not self.stopping.is_set() and (left := end - time.monotonic()) > 0:
+            try:
+                rec = self.jobs.get_nowait()
+            except queue.Empty:
+                break
+            if rec is not None and not self._film(rec, left):
+                break
+        return self.made - before, len(list(self.rec_dir.glob("*.rec.gz")))
+
+    def _film(self, rec: Path, limit: float = COMPOSE_TIMEOUT) -> bool:
+        """One film. The recording is used up, made or failed, but not if the
+        work was cut short (the server stopping, or out of time): then it is
+        there for the next start, and this is False."""
+        done = True
+        try:
+            done = self._make(rec, limit)
+        except Exception:
+            log.exception("battle film from %s failed", rec.name)
+        if self.stopping.is_set() and not (self.library.root / f"{rec.name.split('.')[0]}.mp4").is_file():
+            done = False
+        if done:
+            rec.unlink(missing_ok=True)
+        return done
+
+    def _make(self, rec: Path, limit: float = COMPOSE_TIMEOUT) -> bool:
         fid = rec.name.split(".")[0]
         out = self.library.root
         video, poster = out / f"{fid}.mp4.part", out / f"{fid}.jpg.part"
@@ -695,10 +739,16 @@ class FilmMaker:
             self.command + ["--backend", self.backend, str(rec), str(video), str(poster)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
-            outs, errs = self.child.communicate(timeout=COMPOSE_TIMEOUT)
+            outs, errs = self.child.communicate(timeout=min(limit, COMPOSE_TIMEOUT))
         except subprocess.TimeoutExpired:
             self.child.kill()
             self.child.communicate()
+            if limit < COMPOSE_TIMEOUT:
+                self.child = None
+                video.unlink(missing_ok=True)
+                poster.unlink(missing_ok=True)
+                log.info("battle film %s: out of time tonight, it waits", fid)
+                return False
             log.error("battle film %s: still composing after %d min, given up", fid,
                       COMPOSE_TIMEOUT // 60)
             outs, errs = "", ""
@@ -717,12 +767,13 @@ class FilmMaker:
             poster.unlink(missing_ok=True)
             if not self.stopping.is_set():
                 log.error("battle film %s: compositor exited %s", fid, code)
-            return
+            return True
         self.library.add(rec_meta, video, poster)
         self.made += 1
         log.info("battle film %s: %.0f s of video in %.0f s (%s, %.1f MiB)", fid,
                  rec_meta.get("seconds", 0), time.monotonic() - t0,
                  rec_meta.get("renderer", "?"), rec_meta.get("bytes", 0) / (1 << 20))
+        return True
 
 
 def films_available(backend: str) -> str | None:
@@ -739,9 +790,10 @@ def films_available(backend: str) -> str | None:
 
 
 def start_films(data_dir: str | None, backend: str, quota: int, busy: Callable[[], bool],
-                world: str) -> tuple[Recorder | None, FilmMaker | None, FilmLibrary | None]:
+                world: str, nightly: bool = False) -> tuple[Recorder | None, FilmMaker | None, FilmLibrary | None]:
     """The recorder, maker and library for a server, or Nones (logged) if
-    films are off or impossible here."""
+    films are off or impossible here. `nightly`: films are only queued, for
+    the nightly restart to make (nightly.py)."""
     if data_dir is None:
         if backend != "off":
             log.info("battle films off: they need --data-dir")
@@ -758,9 +810,12 @@ def start_films(data_dir: str | None, backend: str, quota: int, busy: Callable[[
         log.info("battle films off: %s (the films already made are still shown)", why)
         return None, None, library
     rec_dir = root / "rec"
-    maker = FilmMaker(library, rec_dir, backend, busy)
+    maker = FilmMaker(library, rec_dir, backend, busy, nightly=nightly)
     recorder = Recorder(rec_dir, maker.submit, world)
+    recorder.full = maker.full
+    if nightly:
+        recorder.answer = FILM_NIGHTLY
     maker.start()
-    log.info("battle films: on (%s rendering; %d films, %.0f of %d MiB)", backend,
+    log.info("battle films: on (%s rendering" + (" in the nightly restart" if nightly else "") + "; %d films, %.0f of %d MiB)", backend,
              len(library.films()), library.size() / (1 << 20), quota >> 20)
     return recorder, maker, library

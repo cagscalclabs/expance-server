@@ -675,7 +675,9 @@ hit at all. A battle over is held for 30 s (`{id}.held.gz`) and its pilots
 get a system message: "Battle over: press [sto] within 30 s to film it."
 The first of them to press [sto->] (ACTION 11) in time queues it for the
 compositor; otherwise it is deleted (as are offers open when the server
-stops or restarts). Nothing is filmed that nobody in it asked for.
+stops or restarts). Nothing is filmed that nobody in it asked for. On a
+server with a nightly restart (`nightly.py`, README) the films are made then,
+with nobody online; without one, as they are asked for.
 
 The compositor (`battlefilm.py`) runs later, in a low-priority child
 process, one film at a time and only while the server has CPU and memory to
