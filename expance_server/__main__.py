@@ -11,7 +11,6 @@ import time
 import urllib.parse
 
 from . import __version__
-from . import backup as BK
 from . import nightly as N
 from . import web as W
 from .battles import DEFAULT_QUOTA, FILM_BACKENDS
@@ -77,15 +76,10 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
                         f"(default {DEFAULT_QUOTA >> 20} MiB)")
     p.add_argument("--nightly-at", default=dflt("NIGHTLY_AT", "off"),
                    help="restart once a day at this time on the local clock (TZ): HH:MM, or "
-                        "daily for midnight. Pilots are warned and saved, the data is backed up, "
-                        "and the battle films asked for that day are rendered (without this "
+                        "daily for midnight. Pilots are warned and saved, and the "
+                        "battle films asked for that day are rendered (without this "
                         "they are rendered as they are asked for). Default off; the Docker "
                         "image: daily")
-    p.add_argument("--backup-dir", default=dflt("BACKUP_DIR", None),
-                   help="where the nightly backups of --data-dir go: a volume of their own "
-                        "(default none: no backups, as where the host makes them)")
-    p.add_argument("--backup-keep", type=int, default=dflt("BACKUP_KEEP", BK.DEFAULT_KEEP),
-                   help="how many nightly backups to keep (default %(default)s)")
     w = p.add_argument_group("website (game info, content & IP policy, contact form)")
     w.add_argument("--http-port", type=int, default=8080,
                    help="HTTP port for the website (default 8080; compose maps 80 to it)")
@@ -158,12 +152,6 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
         args.nightly = N.parse_at(args.nightly_at)
     except ValueError as e:
         p.error(f"--nightly-at (or EXPANCE_NIGHTLY_AT): {e}")
-    if not 1 <= args.backup_keep <= 3650:
-        p.error("--backup-keep must be 1-3650")
-    if args.backup_dir and args.data_dir and os.path.commonpath(
-            [os.path.realpath(args.data_dir), os.path.realpath(args.backup_dir)]) \
-            == os.path.realpath(args.data_dir):
-        p.error("--backup-dir must be outside --data-dir")
     if not 0 <= args.game_port <= 65535:
         p.error("--game-port must be 0-65535")
     if args.gallery_url and not args.gallery_url.startswith(W.MEDIA + "/"):
@@ -235,14 +223,11 @@ async def amain(args: argparse.Namespace) -> bool:
     stopped = asyncio.create_task(stop.wait())
     again = False
     if args.nightly is not None:
-        if args.backup_dir and args.data_dir and BK.lost_with_container(args.backup_dir):
-            log.warning("backups: %s is not a mounted volume: they would count toward the "
-                        "container's size and be lost with it. Mount one there.", args.backup_dir)
         due = asyncio.create_task(N.wait(server, args.nightly))
         await asyncio.wait({stopped, due}, return_when=asyncio.FIRST_COMPLETED)
         if due.done() and not stop.is_set():
             due.result()
-            work = asyncio.create_task(N.work(server, args.backup_dir, args.backup_keep))
+            work = asyncio.create_task(N.work(server))
             await asyncio.wait({stopped, work}, return_when=asyncio.FIRST_COMPLETED)
             again = not stop.is_set()
             if not again and server.films is not None:       # told to stop meanwhile

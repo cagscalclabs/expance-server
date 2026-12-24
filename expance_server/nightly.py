@@ -1,11 +1,10 @@
 """The nightly restart: once a day, at a set local time, the server warns its
-pilots, saves and disconnects them, backs up its data (backup.py), renders the
-battle films asked for since the last one (battles.FilmMaker.render_queue) and
-starts again.
+pilots, saves and disconnects them, renders the battle films asked for since
+the last one (battles.FilmMaker.render_queue) and starts again.
 
 While it works the game port stays open (so a health check passes) and answers
 every HELLO with a REJECT that says why, and the website stays up. A failed
-backup or film is logged and never keeps the server down.
+film is logged and never keeps the server down.
 """
 from __future__ import annotations
 
@@ -13,11 +12,9 @@ import asyncio
 import datetime as dt
 import logging
 import re
-import tarfile
 import time
 from typing import TYPE_CHECKING
 
-from . import backup as BK
 from . import protocol as P
 
 if TYPE_CHECKING:                                   # pragma: no cover
@@ -71,10 +68,9 @@ async def wait(server: GameServer, at: tuple[int, int], clock=time.time,
         await sleep(min(LOOK_EVERY, to_go, *([to_go - left[0] * 60] if left else [])))
 
 
-async def work(server: GameServer, backup_dir: str | None, keep: int,
-               window: float = FILM_WINDOW) -> None:
-    """Close the game, back up, render the films waiting. Never raises (but
-    for its own cancellation): the server must come back whatever happens."""
+async def work(server: GameServer, window: float = FILM_WINDOW) -> None:
+    """Close the game and render the films waiting. Never raises (but for its
+    own cancellation): the server must come back whatever happens."""
     loop = asyncio.get_running_loop()
     t0 = time.monotonic()
     log.info("nightly restart: closing the game (%d players)", server.player_count())
@@ -82,17 +78,6 @@ async def work(server: GameServer, backup_dir: str | None, keep: int,
         await server.close_game(CLOSED_TEXT)
     except Exception:
         log.exception("nightly restart: closing the game failed")
-    if server.data_dir and backup_dir:
-        try:
-            made = await loop.run_in_executor(None, BK.create, server.data_dir, backup_dir, keep)
-            log.info("nightly backup: %s (%d KiB; %d kept)", made, made.stat().st_size >> 10,
-                     len(BK.backups(backup_dir)))
-        except (OSError, tarfile.TarError) as e:
-            log.error("nightly backup FAILED: %s", e)
-        except Exception:
-            log.exception("nightly backup FAILED")
-    else:
-        log.info("nightly restart: no backup of its own (no --data-dir or --backup-dir)")
     if server.films is not None:
         try:
             made, waiting = await loop.run_in_executor(None, server.films.render_queue, window)

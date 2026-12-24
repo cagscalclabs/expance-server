@@ -1,5 +1,5 @@
-"""The nightly restart: its clock and warnings, the closed game, backups, and
-the day's battle films."""
+"""The nightly restart: its clock and warnings, the closed game, and the
+day's battle films."""
 import asyncio
 import calendar
 import json
@@ -7,12 +7,10 @@ import os
 import signal
 import subprocess
 import sys
-import tarfile
 import time
 
 import pytest
 
-from expance_server import backup as BK
 from expance_server import battles as B
 from expance_server import nightly as N
 from expance_server import protocol as P
@@ -89,58 +87,11 @@ def test_pilots_are_warned_and_it_starts_on_time(new_york):
     assert end == pytest.approx(midnight, abs=0.01)
 
 
-# ---- backups
-def filled(tmp_path):
-    data = tmp_path / "data"
-    (data / "battles" / "rec").mkdir(parents=True)
-    (data / "battles" / "a.mp4").write_bytes(b"v" * 1000)
-    (data / "designs.json").write_text('{"kai": {}}')
-    (data / "sessions.json").write_text("{}")
-    (data / "designs.json.tmp").write_text("half")
-    (data / "more").mkdir()
-    (data / "more" / "x.txt").write_text("x")
-    return data
-
-
-def test_a_backup_holds_the_data_but_not_the_films(tmp_path):
-    data, dest = filled(tmp_path), tmp_path / "backups"
-    made = BK.create(data, dest)
-    assert BK.NAME.match(made.name) and BK.backups(dest) == [made]
-    assert made.stat().st_mode & 0o077 == 0                 # nobody else can read it
-    with tarfile.open(made) as tar:
-        assert sorted(tar.getnames()) == ["designs.json", "more", "more/x.txt", "sessions.json"]
-        assert tar.extractfile("designs.json").read() == b'{"kai": {}}'
-    assert [p.name for p in dest.iterdir()] == [made.name]
-
-
-def test_the_newest_backups_are_kept_and_nothing_else_is_touched(tmp_path):
-    data, dest = filled(tmp_path), tmp_path / "backups"
-    dest.mkdir()
-    (dest / "mine.tar.gz").write_text("not ours")
-    t = time.time()
-    made = [BK.create(data, dest, keep=3, now=t + 86400 * d) for d in range(5)]
-    assert BK.backups(dest) == made[-3:] and (dest / "mine.tar.gz").exists()
-
-
-def test_a_failed_backup_leaves_the_old_ones(tmp_path):
-    data, dest = filled(tmp_path), tmp_path / "backups"
-    old = BK.create(data, dest, now=time.time() - 86400)
-    with pytest.raises(OSError):
-        BK.create(tmp_path / "nowhere", dest, keep=1)
-    assert [p for p in dest.iterdir()] == [old]
-
-
-def test_backup_settings():
-    a = parse_args([], environ={})
-    assert a.nightly is None and a.backup_dir is None and a.backup_keep == 14
-    a = parse_args([], environ={"EXPANCE_NIGHTLY_AT": "daily", "EXPANCE_BACKUP_DIR": "/backups",
-                                "EXPANCE_DATA_DIR": "/data", "EXPANCE_BACKUP_KEEP": "7"})
-    assert a.nightly == (0, 0) and a.backup_dir == "/backups" and a.backup_keep == 7
-    for bad in (["--nightly-at", "25:00"], ["--backup-keep", "0"],
-                ["--data-dir", "/data", "--backup-dir", "/data/backups"],
-                ["--data-dir", "/data", "--backup-dir", "/data"]):
-        with pytest.raises(SystemExit):
-            parse_args(bad, environ={})
+def test_settings():
+    assert parse_args([], environ={}).nightly is None
+    assert parse_args([], environ={"EXPANCE_NIGHTLY_AT": "daily"}).nightly == (0, 0)
+    with pytest.raises(SystemExit):
+        parse_args(["--nightly-at", "25:00"], environ={})
 
 
 # ---- films
@@ -226,8 +177,8 @@ def test_a_pilot_is_told_when_the_film_will_be_there(tmp_path):
 
 
 # ---- the game while it is closed
-def test_everyone_is_saved_and_told_and_the_data_backed_up(tmp_path):
-    data, dest = tmp_path / "data", tmp_path / "backups"
+def test_everyone_is_saved_and_told(tmp_path):
+    data = tmp_path / "data"
     data.mkdir()
 
     async def t():
@@ -238,7 +189,9 @@ def test_everyone_is_saved_and_told_and_the_data_backed_up(tmp_path):
             await a.play("Kai", PATROL)
             st = next(iter(server.sim.players.values()))
             st.credits, st.credits_dirty = 4321, True
-            await N.work(server, str(dest), 14)
+            await N.work(server)
+            saved = json.loads((data / "designs.json").read_text())
+            assert saved["kai"]["credits"] == 4321 and saved["kai"]["ship"]["design"]
             r, _ = await a.until(lambda m: isinstance(m, P.Reject))
             assert r.reason == P.RejectReason.RESTARTING and "restart" in r.text.lower()
             assert await a.closed()
@@ -252,42 +205,41 @@ def test_everyone_is_saved_and_told_and_the_data_backed_up(tmp_path):
         finally:
             await server.stop()
     asyncio.run(t())
-    made, = BK.backups(dest)
-    with tarfile.open(made) as tar:
-        saved = json.load(tar.extractfile("designs.json"))
-    assert saved["kai"]["credits"] == 4321 and saved["kai"]["ship"]["design"]
 
 
-def test_a_failed_backup_does_not_keep_the_server_down(tmp_path, caplog):
-    blocked = tmp_path / "file"
-    blocked.write_text("in the way")
-    (tmp_path / "data").mkdir()
+def test_a_failure_does_not_keep_the_server_down(tmp_path, caplog):
+    class Films:
+        def render_queue(self, window):
+            raise RuntimeError("no")
 
-    async def t():
-        server = GameServer(seed=7470, data_dir=str(tmp_path / "data"))
-        await server.start("127.0.0.1", 0)
-        try:
-            await N.work(server, str(blocked), 14)
-        finally:
-            await server.stop()
-    asyncio.run(t())
-    assert any("backup FAILED" in r.getMessage() for r in caplog.records)
+    class Server:
+        films = Films()
+
+        def player_count(self):
+            return 0
+
+        async def close_game(self, text):
+            raise RuntimeError("no")
+    asyncio.run(N.work(Server()))
+    assert sum("failed" in r.getMessage() for r in caplog.records) == 2
 
 
 # ---- the whole of it, as a process
 def test_the_process_starts_again_in_place(tmp_path):
     (tmp_path / "data").mkdir()
-    code = ("import sys, expance_server.nightly as N, os\n"
+    once = tmp_path / "once"
+    code = ("import expance_server.nightly as N, pathlib\n"
+            f"once = pathlib.Path({str(once)!r})\n"
             "async def soon(server, at): \n"
             "    import asyncio\n"
-            "    await asyncio.sleep(0.5 if not N.BK.backups(sys.argv[-1]) else 999)\n"
+            "    await asyncio.sleep(999 if once.exists() else 0.5)\n"
+            "    once.touch()\n"
             "N.wait = soon\n"
             "from expance_server.__main__ import main; main()")
     p = subprocess.Popen([sys.executable, "-c", code, "--host", "127.0.0.1", "--port", "0",
                           "--no-http", "--render-workers", "0", "--raster", "numpy",
                           "--battle-films", "off", "--nightly-at", "daily",
-                          "--data-dir", str(tmp_path / "data"),
-                          "--backup-dir", str(tmp_path / "backups")],
+                          "--data-dir", str(tmp_path / "data")],
                          stderr=subprocess.PIPE, text=True)
     lines = []
     try:
@@ -302,8 +254,7 @@ def test_the_process_starts_again_in_place(tmp_path):
     finally:
         p.kill()
     text = "".join(lines)
-    assert "nightly backup:" in text and "restarting" in text
-    assert len(BK.backups(tmp_path / "backups")) == 1
+    assert "nightly restart: done" in text and "restarting" in text
 
 
 def test_the_film_folder_stays_marked_as_not_backed_up(tmp_path):
