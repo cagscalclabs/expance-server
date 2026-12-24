@@ -653,6 +653,70 @@ class Design:
         return cls(int(d["frame"]), slots, alloys, hull, extra, tuple(sorted(mods)) or None)
 
 
+@dataclass(frozen=True)
+class Kept:
+    """What a pilot put into a module that is off the ship now: the yard
+    puts it into the next such part they fit (refit_design)."""
+    part: int
+    alloy: int = Alloy.STEEL
+    levels: tuple[tuple[int, int], ...] = ()      # sorted (stat, level)
+
+    @property
+    def worth(self) -> tuple[int, int]:
+        return sum(lvl for _, lvl in self.levels), self.alloy
+
+    def to_json(self) -> list:
+        return [int(self.part), int(self.alloy), [[int(s), int(n)] for s, n in self.levels]]
+
+    @classmethod
+    def from_json(cls, raw) -> "Kept | None":
+        """None if it makes no sense (any more)."""
+        def whole(v) -> bool:
+            return isinstance(v, int) and not isinstance(v, bool)
+        if not (isinstance(raw, list) and len(raw) == 3 and whole(raw[0]) and whole(raw[1])
+                and isinstance(raw[2], list) and raw[0] in PARTS and raw[1] in ALLOYS):
+            return None
+        ok = PARTS[raw[0]].tech.upgrades
+        levels = {m[0]: m[1] for m in raw[2] if isinstance(m, list) and len(m) == 2
+                  and all(whole(v) for v in m) and m[0] in ok and 1 <= m[1] <= max_level(m[0])}
+        k = cls(raw[0], raw[1], tuple(sorted(levels.items())))
+        return k if any(k.worth) else None
+
+
+KEPT_MAX = 100                # of these a pilot can have (the least improved go first)
+
+
+def refit_design(old: Design | None, new: Design, kept=()) -> tuple[Design, tuple[Kept, ...]]:
+    """carry_alloys(), and no improved module is ever lost: one that comes off
+    (or moves) leaves its alloy and upgrades with the yard, and a part newly
+    fitted takes the best that are there for its kind, `kept` from earlier
+    refits included. Returns the design and what the yard still keeps."""
+    d = carry_alloys(old, new)
+
+    def stays(s: int, i: int, pid: int) -> bool:
+        return s < len(d.slots) and i < len(d.slots[s]) and d.slots[s][i] == pid
+    pool = list(kept)
+    if old is not None:
+        for s, i, part in old.parts():
+            if not stays(s, i, part.id):
+                pool.append(Kept(part.id, old.alloy(s, i), tuple(sorted(old.levels(s, i).items()))))
+    pool = sorted((k for k in pool if any(k.worth)), key=lambda k: k.worth, reverse=True)
+    for s, row in enumerate(d.slots):
+        for i, pid in enumerate(row):
+            if not pid or (old is not None and s < len(old.slots) and i < len(old.slots[s])
+                           and old.slots[s][i] == pid):
+                continue
+            k = next((k for k in pool if k.part == pid), None)
+            if k is None:
+                continue
+            pool.remove(k)
+            if k.alloy:
+                d = d.with_alloy(s, i, k.alloy)
+            for stat, lvl in k.levels:
+                d = d.with_level(s, i, stat, lvl)
+    return d, tuple(pool[:KEPT_MAX])
+
+
 def carry_alloys(old: Design | None, new: Design) -> Design:
     """`new` as a refit of `old`: the alloys and upgrades of every part that
     stays in the same slot, and (the same frame) the frame's alloy and its

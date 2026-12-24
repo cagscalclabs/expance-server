@@ -157,10 +157,10 @@ def test_the_server_sends_a_view_every_tick():
                     m = await c.recv(0.05)
                 except asyncio.TimeoutError:
                     continue
-                n += isinstance(m, P.View)
+                n += isinstance(m, P.View) and m.tick > t0      # (not those already on the way)
             ticks = server.sim.ticks - t0
             assert server.view_rate == P.TICK_RATE == 16
-            assert ticks - 3 <= n <= ticks + 1      # one a tick, less one or two at the edges
+            assert ticks - 3 <= n <= ticks          # one a tick, less one or two at the end
         finally:
             await server.stop()
     asyncio.run(main())
@@ -327,7 +327,7 @@ def test_the_server_sends_the_stepped_down_rate(rate):
                     m = await c.recv(0.05)
                 except asyncio.TimeoutError:
                     continue
-                n += isinstance(m, P.View)
+                n += isinstance(m, P.View) and m.tick > t0      # (not those already on the way)
             ticks = server.sim.ticks - t0
             want = rate * ticks / P.TICK_RATE
             assert want - 2 <= n <= want + 2

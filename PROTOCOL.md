@@ -1019,7 +1019,8 @@ points (and an armor plate's armor) and how much of each kind of damage
 SHIPS.md. A row is one fitted part: its `part` id (PARTS), `alloy`, `health`
 (%, an armor plate: its section's armor), `plates` (how many plates of the
 new alloy a rebuild takes) and `build_s` (how long a rebuild would take from
-here). Refitting keeps the alloy of every part that stays in its slot.
+here). Refitting keeps the alloy of every part that stays in its slot, and
+the server remembers that of one that comes off for the next of its kind.
 
 The **hull frame** (section structure and keel) has an alloy of its own,
 `hull_alloy`, and is the hull row, section 0xFF (`slot` is ignored). Its
@@ -1096,15 +1097,15 @@ str text            // result of op 5 or 6, or "" (≤ 60 chars)
 ```
 
 Upgradable stats (each +1 level up to 3; per level): 1 damage (+10 %), 2 fire
-rate (−10 % cooldown), 3 efficiency (−10 % energy a shot), 4 volley (+1 shot
+rate (−10 % cooldown), 3 efficiency (−10 % energy a shot, +25 % range), 4 volley (+1 shot
 at will) for energy weapons; 5 magazine (+1 round), 6 reload (−15 % time),
 16 round speed (+15 %, homing turn rate too) for launchers; 7 shield pool (+15 %), 8 recharge (+15 %) for shields; 9
 thrust (+10 %) for engines; 10 output (+10 %) for generators; 11 cooling
 (+15 %) for radiators; 12 range (+15 %) for sensors; 13 capacity (+20 %)
 for capacitors and cargo holds; 14 turning (+10 %) for RCS. A level costs
 35 % of the part's price times the level (at least 50 credits). Upgrades
-are part of the design and stay with the part through refits that keep it
-in its slot.
+are part of the design and stay with the part through refits; those of a
+part that comes off go into the next of its kind the pilot fits.
 
 **Weapon families.** A launcher fires only rounds of its own family:
 rocket pods homing and salvo rockets, torpedo tubes torpedoes and heavy

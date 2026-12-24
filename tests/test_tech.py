@@ -486,3 +486,49 @@ def test_round_speed_makes_a_launchers_rounds_faster_and_as_nimble(world):
 def test_a_boss_has_no_faster_rounds():
     for d in (SH.VEX_CHAMPION_DESIGN, SH.VEX_CORONA_DESIGN):
         assert d.mods and all(stat != StatId.SPEED for _, _, stat, _ in d.mods)
+
+
+# ---- efficiency and range ---------------------------------------------------------------
+
+def test_efficiency_also_gives_a_gun_range(world):
+    from expance_server import actions as A
+    for gun in SH.EMITTERS.values():
+        for n in (1, 2, 3):
+            up = gun.upgraded({StatId.EFFICIENCY: n})
+            assert up.range == pytest.approx(gun.range * (1 + 0.25 * n))
+            assert up.full == pytest.approx(gun.full * (1 + 0.25 * n))
+            assert up.energy == pytest.approx(gun.energy * (1 - 0.1 * n))
+            assert (up.damage, up.damage_far) == (gun.damage, gun.damage_far)
+        assert gun.upgraded({StatId.DAMAGE: 3}).range == gun.range
+        assert gun.upgraded({StatId.EFFICIENCY: 10}).range == pytest.approx(1.75 * gun.range)
+    # in flight: it engages, and hits, what was out of reach
+    pid, s = pilot(world)
+    clear_vex(world)
+    s.docked, s.pos, s.vel, s.set_speed = None, (1000 * S.LS, -3000 * S.LS, 0.0), V.ZERO, 0.0
+    s.frame = V.Frame((1.0, 0.0, 0.0))
+    gun = next(w for w in s.weapons if w.part == P_.LASER and w.section == 0)
+    v = world.spawn_vex(s.sx, s.sy, V.add(s.pos, (gun.tech.range * 1.5, 0.0, 0.0)))
+    s.target = v.id
+    assert not A.can_engage(world, s, gun, v)
+    s.design = s.design.with_level(gun.section, gun.slot, StatId.EFFICIENCY, 3)
+    s.hull.refresh(s.design)
+    world.rearm(s)
+    assert A.can_engage(world, s, gun, v)
+    assert gun.tech.fire(world, s, gun)
+    before = v.last_hit
+    for _ in range(5 * TICKS_PER_S):
+        world._step_bolts()
+        world.ticks += 1
+        if v.last_hit != before:
+            break
+    assert v.last_hit != before
+
+
+def test_a_boss_keeps_its_guns_range():
+    sim = S.Sim(Galaxy(7470, "alpha"))
+    for boss in S.BOSSES:
+        v = sim.spawn_boss(boss, *S.HOME, (0.0, 0.0, 0.0))
+        guns = [w for w in v.weapons if w.part in SH.EMITTERS]
+        assert guns and all((w.tech.range, w.tech.full) ==
+                            (SH.EMITTERS[w.part].range, SH.EMITTERS[w.part].full) for w in guns)
+        assert any(w.tech.energy < SH.EMITTERS[w.part].energy for w in guns)    # still upgraded

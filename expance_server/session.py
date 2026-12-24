@@ -607,8 +607,9 @@ class Session:
             return
         saved = self.server.store.get(self.key)
         # parts that stay where they are keep the alloy they were built in
-        d = SH.carry_alloys(ship.design if ship is not None else saved,
-                            SH.Design(msg.design.frame, msg.design.slots))
+        # (or, taken off earlier, get it back)
+        d, kept = SH.refit_design(ship.design if ship is not None else saved,
+                                  SH.Design(msg.design.frame, msg.design.slots), st.kept)
         try:
             stats = SH.validate(d)
             locked = next((p for p in d.part_ids() if not SH.buildable(p, self.server.sim.builds(self.pid))),
@@ -634,7 +635,7 @@ class Session:
             return
         st.credits -= charge
         st.credits_dirty = True
-        self.server.store.put(self.key, d, st.credits)
+        self.server.store.put(self.key, d, st.credits, kept=kept)
         verb = "Refunded" if charge < 0 else "Paid"
         done = "Refitted." if refit else "Launching..."
         self.send(design_result(1, True, stats, charge, st.credits,
@@ -646,6 +647,7 @@ class Session:
                      SH.FRAMES[d.frame].name, -charge, st.credits)
             self.send_status(force=True)
             return
+        st.kept = kept                       # (Sim.refit does this for a refit)
         self.server.sim.launch(self.pid, d, self.server.store.ship(self.key))
         self.launched = True
         log.info("%s: %r launched a %s (%+d cr, %d left)", self.peer, self.name,
@@ -767,7 +769,7 @@ class Session:
                                   credits=st.credits, cargo=st.cargo,
                                   missions=st.missions_done, stored=st.stored,
                                   unlocked=st.unlocked, blueprints=st.blueprints,
-                                  points=st.points, feats=st.feats,
+                                  points=st.points, feats=st.feats, kept=st.kept,
                                   # with the workshop's queue: what a job took and the
                                   # job itself must never be saved one without the other
                                   ship=(sim.ship_state(self.pid, leaving=False)
@@ -955,7 +957,8 @@ class GameServer:
                                    self.store.unlocked(session.key),
                                    self.store.blueprints(session.key),
                                    self.store.points(session.key),
-                                   self.store.feats(session.key))
+                                   self.store.feats(session.key),
+                                   self.store.kept(session.key))
 
     def leave(self, session: Session) -> None:
         if session.pid is not None:

@@ -9,6 +9,7 @@ Record: {"design": {"frame": .., "slots": [..]} | null, "credits": int,
 "cargo": {item: count}, "missions": int (patrols flown), "stored": {station
 key: {item: count}} (items left at stations), "unlocked": [part id] (blueprints
 redeemed at the pilot's own station), "blueprints": [part id] (aboard, not redeemed yet),
+"kept": [[part, alloy, [[stat, level]]]] (improved modules off the ship: ships.Kept),
 "points": {"diplomacy" | "combat" | "stealth": int}, "feats": [str] (what gave a
 point that can be earned once only), "callsign": str (account records)}.
 Pre-1.3 files stored the design itself as the record; those still load
@@ -22,7 +23,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from .ships import BLUEPRINTS, ITEMS, START_CREDITS, Design, DesignError, validate
+from .ships import BLUEPRINTS, ITEMS, KEPT_MAX, START_CREDITS, Kept, Design, DesignError, validate
 
 log = logging.getLogger("expance.store")
 
@@ -134,6 +135,12 @@ class PilotStore:
         raw = raw if isinstance(raw, dict) else {}
         return {k: v if isinstance(v := raw.get(k), int) and v > 0 else 0 for k in POINTS}
 
+    def kept(self, name: str) -> tuple[Kept, ...]:
+        """Alloys and upgrades of the pilot's modules that are off the ship."""
+        raw = self._record(name).get("kept")
+        got = [Kept.from_json(k) for k in raw[:KEPT_MAX]] if isinstance(raw, list) else []
+        return tuple(k for k in got if k is not None)
+
     def feats(self, name: str) -> set[str]:
         """What has given the pilot a point and never will again."""
         raw = self._record(name).get("feats")
@@ -143,7 +150,7 @@ class PilotStore:
             cargo: dict[int, int] | None = None, missions: int | None = None,
             stored: dict[str, dict[int, int]] | None = None, unlocked=None,
             blueprints=None, points: dict[str, int] | None = None, feats=None,
-            ship: dict | None | bool = False) -> None:
+            ship: dict | None | bool = False, kept=None) -> None:
         """Save what is given, in one write. `ship`: as put_ship() (False:
         leave it as it is)."""
         rec = dict(self._record(name))
@@ -155,6 +162,8 @@ class PilotStore:
             rec["points"] = {k: int(points.get(k, 0)) for k in POINTS}
         if feats is not None:
             rec["feats"] = sorted(feats)
+        if kept is not None:
+            rec["kept"] = [k.to_json() for k in kept]
         for field, parts in (("unlocked", unlocked), ("blueprints", blueprints)):
             if parts is not None:
                 rec[field] = sorted(int(p) for p in parts)

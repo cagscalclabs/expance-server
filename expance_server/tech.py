@@ -64,7 +64,7 @@ PROJECTILE_FAMILIES = frozenset({Family.ROCKET, Family.TORPEDO, Family.DART})
 class StatId(IntEnum):
     DAMAGE = 1
     RATE = 2          # shorter cooldown
-    EFFICIENCY = 3    # less energy a shot
+    EFFICIENCY = 3    # less energy a shot, and more range (EFFICIENCY_RANGE)
     BANK = 4          # shots in a fire-at-will volley
     MAGAZINE = 5      # rounds ready in a launcher
     RELOAD = 6        # faster reload from the hold
@@ -96,6 +96,9 @@ class StatSpec:
 
 SHIP_MAX_UPGRADE_LEVELS = 3   # levels a ship's part can take in each stat
 BASE_MAX_UPGRADE_LEVELS = 10  # ... and a station's module
+EFFICIENCY_RANGE = 0.25       # a gun reaches this much further per efficiency level (a tighter
+#                               beam), up to a ship's top level: a station's gun at level 10
+#                               must not outreach every lock on it
 LESS_FLOOR = 0.25             # "less" stats come down to at most this share
 
 
@@ -377,6 +380,14 @@ class Emitter(Mount):
                        StatId.RATE: (("cooldown",), False),
                        StatId.EFFICIENCY: (("energy",), False),
                        StatId.BANK: (("bank",), True)}
+
+    def upgraded(self, levels):
+        t = super().upgraded(levels)
+        n = min(SHIP_MAX_UPGRADE_LEVELS, (levels or {}).get(StatId.EFFICIENCY, 0))
+        if n <= 0:
+            return t
+        k = 1.0 + EFFICIENCY_RANGE * n
+        return dataclasses.replace(t, full=self.full * k, range=self.range * k)
 
     # the pre-1.13 name of `damage`, for the balance notes and old tests
     @property

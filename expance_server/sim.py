@@ -22,6 +22,7 @@ gets supply/demand). See SHIPS.md.
 from __future__ import annotations
 
 import copy
+from collections import Counter
 import dataclasses
 import functools
 import heapq
@@ -66,7 +67,7 @@ from .ships import (ALLOYS, AMMO, BLUEPRINT_PAY, EMITTERS, LASERS, LAUNCHERS, MU
                     VEX_CHAMPION_DESIGN, VEX_CORONA_DESIGN, ItemId,
                     MODULE_ITEM, PRACTICE_ITEM, STATION_MODULES, DesignError, ItemCat, PartId,
                     Section, cargo_kg,
-                    Alloy, build_plates, carry_alloys, fit_module, remove_module,
+                    Alloy, build_plates, fit_module, refit_design, remove_module,
                     validate, REPAIR_SHARE)
 
 SEC_FORE, SEC_PORT, SEC_STBD = Section.FORE, Section.PORT, Section.STARBOARD
@@ -780,6 +781,7 @@ class PlayerState:
     fight: Fight | None = None          # the engagement under way (see fights.py)
     practice: Practice | None = None    # a practice drone booked or flying
     jobs: list = field(default_factory=list)     # the workshop's queue, current first (workshop.py)
+    kept: tuple = ()                    # improved modules off the ship (ships.Kept)
     away_work: list[str] = field(default_factory=list)   # done while signed off (told at launch)
     # repairs paid for but not yet done, per (section, slot): a plate is never
     # lost by switching jobs
@@ -1501,6 +1503,11 @@ class Sim:
         v.boss = boss
         v.level = boss.toughness
         v.hull.scale(boss.toughness)
+        for m in v.hull.modules:              # its guns' upgrades add no range: a pilot can back off
+            if m.part in EMITTERS:
+                e = EMITTERS[m.part]
+                m.tech = dataclasses.replace(m.tech, full=e.full, range=e.range)
+        self.rearm(v)
         v.hull.heat_soak = boss.toughness     # as much more heat to cook it as hits to break it
         v.cargo = {ItemId.ROCKET: boss.rockets} if boss.rockets else {}
         v.post = (sx, sy, pos)
@@ -1751,7 +1758,8 @@ class Sim:
     def add_player(self, name: str, credits: int = START_CREDITS,
                    cargo: dict[int, int] | None = None, missions: int = 0,
                    stored: dict[str, dict[int, int]] | None = None, unlocked=(),
-                   blueprints=(), points: dict[str, int] | None = None, feats=()) -> int:
+                   blueprints=(), points: dict[str, int] | None = None, feats=(),
+                   kept=()) -> int:
         """Register a player (in the shipyard, no ship in space yet)."""
         pid = self._alloc_id()
         self.players[pid] = PlayerState(name, credits)
@@ -1763,6 +1771,7 @@ class Sim:
         self.players[pid].blueprints = set(blueprints) - set(self.shared.parts)
         self.players[pid].points.update(points or {})
         self.players[pid].feats = set(feats)
+        self.players[pid].kept = tuple(kept)
         return pid
 
     def _spawn_point(self, info: SectorInfo, station: SBody) -> tuple[V.Vec, V.Vec]:
@@ -2006,13 +2015,18 @@ class Sim:
         dock, cargo, target and mission carry over; launchers start empty and
         load from the hold."""
         old = self.ships[pid]
-        # what stays keeps its alloy and upgrades; the frame its hardpoints
-        design = carry_alloys(old.design, design)
+        st = self.players.get(pid)
+        # what stays keeps its alloy and upgrades, what comes off leaves them
+        # with the yard for the next one; the frame keeps its hardpoints
+        had = st.kept if st is not None else ()
+        design, kept = refit_design(old.design, design, had)
         validate(design)
+        if st is not None and kept != had:
+            st.kept, st.record_dirty = kept, True
+            self._tell_kept(pid, had, kept)
         for w in old.weapons:                  # unload the old magazines into the hold
             if w.ammo is not None and w.mag > 0:
                 old.cargo[w.ammo] = old.cargo.get(w.ammo, 0) + w.mag
-        st = self.players.get(pid)
         if st is not None and st.jobs:
             WS.stop_all(self, old, st, "Workshop: jobs ended by the refit.")
             st.repair_credit.clear()
@@ -2026,6 +2040,18 @@ class Sim:
         self._fit_cargo(ship, sell=True)
         self._cargo_changed(ship)
         return ship
+
+    def _tell_kept(self, pid: int, had: tuple, kept: tuple) -> None:
+        """After a refit: whose upgrades (or alloy) the yard now keeps, and
+        whose went back in."""
+        def names(a, b) -> str:
+            """The parts `a` has more of than `b`."""
+            more = Counter(k for k in a) - Counter(k for k in b)
+            return ", ".join(sorted({PARTS[k.part].name for k in more}))
+        for what, parts in (("Upgrades kept for later", names(kept, had)),
+                            ("Upgrades back in", names(had, kept))):
+            if parts:
+                self.send(pid, P.Msg(Channel.SYSTEM, f"{what}: {parts}."[:60]))
 
     def _spawn_training(self, s: Ship) -> None:
         # a little off the nose, so a new pilot finds it without a search

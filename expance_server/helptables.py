@@ -12,7 +12,7 @@ from html import escape
 from . import ships as SH
 from .clock import seconds
 from .ships import ALLOYS, FRAMES, ITEMS, MUNITIONS, PARTS, SECTION_NAMES, TEMPLATES, ItemCat
-from .tech import (STATS, ArmorPlate, Bridge, Capacitor, Drive, Emitter, Family, Generator, Hold,
+from .tech import (EFFICIENCY_RANGE, STATS, ArmorPlate, Bridge, Capacitor, Drive, Emitter, Family, Generator, Hold,
                    Launcher, Radiator, Rcs, Sensor, Shield, StatId, upgrade_cost)
 
 DAMAGE_KIND = {Family.LASER: "Thermal", Family.PLASMA: "Thermal 70 % + explosive 30 %, heats the section",
@@ -231,7 +231,9 @@ def upgrades() -> str:
             elif spec.mode == "add":
                 effects.append(f"{spec.name} +{num(spec.step)}")
             elif spec.mode == "less":
-                effects.append(f"{LESS_NAMES.get(s, spec.name)} −{num(spec.step * 100)} %")
+                effects.append(f"{LESS_NAMES.get(s, spec.name)} −{num(spec.step * 100)} %"
+                               + (f" and range +{num(EFFICIENCY_RANGE * 100)} % (Efficiency)"
+                                  if s == StatId.EFFICIENCY else ""))
             else:
                 effects.append(f"{spec.name} +{num(spec.step * 100)} %")
         rows.append([escape(", ".join(names)), escape("; ".join(effects))])

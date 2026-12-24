@@ -398,7 +398,8 @@ and weighs 55 t instead of 60.
   plates per tonne of the part, taken when it starts and refunded if it is
   stopped; 20 s per tonne, 4× faster docked or within 50 km of a station.
   The part keeps working and comes back whole. Refits keep the alloy of
-  every part that stays in its slot; the design (with alloys) is saved.
+  every part that stays in its slot, and the yard remembers the alloy of one
+  that comes off (Upgrades, below); the design (with alloys) is saved.
 - **Rebuild the hull frame** in a better alloy: 1 plate per 2 tonnes of the
   empty frame (Skiff 30, Corvette 70), 20 s per tonne (Skiff 20 min,
   Corvette about 47 min; 4× faster at a station). Every section's structure
@@ -413,11 +414,16 @@ Docked, the PART screen (SYSTEMS [stat]) upgrades a module's stats, each
 up to level 3. A level costs 35 % of the part's price × the level (at least
 50 cr) and 15 s of work per tonne of the part × the level at the station
 rate. Upgrades are part of the design (`Design.mods`) and stay with the part
-through refits that keep it in its slot.
+through refits that keep it in its slot and through rebuilds in another alloy.
+A module that comes off (or moves to another slot, or is sold) leaves its
+upgrades and its alloy with the yard, for that pilot: the next part of its
+kind they fit, on any ship, gets them back, the most improved first
+(`ships.refit_design`, `Kept`). The part itself is still sold and bought at
+the usual prices.
 
 | Part | Stats (per level) |
 |---|---|
-| Energy weapons | damage +10 %, fire rate −10 % cooldown, efficiency −10 % PU/shot, volley +1 |
+| Energy weapons | damage +10 %, fire rate −10 % cooldown, efficiency −10 % PU/shot and +25 % range (both the full-damage and the maximum distance; three levels' worth at most, also on a station; bosses get none of it), volley +1 |
 | Launchers | magazine +1, reload −15 %, round speed +15 % (acceleration and homing turn rate too, so a faster round turns as tightly; a torpedo goes from 378 to 548 m/s at level 3). Bosses do without it |
 | Shields | pool +15 %, recharge +15 % |
 | Engines | thrust +10 %; max warp +0.25 / +0.5 / +1 at levels 1 / 2 / 3 (+1.75 in all; warp-capable engines only) |
