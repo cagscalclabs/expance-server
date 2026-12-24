@@ -418,7 +418,7 @@ through refits that keep it in its slot.
 | Part | Stats (per level) |
 |---|---|
 | Energy weapons | damage +10 %, fire rate −10 % cooldown, efficiency −10 % PU/shot, volley +1 |
-| Launchers | magazine +1, reload −15 % |
+| Launchers | magazine +1, reload −15 %, round speed +15 % (acceleration and homing turn rate too, so a faster round turns as tightly; a torpedo goes from 378 to 548 m/s at level 3). Bosses do without it |
 | Shields | pool +15 %, recharge +15 % |
 | Engines | thrust +10 %; max warp +0.25 / +0.5 / +1 at levels 1 / 2 / 3 (+1.75 in all; warp-capable engines only) |
 | Generators | output +10 % |

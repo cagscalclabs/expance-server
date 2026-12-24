@@ -647,7 +647,7 @@ def part_msg(sim: Sim, pid: int, op: int, section: int, slot: int, arg: int) -> 
         munition = w.munition
         muns = [P.PartMunition(i, ITEMS[i].name, min(0xFFFF, s.cargo.get(i, 0)))
                 for i in munitions_for(w.tech.family)]
-        lines += MUNITIONS[w.munition].lines()
+        lines += MUNITIONS[w.munition].faster(tech.speed).lines()
     return P.PartInfo(section, slot, part.id, alloy, max(0, min(100, round(health * 100))),
                       min(0xFFFF, hp), min(0xFFFF, max_hp),
                       tuple(round(100 * resist(alloy, k)) for k in

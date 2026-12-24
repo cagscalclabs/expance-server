@@ -71,13 +71,20 @@ def in_arc(sim: Sim, s: Ship, section: int, arc: float, o: Ship | None,
     return ang <= arc + math.degrees(math.atan2(o.radius, max(d, 1.0)))
 
 
+def round_of(w: Weapon):
+    """The round a launcher fires, as fast as its upgrades make it (None:
+    not loaded with any)."""
+    from .ships import MUNITIONS
+    mun = MUNITIONS.get(w.munition)
+    return mun.faster(w.tech.speed) if mun is not None else None
+
+
 def weapon_reach(w: Weapon) -> float:
     """How far a weapon can hit: an emitter's range, a round's lock range
     (unguided rounds: their flight)."""
-    from .ships import MUNITIONS
     if w.tech.energy_weapon:
         return w.tech.range
-    mun = MUNITIONS.get(w.munition)
+    mun = round_of(w)
     if mun is None:
         return 0.0
     return mun.lock_range if mun.guided else mun.max_speed * mun.ttl * TICK
@@ -232,8 +239,7 @@ def hit_solar(sim: Sim, target: Ship, from_world: V.Vec, tech, amount: float, at
 
 def fire_launcher(sim: Sim, s: Ship, w: Weapon, salvo: bool = False) -> bool:
     """One round from a launcher's magazine. False if it cannot fire now."""
-    from .ships import MUNITIONS
-    mun = MUNITIONS.get(w.munition)
+    mun = round_of(w)
     if mun is None or not sim._weapon_ready(s, w) or s.warp or w.mag <= 0:
         return False
     w.mag -= 1
@@ -285,4 +291,5 @@ __all__ = ["ASSIST_DEG", "SALVO_TICKS", "SECTION_AXES", "VERTICAL_ARC", "WEAPON_
            "can_engage", "emit_bolt",
            "fire_emitter", "fire_launcher", "hit_disruptor", "hit_laser", "hit_plasma",
            "hit_solar", "star_gain", "STAR_GAIN_MAX", "STAR_GAIN_MIN",
-           "hit_warhead", "in_arc", "launch_round", "mount_arc", "mount_axis", "off_axis", "weapon_reach"]
+           "hit_warhead", "in_arc", "launch_round", "mount_arc", "mount_axis", "off_axis", "round_of",
+           "weapon_reach"]

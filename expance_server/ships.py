@@ -715,14 +715,14 @@ VEX_DESIGN = _d(FrameId.VEX_RAIDER, (P.LASER, P.ROCKET_POD), (P.FUSION_DRIVE, P.
 
 def _armed(d: Design, level: int) -> Design:
     """d with every weapon's upgradeable stats at `level` (a boss's guns),
-    but for a torpedo tube's magazine (a boss has the one torpedo in it) and
-    solar pulses (the Sun is upgrade enough)."""
+    but for a torpedo tube's magazine (a boss has the one torpedo in it), the
+    speed of its rounds (a pilot can still outfly them) and solar pulses (the Sun is upgrade enough)."""
     mods = []
     for sec, i, part in d.parts():
         if part.cat == Cat.WEAPON and part.tech is not None:
             mods += [(int(sec), i, int(stat), level) for stat in part.tech.upgrades
                      if (part.id, stat) != (PartId.TORPEDO_TUBE, StatId.MAGAZINE)
-                     and part.id != PartId.SOLAR_PULSE]
+                     and stat != StatId.SPEED and part.id != PartId.SOLAR_PULSE]
     return dataclasses.replace(d, mods=tuple(sorted(mods)) or None)
 
 

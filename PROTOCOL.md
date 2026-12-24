@@ -1097,8 +1097,8 @@ str text            // result of op 5 or 6, or "" (≤ 60 chars)
 
 Upgradable stats (each +1 level up to 3; per level): 1 damage (+10 %), 2 fire
 rate (−10 % cooldown), 3 efficiency (−10 % energy a shot), 4 volley (+1 shot
-at will) for energy weapons; 5 magazine (+1 round), 6 reload (−15 % time)
-for launchers; 7 shield pool (+15 %), 8 recharge (+15 %) for shields; 9
+at will) for energy weapons; 5 magazine (+1 round), 6 reload (−15 % time),
+16 round speed (+15 %, homing turn rate too) for launchers; 7 shield pool (+15 %), 8 recharge (+15 %) for shields; 9
 thrust (+10 %) for engines; 10 output (+10 %) for generators; 11 cooling
 (+15 %) for radiators; 12 range (+15 %) for sensors; 13 capacity (+20 %)
 for capacitors and cargo holds; 14 turning (+10 %) for RCS. A level costs

@@ -327,6 +327,31 @@ def test_your_own_station_unlocks_it_for_you_alone(sol, monkeypatch):
     assert sim.builds(other) == {Pt.ADVANCED_DRIVE} and st.points["diplomacy"] == 1
 
 
+@pytest.mark.parametrize("part", sorted(SH.BLUEPRINTS))
+def test_every_blueprint_can_be_won_and_handed_in_both_ways(sol, monkeypatch, part):
+    sim, pid, s = sol
+    st, name = sim.players[pid], SH.PARTS[part].name
+    other = sim.add_player("Bee")
+    boss = next(b.key for b in S.BOSSES if part in b.drops)
+
+    def sold(p):
+        return part in {x.id for m in SS.parts_msgs(sim.builds(p)) for x in m.parts}
+    assert part not in SH.STATION_MODULES and not sold(pid)    # no other way to get one
+    station(monkeypatch, sim, "A")
+    kill(sim, boss, pid, s)
+    sim._dock(s, 99)                                       # their own station
+    before = st.credits
+    press(sim, pid, name)
+    assert sold(pid) and not sold(other) and part not in st.blueprints
+    assert st.credits == before and st.points["diplomacy"] == 0
+    kill(sim, boss, pid, s)
+    sim._dock(s, waypoint(sim, s))                         # a Waypoint
+    before = st.credits
+    press(sim, pid, name)
+    assert sold(other) and sold(sim.add_player("Later")) and part not in st.blueprints
+    assert st.credits == before + SH.BLUEPRINT_PAY and st.points["diplomacy"] == 1
+
+
 def test_a_members_docking_redeems_nothing(sol, monkeypatch):
     sim, pid, s = sol
     kill(sim, "champion", pid, s)

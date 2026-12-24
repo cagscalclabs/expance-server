@@ -452,3 +452,37 @@ def test_the_autopilot_warps_only_as_fast_as_the_generators_carry(world):
         world.step()
         assert not s.blackout
     assert s.warp and s.ap_warp <= n + 1e-9
+
+
+# ---- round speed ------------------------------------------------------------------------
+
+def test_round_speed_makes_a_launchers_rounds_faster_and_as_nimble(world):
+    from expance_server import actions as A
+    tube = SH.PARTS[P_.TORPEDO_TUBE].tech
+    base = SH.MUNITIONS[SH.ItemId.TORPEDO]
+    assert StatId.SPEED in tube.upgrades and T.max_level(StatId.SPEED) == 3
+    up = base.faster(tube.upgraded({StatId.SPEED: 3}).speed)
+    assert up.max_speed == pytest.approx(1.45 * base.max_speed)
+    assert up.accel == pytest.approx(1.45 * base.accel)
+    assert up.max_speed / up.turn == pytest.approx(base.max_speed / base.turn)   # its circle
+    assert (up.explosive, up.lock_range, up.ttl) == (base.explosive, base.lock_range, base.ttl)
+    assert base.faster(1.0) is base
+    # what the ship fires is that round
+    pid, s = pilot(world)
+    pod = next(w for w in s.weapons if w.part == P_.ROCKET_POD)
+    s.design = s.design.with_level(pod.section, pod.slot, StatId.SPEED, 2)
+    s.hull.refresh(s.design)
+    world.rearm(s)
+    s.docked = None
+    assert pod.tech.fire(world, s, pod)
+    r = next(iter(world.rockets.values()))
+    assert r.spec.max_speed == pytest.approx(1.3 * SH.MUNITIONS[pod.munition].max_speed)
+    assert A.round_of(pod) is r.spec
+    m = world.systems(pid, WS.OP_PART, pod.section, pod.slot)
+    assert ("Speed", "780 m/s") in m.lines and len(m.lines) <= 12
+    assert any(u.name == "Round speed" and u.level == 2 for u in m.upgrades)
+
+
+def test_a_boss_has_no_faster_rounds():
+    for d in (SH.VEX_CHAMPION_DESIGN, SH.VEX_CORONA_DESIGN):
+        assert d.mods and all(stat != StatId.SPEED for _, _, stat, _ in d.mods)

@@ -27,6 +27,7 @@ Behaviour lives in actions.py (fire, hit); these objects only refer to it.
 from __future__ import annotations
 
 import dataclasses
+import functools
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import Callable, ClassVar
@@ -76,6 +77,7 @@ class StatId(IntEnum):
     CAPACITY = 13     # capacitor charge / hold space
     TURN = 14         # RCS turning
     WARP = 15         # engine max warp factor (warp-capable engines only)
+    SPEED = 16        # a launcher's rounds: faster, turning as tightly
 
 
 @dataclass(frozen=True)
@@ -114,6 +116,7 @@ STATS: dict[int, StatSpec] = {s.id: s for s in (
     StatSpec(StatId.RANGE, "Range", 0.15, "mul"),
     StatSpec(StatId.CAPACITY, "Capacity", 0.20, "mul"),
     StatSpec(StatId.TURN, "Turning", 0.10, "mul"),
+    StatSpec(StatId.SPEED, "Round speed", 0.15, "mul"),
     StatSpec(StatId.WARP, "Max warp", 0.0, "steps", steps=WARP_STEPS),
 )}
 def max_level(stat: int, base: bool = False) -> int:
@@ -401,7 +404,9 @@ class Launcher(Mount):
     mag: int = 4                        # rounds ready
     reload: int = ticks(3.0)            # ticks per round brought up from the hold
     cooldown: float = fticks(1.5)       # ticks between launches
-    BOOST: ClassVar = {StatId.MAGAZINE: (("mag",), True), StatId.RELOAD: (("reload",), True)}
+    speed: float = 1.0                  # x its rounds' speed (Munition.faster)
+    BOOST: ClassVar = {StatId.MAGAZINE: (("mag",), True), StatId.RELOAD: (("reload",), True),
+                       StatId.SPEED: (("speed",), False)}
 
     def lines(self):
         return [("Family", FAMILY_NAMES[self.family]), ("Magazine", f"{self.mag} rounds"),
@@ -432,10 +437,24 @@ class Munition:
     def guided(self) -> bool:
         return self.turn > 0 and self.lock_range > 0
 
+    def faster(self, k: float) -> "Munition":
+        """This round from a launcher that makes its rounds `k` x as fast
+        (StatId.SPEED). It homes as much quicker too: at the old turn rate its
+        circle would widen with the speed, and it would swing past what it
+        chases."""
+        return self if k == 1.0 else _faster(self, k)
+
     def lines(self):
         return [("Warhead", f"{self.kinetic:.0f} kin, {self.explosive:.0f} exp"),
+                ("Speed", f"{self.max_speed:.0f} m/s"),
                 ("Guidance", f"{self.turn:.0f} deg/s" if self.guided else "none"),
                 ("Lock", _fmt_m(self.lock_range) if self.guided else "-")]
+
+
+@functools.lru_cache(maxsize=256)
+def _faster(m: Munition, k: float) -> Munition:
+    return dataclasses.replace(m, launch_speed=m.launch_speed * k, accel=m.accel * k,
+                               max_speed=m.max_speed * k, turn=m.turn * k)
 
 
 __all__ = ["ArmorPlate", "Bridge", "Capacitor", "Drive", "ENERGY_FAMILIES", "Emitter",
