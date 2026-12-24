@@ -1,11 +1,15 @@
 """The glow near what shines (glow.py), the auto-repair module (repair.py), what a
 sensor array does for the guns, and what a win pays further out."""
 
+import math
+
+import numpy as np
 import pytest
 
 from expance_server import actions as A
 from expance_server import glow as GL
 from expance_server import protocol as P
+from expance_server import raster as R
 from expance_server import repair as RP
 from expance_server import session as SS
 from expance_server import ships as SH
@@ -20,6 +24,8 @@ from expance_server.ships import ItemId, PartId as Pt
 from tests.test_outer import WARDEN, pilot, run, texts, with_part
 
 EAST = (HOME[0] + 1, HOME[1])
+
+from expance_server.sprites import MAX_SPRITE_BYTES
 
 
 @pytest.fixture
@@ -57,10 +63,50 @@ def test_the_glow_travels_in_the_view_and_no_sprite_wears_its_colours(sim):
     s, _ = at_sun(sim, 100)
     v = sim.view_msg(s.id)
     assert v.flags & P.VIEW_GLOW and P.decode_frame(P.encode(v)) == v
+    assert (v.glow.x, v.glow.y, v.glow.r0, v.glow.r) == (0, 0, 0, 0)       # nothing for the client to paint
     assert len(P.encode(P.View(1, 0, []))) == len(P.encode(P.View(1, 0, [], glow=v.glow))) - P.GLOW_SIZE
     lut = sim.players[s.id].palette.lut
     assert not set(P.GLOW_COLORS) & set(lut.tolist())
     assert len(P.GLOW_COLORS) == P.GLOW_RINGS + 1 == len(P.GLOW_WEIGHTS) + 1
+
+
+def halo_of(sim, s):
+    """The halo's sprite in the pool, and where the view has it (the last thing in it: under all else)."""
+    e, = [x for x in s_cache(sim, s).entries.values() if x.key[0] == "halo"]
+    p = sim.view_msg(s.id).prims[-1]
+    return e, p if p.op == P.Op.SPRITE and p.args[0] == e.slot else None
+
+
+def s_cache(sim, s):
+    return sim.players[s.id].sprites
+
+
+def test_the_halo_is_one_sprite_sent_once(sim):
+    s, g = at_sun(sim, 100)
+    for _ in range(4):                                      # (its turn in the sprite budget comes last)
+        sim.view_msg(s.id)
+    e, p = halo_of(sim, s)
+    assert p is not None and e.cache and e.length < 5000
+    assert (p.args[1] + g.r, p.args[2] + g.r) == (g.x, g.y)
+    s_cache(sim, s).take_messages()
+    was = s_cache(sim, s).stats["sent"]
+    for k in range(1, 6):                                   # turning: it only moves, even half off the view
+        s.frame = V.Frame((-1.0, 0.08 * k, 0.0))
+        sim.view_msg(s.id)
+        assert halo_of(sim, s)[0] is e
+    sent = [m for m in s_cache(sim, s).take_messages() if isinstance(m, P.Sprite) and m.slot == e.slot]
+    assert not sent and s_cache(sim, s).stats["sent"] >= was
+    s.frame = V.Frame((1.0, 0.0, 0.0))                      # looking away: none
+    assert halo_of(sim, s)[1] is None
+
+
+@pytest.mark.parametrize("r0", GL.HALO_STEPS)
+def test_a_halo_of_any_size_fits_a_sprite(r0):
+    for w in (GL.HALO_PX, GL.HALO_PX_FULL, GL.HALO_PX_FULL + GL.HALO_NEAR):
+        for hollow in (False, True):
+            colors, nib, mask, k = GL._halo(r0, r0 + w, hollow and r0 >= GL.HALO_CUT)
+            assert colors == list(P.GLOW_COLORS[1:]) and max(nib.shape) <= P.MAX_SPRITE_DIM
+            assert k <= 3 and len(R.Sprite4(colors, nib, mask, 0, 0, k).encode()) <= MAX_SPRITE_BYTES
 
 
 def test_dim_stars_drown_in_the_light(sim):
@@ -68,6 +114,62 @@ def test_dim_stars_drown_in_the_light(sim):
         s, _ = at_sun(sim, ls, -1.0)
         return sum(p.op == P.Op.DOT and p.args[0] == P.Color.DIM for p in sim.view_msg(s.id).prims)
     assert dim(5000) >= 5 and dim(20) <= 1                # (a speck of dust may be that colour)
+
+
+# ---- starlight on hulls
+
+def test_a_hull_is_lit_from_where_the_star_is(sim):
+    s, _ = at_sun(sim, 190)
+    for look, z in ((1.0, 1.0), (-1.0, -1.0)):             # ahead of the camera, then behind it
+        s.frame = V.Frame((-look, 0.0, 0.0))
+        _, lamp = GL.lamps(sim, s, VW.Camera.for_ship(V.ZERO, s.frame, True), None, False)
+        assert lamp.rows[0][2] * z > 0.9
+    far, near = (GL.starlight(sim, at_sun(sim, ls)[0]) for ls in (499, 40))
+    assert sum(near[1]) > sum(far[1]) and sum(near[2]) > sum(far[2])
+    assert far[1][0] >= far[1][2]                          # the Sun's own colour
+    assert at_sun(sim, 5000)[1] is None and GL.starlight(sim, at_sun(sim, 5000)[0])   # dark space, lit hulls
+
+
+def test_a_face_toward_the_lamp_is_bright_and_takes_its_colour():
+    n = np.array([[0.0, 0.0, -1.0]], np.float32)           # a face toward the camera
+    base = np.array([[100.0, 100.0, 100.0]], np.float32)
+
+    def lit(lamp):
+        return R.shade(base, n, lamp, 0.0, 0.0)[0]
+    front, back = (lit(R.lamp((0.0, 0.0, z))).sum() for z in (-1.0, 1.0))
+    assert front > 3 * back > 0
+    red = lit(R.lamp((0.0, 0.0, -1.0), key=(0.9, 0.3, 0.1)))
+    assert red[0] > red[1] > red[2]
+    assert np.allclose(lit(np.array(VW.LIGHT)), lit(R.lamp(VW.LIGHT)))      # a direction alone: white
+
+
+def test_the_pilots_hull_is_lit_anew_in_steps(sim):
+    s, _ = at_sun(sim, 190)
+    cache = s_cache(sim, s)
+
+    def turn(views, deg, turning):
+        seen = []
+        for _ in range(views):
+            s.frame.yaw(math.radians(deg))
+            cache.begin_view()
+            seen.append(GL.lamps(sim, s, VW.Camera.for_ship(V.ZERO, s.frame, True), cache, turning))
+        return seen
+    turn(1, 0.0, False)
+    hull = [a.key for a, _ in turn(48, 2.5, True)]         # 40 deg/s for 3 s
+    assert 3 <= sum(a != b for a, b in zip(hull, hull[1:])) <= 120 / GL.HULL_STEP
+    own, others = turn(GL.HULL_WAIT + 1, 0.0, False)[-1]   # the turn ends: it catches up
+    assert own.key == others.key
+
+
+def test_a_turn_by_the_sun_stays_cheap(sim):
+    s, _ = at_sun(sim, 60)
+    for _ in range(4):
+        sim.view_msgs(s.id)
+    sent = 0
+    for _ in range(64):
+        s.frame.yaw(math.radians(2.5))
+        sent += sum(len(m.data) for m in sim.view_msgs(s.id) if isinstance(m, P.Sprite))
+    assert sent / 64 < 400
 
 
 # ---- auto-repair

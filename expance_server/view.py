@@ -258,6 +258,7 @@ class DrawList:
         self.reserved_bytes = 0
         self._insert: int | None = None
         self.meshes: R.MeshBatch | None = None
+        self.lamp: Lamp | None = None        # what lights the ships and stations (None: LIGHT)
         self.slides: list[int] = []          # a primitive each: P.SLIDE_ONE x its share
         self._slide = P.SLIDE_ONE
 
@@ -446,6 +447,20 @@ def quantize_radius(r: float) -> int:
 # key light in camera space (x right, y up, z forward): from the upper left,
 # behind the viewer
 LIGHT = V.norm((-0.45, 0.65, -0.6))
+
+
+class Lamp:
+    """What lights a view's meshes: raster.lamp's arguments (`d` in camera space),
+    rounded, so that a sprite is still the same one when the light barely moved."""
+    __slots__ = ("key", "rows")
+
+    def __init__(self, d: V.Vec, key, fill, steps: int = 10) -> None:
+        self.key = (tuple(round(c * steps) for c in d), *(tuple(round(c * 16) for c in x) for x in (key, fill)))
+        q, k, f = self.key
+        self.rows = R.lamp(V.norm(q), [c / 16 for c in k], [c / 16 for c in f])
+
+
+_KEY_LIGHT = R.lamp(LIGHT)
 
 
 def edge_color(base: int, heat: int, structure: int, tick: int) -> int:
@@ -662,7 +677,8 @@ def _mesh_sprite(dl: DrawList, m: dict, fa: _FaceArrays, pnp: np.ndarray, pts: l
         px = CX + FOCAL * pnp[:, 0] / zs
         py = CY - FOCAL * pnp[:, 1] / zs
     ax, ay = int(round(centre[0])), int(round(centre[1]))
-    light = np.array(LIGHT, np.float32)
+    lamp = dl.lamp
+    light = _KEY_LIGHT if lamp is None else lamp.rows
     faces = m["faces"]
     tints = ([_tint(h, sect_struct[k] if sect_struct is not None else None, tick)
               for k, h in enumerate(sect_heat)] if sect_heat is not None else None)
@@ -740,7 +756,8 @@ def _mesh_sprite(dl: DrawList, m: dict, fa: _FaceArrays, pnp: np.ndarray, pts: l
     else:
         shape = tuple(zip(np.rint((px - ax) * q).astype(np.int64).tolist(),
                           np.rint((py - ay) * q).astype(np.int64).tolist()))
-    key = ("mesh", id(faces), s, shape, tuple(mats), *(() if whole else (ax, ay)))
+    key = ("mesh", id(faces), s, shape, tuple(mats), lamp and lamp.key,
+           *(() if whole else (ax, ay)))
 
     def render():
         return R.mesh_rgba(tris if tris is not None else triangles(), lines,
@@ -960,11 +977,12 @@ def _clip_near(a: V.Vec, b: V.Vec) -> tuple[V.Vec, V.Vec] | None:
 
 
 def draw_bolt(dl: DrawList, cam: Camera, tail: V.Vec, head: V.Vec, team: int, obj=None,
-              style: int = 0, own: tuple | None = None) -> None:
+              style: int = 0, own: tuple | None = None, stream: bool = False) -> None:
     """A laser bolt streaking from tail to head (positions relative to the
     viewer): a glowing sprite along its screen direction. `own`: the
     viewer's own shot (Sim._bolt_seen), drawn between its gun, which stays put
-    on screen as the ship turns, and its aim point, which does not."""
+    on screen as the ship turns, and its aim point, which does not. `stream`:
+    several shots as one (Sim._streams), so what is past BOLT_MAX_PX is a plain line."""
     seg = _clip_near(cam.to_cam(tail), cam.to_cam(head))
     if seg is None:
         return
@@ -980,6 +998,10 @@ def draw_bolt(dl: DrawList, cam: Camera, tail: V.Vec, head: V.Vec, team: int, ob
     n = math.hypot(ph[0] - pt[0], ph[1] - pt[1])
     st = sh + (st - sh) * min(1.0, BOLT_MAX_PX / max(n, 1.0))      # (a long streak is cut)
     with dl.sliding((max(-2.0, min(2.0, st)) + max(-2.0, min(2.0, sh))) / 2):
+        if stream and n > BOLT_MAX_PX and dl.sprites is not None:
+            f = 1.0 - BOLT_MAX_PX / n                    # of the way on screen from tail to head
+            k = f * ct[2] / (ch[2] + f * (ct[2] - ch[2]))    # ... and in space
+            dl.add(line3(ct, V.add(ct, V.mul(V.sub(ch, ct), k)), _bolt_line(team, style)))
         _bolt_sprite(dl, ct, ch, pt, ph, team, obj, style)
 
 

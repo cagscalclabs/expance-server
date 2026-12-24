@@ -130,6 +130,7 @@ class Station:
     budget: int = 0                 # cr a day for the supply run (0: none)
     restock_at: float = 0.0         # unix time of the next run
     stock: dict[int, int] = field(default_factory=dict)  # item -> count (SUPPLY_ITEMS)
+    faction: str = ""               # "": a pilot's; else whose (endgame.FACTION: the Time-shifters)
     ship: int = 0                   # runtime: its Ship id in the sim
     foes: dict[int, int] = field(default_factory=dict)   # runtime: player id -> tick last hostile
     defenders: dict[int, int] = field(default_factory=dict)  # runtime: friend -> tick they hit a foe
@@ -139,7 +140,7 @@ class Station:
 
     # ---- who
     def owned_by(self, name: str) -> bool:
-        return name.lower() == self.owner.lower()
+        return bool(self.owner) and name.lower() == self.owner.lower()
 
     def member(self, name: str) -> bool:
         return name.lower() in (m.lower() for m in self.members)
@@ -334,7 +335,8 @@ class Station:
                 "modules": [[p, {str(k): v for k, v in lv.items()}] for p, lv in self.modules],
                 "members": list(self.members), "hull": self.hull, "budget": self.budget,
                 "restock_at": self.restock_at,
-                "stock": {str(k): v for k, v in self.stock.items() if v > 0}}
+                "stock": {str(k): v for k, v in self.stock.items() if v > 0},
+                **({"faction": self.faction} if self.faction else {})}
 
     @classmethod
     def from_json(cls, d: dict) -> "Station":
@@ -377,7 +379,7 @@ class Station:
                    float(d.get("done_at", 0.0)), whole(d.get("steel", 0)), slots,
                    mods[:slots], members, hull, float(d.get("founded", 0.0)),
                    min(SUPPLY_MAX, whole(d.get("budget", 0))), float(d.get("restock_at", 0.0)),
-                   stock)
+                   stock, str(d.get("faction", "")))
 
 
 def stock_kg(stock: dict[int, int]) -> int:
@@ -399,6 +401,7 @@ class StationBook:
         self.next_id = 1
         self.dirty = False
         self.notices: dict[str, list[str]] = {}   # callsign (lower) -> news for when they launch
+        self.on_notice = None                     # (callsign, text, key) of each: the PDA has it too
         if self.path and self.path.is_file():
             try:
                 raw = json.loads(self.path.read_text())
@@ -467,6 +470,8 @@ class StationBook:
             lst.append(text)
         del lst[:-MAX_NOTICES]
         self.dirty = True
+        if self.on_notice is not None:
+            self.on_notice(name, text, key)
 
     def rename(self, old: str, new: str) -> None:
         """A pilot has a new callsign (GameServer.rename)."""
@@ -518,6 +523,8 @@ def spawn(sim, st: Station):
     sid = sim._alloc_id()
     ship = sim._make_ship(sid, ContactKind.STARBASE, st.name, st.sx, st.sy, st.pos, st.design())
     st.ship = sid
+    if st.faction:
+        fortify(st, ship)
     restore_hull(ship.hull, st.hull)
     ship.capacitor = ship.hull.stats.capacitor
     ship.shield = sim.shield_max(ship)
@@ -525,6 +532,16 @@ def spawn(sim, st: Station):
     sim.ships[sid] = ship
     sim.station_ships[sid] = st
     return ship
+
+
+def fortify(st: Station, ship) -> None:
+    """A Time-shifter base: harder than a pilot's station, and it turns back time."""
+    from . import endgame as EG
+    from .galaxy import FINAL_RING, ring_of
+    own = ring_of(st.sx, st.sy) == FINAL_RING
+    ship.hull.scale(EG.BASE_LEVEL if own else EG.TAKEN_LEVEL)
+    ship.might = EG.BASE_MIGHT if own else EG.TAKEN_MIGHT
+    ship.clan, ship.rewinds = EG.SHIFTER, True
 
 
 def hull_state(h) -> dict:
@@ -608,15 +625,19 @@ def tell_friends(sim, st: Station, text: str, away: str = "", key: str = "") -> 
     """ALERT `text` to its owner and members who are on; `away` (if given)
     is kept for those who are not, for when they next launch."""
     from .protocol import Channel, Msg
-    on = set()
     for pid, p in sim.players.items():
         if st.friend(p.name):
-            on.add(p.name.lower())
             sim.send(pid, Msg(Channel.ALERT, text))
     if away:
-        for name in [st.owner] + st.members:
-            if name.lower() not in on:
-                sim.book.notify(name, away, key)
+        tell_away(sim, st, away, key)
+
+
+def tell_away(sim, st: Station, text: str, key: str = "") -> None:
+    """`text` for those of its owner and members who are not on."""
+    on = {p.name.lower() for p in sim.players.values()}
+    for name in [st.owner] + st.members:
+        if name and name.lower() not in on:
+            sim.book.notify(name, text, key)
 
 
 def defended(sim, attacker: int, target: int) -> None:
@@ -694,6 +715,9 @@ def step(sim, ship) -> None:
         tell_friends(sim, st, f"{st.name}: hull {pct}%! Sector {st.sx},{st.sy}.",
                      f"{st.name} was attacked; hull down to {pct}% ({_when(sim)}).",
                      f"{st.name} was attacked")
+    if st.faction:
+        for p in sim.endgame.seen_from(ship):
+            st.foes[p.id] = sim.ticks
     for pid in [k for k in st.foes if not is_foe(sim, st, k)]:
         del st.foes[pid]
     best = None
@@ -720,6 +744,10 @@ def attacked(sim, ship, attacker: int) -> bool:
     st = sim.station_ships.get(ship.id)
     if st is None:
         return True
+    a = sim.ships.get(attacker)
+    if a is not None and a.ally:                 # a pilot's ally is a foe like them
+        st.foes[attacker] = sim.ticks
+        attacker = a.ally
     if attacker in sim.players and friend_of(sim, st, attacker):
         return False
     if attacker in sim.players:
@@ -730,6 +758,14 @@ def attacked(sim, ship, attacker: int) -> bool:
             tell_friends(sim, st, f"{st.name} is under attack by {who}!",
                          f"{st.name} was attacked by {who} ({_when(sim)}).",
                          f"{st.name} was attacked")
+        if st.faction:
+            sim.endgame.hurt(st, attacker)
+        return True
+    a = sim.ships.get(attacker)
+    if a is not None and not a.is_player:
+        if a.raid != st.id:
+            return False                         # (a stray shot of a hostile that leaves stations be)
+        st.foes[attacker] = sim.ticks
     return True
 
 
@@ -821,11 +857,28 @@ def destroyed(sim, ship, killer: int) -> None:
     if st is None:
         return
     sim.book.remove(st.id)
-    who = sim.players[killer].name if killer in sim.players else "unknown"
+    a = sim.ships.get(killer)
+    who = sim.players[killer].name if killer in sim.players else \
+        "the Time-shifters" if a is not None and a.raid else "unknown"
     tell_friends(sim, st, f"{st.name} was destroyed by {who}.",
                  f"{st.name} was destroyed by {who} ({_when(sim)}).", f"{st.name} was ")
     for p in sim.players.values():
         p.stored.pop(store_key(st), None)
+    sim.chart_changed(st.sx, st.sy)
+    sim.endgame.station_gone(st, killer)
+
+
+def collapse(sim, st: Station) -> None:
+    """Gone by itself: nobody's doing, nothing left."""
+    from . import fx as FX
+    ship = sim.ships.pop(st.ship, None)
+    sim.station_ships.pop(st.ship, None)
+    sim.book.remove(st.id)
+    for s in sim.ships.values():
+        if s.target == st.ship:
+            s.target = 0
+    if ship is not None:
+        sim._effect(ship.sx, ship.sy, ship.pos, FX.DEATH, ship.radius * 2.0, victim=ship.id)
     sim.chart_changed(st.sx, st.sy)
 
 

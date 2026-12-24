@@ -226,9 +226,10 @@ class WebChat:
         return None
 
 
-def pieces(text: str) -> list[str]:
-    """A line as a calculator can take it: P.MAX_CHAT characters each."""
-    return textwrap.wrap(text, P.MAX_CHAT) or [text]
+def pieces(text: str, mark: str = "") -> list[str]:
+    """A line as a calculator can take it: P.MAX_CHAT characters each, `mark`
+    before every one."""
+    return [mark + x for x in textwrap.wrap(text, P.MAX_CHAT - len(mark)) or [text]]
 
 
 __all__ = ["Handles", "MAX_LINE", "WebChat", "pieces"]

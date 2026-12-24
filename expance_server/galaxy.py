@@ -36,7 +36,11 @@ SECTOR_HALF = SECTOR_HALF_LS * LS  # metres
 SECTOR_M = SECTOR_LS * LS
 HOME = (GALAXY_SIZE // 2, GALAXY_SIZE // 2)   # starting sector, has a station
 MAX_RINGS = 9                      # rings of sectors that can open round HOME in the alpha world
+FINAL_RING = 10                    # ... and the one that opens with the invasion (endgame.py)
+BASES = 5                          # sectors of it that the Time-shifters hold
 VOID = "void"                      # SectorInfo.env: void space (void.py), one sector in each ring
+RELIC = "relic"                    # ... the Relic's: one sector of ring MAX_RINGS
+SHIFTED = "shifted"                # ... a Time-shifter base's: BASES sectors of FINAL_RING
 EMPTY, CLOUD, WAYPOINT = "empty", "cloud", "waypoint"   # (ring_plan)
 EMPTY_PERCENT = 40                 # of a ring's sectors that are neither void nor a Waypoint's
 CLOUD_PERCENT = 33                 # ... and of those with nothing in them, a lone gas cloud after all
@@ -70,7 +74,7 @@ def danger(sx: int, sy: int, pos: tuple[float, float, float]) -> tuple[float, fl
     """(level, might) of a hostile at `pos` in sector (sx, sy): its hull and
     what it hits with, times the plain ship's. The home sector has its own
     order (VEX_POSTS: easy round Earth, harder outward): (1, 1)."""
-    ring = min(ring_of(sx, sy), MAX_RINGS)
+    ring = min(ring_of(sx, sy), FINAL_RING)
     if ring == 0:
         return 1.0, 1.0
     r = min(1.0, math.hypot(pos[0], pos[1]) / SECTOR_HALF)
@@ -702,14 +706,35 @@ def ring_cells(ring: int) -> list[tuple[int, int]]:
 def ring_plan(seed: int, ring: int) -> dict[tuple[int, int], str]:
     """What each sector of a ring is: WAYPOINT in one of every four in a row
     (so there is always one near), VOID in one, nothing in
-    EMPTY_PERCENT of the rest (EMPTY, or CLOUD: a gas cloud and no more), and "" (whatever is generated) in the others."""
+    EMPTY_PERCENT of the rest (EMPTY, or CLOUD: a gas cloud and no more), and "" (whatever is generated) in the others.
+    The last ring that grows has the RELIC too. FINAL_RING has no Waypoint and
+    no void: BASES sectors SHIFTED, one in each stretch of it."""
     rng, cells = Rng(mix32(seed, ring, 0x9147)), ring_cells(ring)
+    if ring == FINAL_RING:
+        n = len(cells) // BASES
+        plan = {cells[i * n + rng.randint(0, n - 1)]: SHIFTED for i in range(BASES)}
+        for c in cells:
+            if c not in plan:
+                plan[c] = "" if not rng.chance(EMPTY_PERCENT) else CLOUD if rng.chance(CLOUD_PERCENT) else EMPTY
+        return plan
     plan = {cells[i + rng.randint(0, 3)]: WAYPOINT for i in range(0, len(cells), 4)}
     rest = [c for c in cells if c not in plan]
     plan[rest.pop(rng.randint(0, len(rest) - 1))] = VOID
     for c in rest:
         plan[c] = "" if not rng.chance(EMPTY_PERCENT) else CLOUD if rng.chance(CLOUD_PERCENT) else EMPTY
+    if ring == MAX_RINGS:
+        plan[rest[Rng(mix32(seed, 0x4E11C)).next() % len(rest)]] = RELIC
     return plan
+
+
+def relic_sector(seed: int) -> tuple[int, int]:
+    """The Relic's sector, in a ring MAX_RINGS with this seed."""
+    return next(c for c, kind in ring_plan(seed, MAX_RINGS).items() if kind == RELIC)
+
+
+def base_sectors(seed: int) -> list[tuple[int, int]]:
+    """The Time-shifters' sectors, in a FINAL_RING with this seed."""
+    return [c for c, kind in ring_plan(seed, FINAL_RING).items() if kind == SHIFTED]
 
 
 def void_sector(seed: int, ring: int) -> tuple[int, int]:
@@ -723,10 +748,13 @@ def generate_outer(seed: int, sx: int, sy: int, dt: float = 0.0) -> SectorInfo:
     kind = ring_plan(seed, ring_of(sx, sy))[(sx, sy)]
     if kind == VOID:
         return generate_void(seed, sx, sy)
+    if kind == RELIC:
+        return generate_relic(seed, sx, sy, dt)
     if kind in (EMPTY, CLOUD):
         return SectorInfo(sx, sy, mix32(seed, sx, sy, 0x5EED) & 0xFFFF,
                           (_cloud(Rng(mix32(seed, sx, sy, 0xC10D))),) if kind == CLOUD else (), ())
-    return dataclasses.replace(generate_sector(seed, sx, sy, dt, kind == WAYPOINT), garrisons=())
+    return dataclasses.replace(generate_sector(seed, sx, sy, dt, kind == WAYPOINT), garrisons=(),
+                               env=SHIFTED if kind == SHIFTED else "")
 
 
 def _cloud(rng: Rng) -> SBody:
@@ -757,6 +785,28 @@ def generate_void(seed: int, sx: int, sy: int) -> SectorInfo:
                       tuple(_animate(bodies, None, None, 0.0)), (), VOID)
 
 
+def generate_relic(seed: int, sx: int, sy: int, dt: float = 0.0) -> SectorInfo:
+    """A small old star, dead worlds round it and among them the Relic: a
+    machine as big as a moon, and the wrecks of those who came before."""
+    rng = Rng(mix32(seed, sx, sy, 0x4E11C))
+    a = rng.unit() * math.tau
+    bodies = [SBody(BodyKind.STAR, (0.0, 0.0, 0.0), rng.randint(150_000, 300_000) * 1000.0),
+              dataclasses.replace(_planet(rng, 900.0, a, 1100), name="Relic", look="relic")]
+    for k, ls in ((1, rng.randint(300, 500)), (2, rng.randint(1800, 3500))):
+        bodies.append(dataclasses.replace(_planet(rng, ls, a + 2.0 * k, rng.randint(2000, 9000)),
+                                          look="barren"))
+    bodies.append(SBody(BodyKind.ASTEROIDS, _orbit_pos(950.0, a + 0.08, 0.0), 200_000e3, name="Wreckage"))
+    return SectorInfo(sx, sy, mix32(seed, sx, sy, 0x5EED) & 0xFFFF,
+                      tuple(_animate(bodies, None, None, dt)), (), RELIC)
+
+
+def base_place(seed: int, info: SectorInfo) -> Vec:
+    """Where the Time-shifters' base in a sector is: at rest, off every body's path."""
+    rng = Rng(mix32(seed, info.sx, info.sy, 0xBA5E))
+    a = rng.unit() * math.tau
+    return _orbit_pos(rng.randint(6000, 9000), a, 0.0)
+
+
 def _stray(rng: Rng, pos: Vec) -> SBody:
     """A body that belongs to no star, at rest: a world thrown out of its
     system, a comet (no tail: nothing warms it), an asteroid, a black hole."""
@@ -782,24 +832,41 @@ def _toward(frm: Vec, to: Vec, d: float) -> Vec:
     return (frm[0] + v[0] / n * d, frm[1] + v[1] / n * d, frm[2] + v[2] / n * d)
 
 
+# over the middle of the map, clear of the Sun's fire: neither pull nor heat yet
+WHITE_HOLE = SBody(BodyKind.STAR, (0.0, 0.0, 300.0 * LS), 60_000e3, name="White hole")
+
+
 class Galaxy:
     """world "galaxy": 256 x 256 generated sectors; "alpha": the one HOME
     sector, the solar system, and `rings` of sectors around it."""
 
     def __init__(self, seed: int, world: str = "galaxy",
                  start: float = ALPHA_EPOCH_UNIX, rings: int = 0,
-                 seeds: tuple[int, ...] = ()) -> None:
+                 seeds: tuple[int, ...] = (), final: int | None = None, hole: bool = False) -> None:
         """`start`: the unix time the server starts (where the bodies are
         then); by default the alpha release. `seeds`: each ring's own
-        (growth.py), `seed` for those without."""
+        (growth.py), `seed` for those without. `final`: FINAL_RING is open
+        too (open_final), with this seed. `hole`: a white hole is forming at the
+        centre (endgame.py)."""
         if world not in WORLDS:
             raise ValueError(f"unknown world {world!r}")
         self.seed = seed & MASK32
         self.world = world
         self.rings = max(0, min(MAX_RINGS, rings))      # (the alpha world's)
         self.seeds = tuple(seeds)
-        self.start = float(start)
+        self.final: int | None = None
+        self.start, self.hole = float(start), hole
         self.sectors: dict[tuple[int, int], SectorInfo] = {}
+        if final is not None:
+            self.open_final(final)
+
+    def open_final(self, seed: int) -> bool:
+        """FINAL_RING opens, also under a running game: no sector that was
+        there before changes. Only a map of MAX_RINGS has it."""
+        if not self.single or self.rings < MAX_RINGS or self.final is not None:
+            return False
+        self.final, self.rings = seed & MASK32, FINAL_RING
+        return True
 
     @property
     def single(self) -> bool:
@@ -812,6 +879,8 @@ class Galaxy:
 
     def ring_seed(self, sx: int, sy: int) -> int:
         ring = ring_of(sx, sy)
+        if ring == FINAL_RING and self.final is not None:
+            return self.final
         return self.seeds[ring - 1] if ring <= len(self.seeds) else self.seed
 
     def sector(self, sx: int, sy: int) -> SectorInfo:
@@ -824,6 +893,8 @@ class Galaxy:
                 generate_alpha(self.start) if self.single and key == HOME
                 else generate_outer(self.ring_seed(sx, sy), sx, sy, self.start - ALPHA_EPOCH_UNIX) if self.single
                 else generate_sector(self.seed, sx, sy, self.start - ALPHA_EPOCH_UNIX))
+            if self.hole and self.single and key == HOME and len(info.bodies) < MAX_BODIES:
+                info = self.sectors[key] = dataclasses.replace(info, bodies=(*info.bodies, WHITE_HOLE))
             if self.single and (extra := self._strays(sx, sy)):
                 info = self.sectors[key] = dataclasses.replace(info, bodies=info.bodies + extra)
         return info
@@ -836,6 +907,8 @@ class Galaxy:
         for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
             if not self.valid(sx + dx, sy + dy):
                 continue                       # (the edge of the map: nothing beyond it yet)
+            if FINAL_RING in (ring_of(sx, sy), ring_of(sx + dx, sy + dy)):
+                continue                       # (nor by one that opens in mid-game: open_final)
             low = min((sx, sy), (sx + dx, sy + dy))
             rng = Rng(mix32(self.seed, *low, abs(dx), 0x57AF))
             if not rng.chance(STRAY_PERCENT) or rng.chance(50) != ((sx, sy) == low):

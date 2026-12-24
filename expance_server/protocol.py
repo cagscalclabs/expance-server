@@ -18,7 +18,7 @@ from . import clock
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 26
+PROTO_MINOR = 27
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = clock.TICK_RATE   # ticks (and VIEWs) a second
@@ -167,6 +167,7 @@ class Action(IntEnum):
     MODE_ATK_EZ80 = 13
     MODE_DEFENSE = 14
     CLOAK = 15           # the cloaking device on / off (1.26)
+    INTERPOSE = 16       # the QI Drive: jump to the course that is set (1.27)
 
 
 class System(IntEnum):

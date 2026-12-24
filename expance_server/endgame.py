@@ -1,0 +1,582 @@
+"""The end of the map: the Relic falls, and what it kept away comes.
+
+* The Custodian's first defeat (relic.py) begins a countdown of COUNTDOWN
+  seconds, in real time. Every pilot is told.
+* Then the last ring opens (galaxy.FINAL_RING), also under a running game. The
+  Time-shifters hold galaxy.BASES sectors of it, with a base in each.
+* A base's sector is theirs: pilots who enter it are swarmed, by at least one
+  ship and at most as many as the Time-shifters have bases, again and again.
+* Every RAID_EVERY they raid a pilots' station in the outer rings, just as many.
+  Pilots hear of it WARNING ahead. The raid is flown whether anyone is there or
+  not. A station that falls is rebuilt as theirs in REBUILD, unless the raiders
+  guarding it are destroyed: one base more, so stronger raids, and further in.
+* When the five first bases are gone the others collapse, and it is over. All
+  who damaged a base have the feat.
+* Pilots may win their old enemies over against them (treaty.py). What the
+  Time-shifters are and where is for pilots to find out: what everybody is told
+  only hints at it.
+* The victory leaves a white hole. REALITY seconds later it is `over`: the server
+  starts again, and with it the world (reality.py).
+
+A base is a station (stations.Station with `faction` FACTION, owned by nobody),
+kept in the station book. The rest is in endgame.json. Times there are unix
+times: a restart loses nothing, but that raiders on the way set out again.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import secrets
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from . import protocol as P
+from . import stations as SN
+from . import vec as V
+from .clock import ticks
+from .cloak import sees
+from .galaxy import BASES, FINAL_RING, RELIC, base_place, base_sectors, ring_of
+from .relic import Relic
+from .ships import SHIFTER_DESIGN, ItemId, PartId
+from .store import _write
+from .tech import StatId
+
+if TYPE_CHECKING:                                   # pragma: no cover
+    from .sim import Ship, Sim
+
+log = logging.getLogger("expance.endgame")
+
+NONE, COUNTDOWN_ON, OPEN, WON = "none", "countdown", "open", "won"
+PHASES = (NONE, COUNTDOWN_ON, OPEN, WON)
+DAY, HOUR, MINUTE = 86400.0, 3600.0, 60.0
+COUNTDOWN = 7 * DAY
+REMINDERS = ((3 * DAY, "three days"), (DAY, "one day"), (HOUR, "one hour"))
+FELL_TEXT = ("As the relic falls, the inner reaches catch the attention of something beyond the map... "
+             "Command warns of an invasion one week away. Prepare!")
+OPEN_TEXT = ("The invasion has begun. The map reaches further out than it did, and what holds the edge of it does "
+             "not want visitors. You may find that former enemies may now share a common goal.")
+HINT = "The invasion is on. You may find that former enemies may now share a common goal."
+WON_TEXT = ("Victory! The Time-shifters are beaten: their last base is gone, and all they had taken falls apart. "
+            "Congratulations, pilots. The map is yours.")
+HOLE_TEXT = ("Sensors detect the presence of a white hole forming at the center of the map. In one month's time, "
+             "it will overwrite this reality with a new one.")
+OVER_TEXT = "The white hole is here. A new reality begins in a minute."
+REALITY = 30 * DAY
+LAST_DAYS = ((7 * DAY, "one week"), (DAY, "one day"), (HOUR, "one hour"), (5 * MINUTE, "five minutes"))
+FACTION, SHIFTERS, SHIFTER = "shifter", "Time-shifters", "Time-shifter"
+FEAT = "shifters"
+BASE_NAME = "Epoch"            # ... I to V, then those they take
+ROMAN = ((100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I"))
+
+# a base: every slot full, its guns with a pilot's best reach. A team of three or more good
+# ships can break one; one or two cannot, and it mends once they let go of it
+BASE_MODULES = (*((PartId.FUSION_REACTOR, {StatId.OUTPUT: 10}),) * 2,
+                *((PartId.HEAVY_SHIELD, {StatId.POOL: 5, StatId.RECHARGE: 5}),) * 3,
+                *((PartId.DISRUPTOR, {StatId.EFFICIENCY: 3}),) * 3,
+                *((PartId.PLASMA_CANNON, {StatId.EFFICIENCY: 3}),) * 2,
+                (PartId.CAPACITOR, {StatId.CAPACITY: 10}), (PartId.SENSOR, {}))
+BASE_LEVEL, TAKEN_LEVEL = 1.5, 1.0     # x a pilot's station's hull: one of the five, one they took
+BASE_MIGHT, TAKEN_MIGHT = 0.7, 0.6
+BASE_POOL, TAKEN_POOL = 200_000, 60_000    # cr: half is for those who break it (stations.spoils)
+BASE_SEES = 20_000.0           # m: it fires at any pilot it sees this close (as far as its guns reach)
+
+# their ships
+SHIP_LEVEL, SHIP_MIGHT = 3.0, 0.9
+SPARE_CHARGES = 2              # temporal charges besides the one in the tube
+ANOTHER = 0.6                  # the odds of each ship after the first
+SWARM_FIRST, SWARM_AGAIN = ticks(10), ticks(45)    # after a pilot comes; after the last one is gone
+SWARM_R = (8_000.0, 15_000.0)  # m from the pilot
+SWARM_LEASH = 60_000.0
+SWARM_RESET = ticks(300)       # nobody there for this long: they go
+
+# raids
+RAID_EVERY = (6 * HOUR, 12 * HOUR)
+FIRST_RAID = 12 * HOUR         # after the ring opens
+RAID_LATER = HOUR              # nobody to raid: look again
+WARNING = 15 * MINUTE
+RAID_LASTS = HOUR
+REBUILD = 30 * MINUTE
+RAID_R = (12_000.0, 16_000.0)
+RAID_REACH = 6                 # they raid from this ring outward, one ring further in for each
+#                                station taken, never HOME
+RAIDER_SEES = 15_000.0         # m: a pilot this close to a raider is its target, not the station
+
+
+def numeral(n: int) -> str:
+    out = ""
+    for v, s in ROMAN:
+        while n >= v:
+            out, n = out + s, n - v
+    return out
+
+
+@dataclass
+class Swarm:
+    ids: set[int] = field(default_factory=set)
+    due: int = 0
+    seen: int = 0
+
+
+class Endgame:
+    def __init__(self, path: str | None = None, clock=time.time) -> None:
+        self.path = Path(path) if path else None
+        self.clock = clock
+        self.phase = NONE
+        self.at = 0.0                      # when the ring opens (or opened)
+        self.by = ""                       # who beat the Custodian
+        self.seed: int | None = None       # FINAL_RING's
+        self.first: list[int] = []         # station ids: those of the five that stand
+        self.made = 0                      # bases there have been
+        self.taken = 0                     # stations of pilots they have taken
+        self.told = 0                      # REMINDERS given (WON: LAST_DAYS)
+        self.until = 0.0                   # WON: when the white hole overwrites it all (0: never)
+        self.over = False                  # ... and it has
+        self.fought: set[str] = set()      # callsigns (lower) that damaged a base
+        self.next_raid = 0.0
+        # the raid: {"state": coming / fight / hold, "station": id, "name", "n": ships,
+        #            "at": when it strikes, "until": ..., "where": [sx, sy, [x, y, z]]}
+        self.raid: dict | None = None
+        self.sim: Sim | None = None
+        self.swarms: dict[int, Swarm] = {}
+        self.raiders: set[int] = set()
+        self.strays: set[int] = set()      # a swarm whose base is gone: they go once nobody fights them
+        self.fresh = True                  # nothing of the file is in space yet
+        self._load()
+
+    # ---- the file
+    def _load(self) -> None:
+        if self.path is None or not self.path.exists():
+            return
+        # (as with world.json, one that cannot be read stops the start: without it the last ring,
+        # and whoever is there, would be gone)
+        d = json.loads(self.path.read_text())
+        self.phase = d["phase"] if d["phase"] in PHASES else NONE
+        self.at, self.by = float(d.get("at", 0.0)), str(d.get("by", ""))
+        self.seed = int(d["seed"]) if d.get("seed") is not None else None
+        self.first = [int(x) for x in d.get("first", ())]
+        self.made, self.taken = int(d.get("made", 0)), int(d.get("taken", 0))
+        self.told = int(d.get("told", 0))
+        self.until = float(d.get("until", 0.0))
+        self.fought = {str(x) for x in d.get("fought", ())}
+        self.next_raid = float(d.get("next_raid", 0.0))
+        self.raid = d.get("raid") if isinstance(d.get("raid"), dict) else None
+
+    def save(self) -> None:
+        if self.path is not None:
+            _write(self.path, json.dumps({
+                "v": 1, "phase": self.phase, "at": self.at, "by": self.by, "seed": self.seed,
+                "first": self.first, "made": self.made, "taken": self.taken, "told": self.told,
+                "until": self.until,
+                "fought": sorted(self.fought), "next_raid": self.next_raid, "raid": self.raid}),
+                ".endgame-")
+
+    def final(self) -> int | None:
+        """The last ring's seed, once it is open (for Galaxy)."""
+        return self.seed if self.phase in (OPEN, WON) else None
+
+    def rename(self, old: str, new: str) -> None:
+        if old.lower() in self.fought:
+            self.fought.discard(old.lower())
+            self.fought.add(new.lower())
+            self.save()
+
+    # ---- in the simulation
+    def attach(self, sim: Sim) -> None:
+        """Before the sim puts the stations in space."""
+        self.sim, self.relic = sim, Relic(sim)
+
+    def bases(self) -> list[SN.Station]:
+        """Their bases that stand."""
+        return [st for st in self.sim.station_ships.values() if st.faction == FACTION]
+
+    def threat(self, sx: int, sy: int, env: str) -> bool:
+        """Is what waits in this sector more than any one ship should face?"""
+        return any((st.sx, st.sy) == (sx, sy) for st in self.bases()) \
+            or env == RELIC and self.sim.ticks >= self.sim.boss_back.get("relic", 0)
+
+    def info(self) -> dict:
+        """For the website: nothing a pilot is not told."""
+        out = {"phase": self.phase}
+        if self.phase == COUNTDOWN_ON:
+            out["opens"] = round(self.at)
+        if self.phase == WON and self.until:
+            out["resets"] = round(self.until)
+        return out
+
+    def _left(self, at: float) -> str:
+        left = max(0.0, at - self.clock())
+        n, unit = (left / DAY, "day") if left >= DAY else (left / HOUR, "hour")
+        n = max(1, round(n))
+        return f"{n} {unit}{'' if n == 1 else 's'}"
+
+    def greeting(self) -> str | None:
+        """What a pilot is told as they launch."""
+        if self.phase == COUNTDOWN_ON:
+            return f"The invasion begins in {self._left(self.at)}. Prepare!"
+        if self.phase == OPEN:
+            return HINT
+        if self.phase == WON and self.until:
+            return f"The white hole overwrites this reality in {self._left(self.until)}."
+        return None
+
+    def step(self) -> None:
+        """Once a second."""
+        now = self.clock()
+        self.relic.step()
+        if self.fresh:
+            self.fresh = False
+            self._resume(now)
+        if self.phase == COUNTDOWN_ON:
+            self._count(now)
+        if self.phase == OPEN:
+            self._bases()
+            self._raids(now)
+        if self.phase == WON and self.until:
+            self._fade(now)
+
+    def _resume(self, now: float) -> None:
+        """The server has started again: a raid under way goes on, and a base
+        the station book has lost is back."""
+        if self.phase != OPEN:
+            return
+        sim, r = self.sim, self.raid
+        lost = [i for i in self.first if i not in sim.station_ships]
+        if lost:
+            log.warning("%d Time-shifter bases are not in the station book: put back", len(lost))
+            have = {(st.sx, st.sy) for st in self.bases()}
+            free = [c for c in base_sectors(self.seed) if c not in have]
+            for i, c in zip(lost, free):
+                self.first[self.first.index(i)] = self._found(
+                    *c, base_place(self.seed, sim.galaxy.sector(*c))).id
+            sim.book.save(True)
+            self.save()
+        if r is not None and r["state"] != "coming":
+            st = sim.book.stations.get(r["station"])
+            at = sim.ships[st.ship].pos if st is not None and st.ship in sim.ships else tuple(r["where"][2])
+            self._strike(r["where"][0], r["where"][1], at, r)
+
+    # ---- the countdown
+    def relic_fell(self, by: str) -> None:
+        if self.phase == NONE:
+            self.start(by)
+
+    def start(self, by: str) -> None:
+        self.phase, self.at, self.by, self.told = COUNTDOWN_ON, self.clock() + COUNTDOWN, by, 0
+        self.save()
+        log.info("the invasion begins in %.0f days (%s beat the Relic)", COUNTDOWN / DAY, by or "nobody")
+        self.sim.announce(FELL_TEXT, "invasion")
+
+    def cancel(self) -> bool:
+        """An admin calls it off, before the ring opens."""
+        if self.phase != COUNTDOWN_ON:
+            return False
+        self.phase, self.at = NONE, 0.0
+        self.save()
+        self.sim.announce("Command: the invasion is called off, for now.", "invasion")
+        return True
+
+    def _count(self, now: float) -> None:
+        text = None
+        while self.told < len(REMINDERS) and self.at - now <= REMINDERS[self.told][0]:
+            text = REMINDERS[self.told][1]
+            self.told += 1
+        if now >= self.at:
+            self.open()
+        elif text:
+            self.save()
+            self.sim.announce(f"Command: the invasion is {text} away. Prepare!", "invasion")
+
+    def open(self) -> bool:
+        """The last ring opens, with its five bases."""
+        sim, seed = self.sim, secrets.randbits(32)
+        if self.phase not in (NONE, COUNTDOWN_ON) or not sim.galaxy.open_final(seed):
+            return False
+        for c in base_sectors(seed):
+            info = sim.galaxy.sector(*c)
+            self.first.append(self._found(*c, base_place(seed, info)).id)
+        sim.book.save(True)                # (before the file that says they are there)
+        self.phase, self.seed, self.at = OPEN, seed, self.clock()
+        self.next_raid = self.at + FIRST_RAID
+        self.save()
+        log.info("ring %d opened: Time-shifter bases in %s", FINAL_RING, base_sectors(seed))
+        sim.announce(OPEN_TEXT, "invasion")
+        return True
+
+    # ---- bases
+    def _found(self, sx: int, sy: int, pos) -> SN.Station:
+        sim = self.sim
+        self.made += 1
+        st = sim.book.found(f"{BASE_NAME} {numeral(self.made)}", "", sx, sy, pos)
+        st.faction = FACTION
+        st.slots, st.built = SN.STATION_MAX_SLOTS, SN.STATION_STEEL
+        st.modules = [[int(p), {int(k): v for k, v in up.items()}] for p, up in BASE_MODULES]
+        st.credits = BASE_POOL if ring_of(sx, sy) == FINAL_RING else TAKEN_POOL
+        st.done_at = sim.book.now()
+        SN.spawn(sim, st)
+        sim.chart_changed(sx, sy)
+        return st
+
+    def seen_from(self, base: Ship) -> list[Ship]:
+        """The pilots (and their allies) a base fires at."""
+        sim = self.sim
+        return [p for pid in (*sim.players, *sim.treaties.out) if (p := sim.ships.get(pid)) is not None and p.in_space
+                and p.docked is None and sim.near(base, p.sx, p.sy)
+                and sim.dist(base, p) <= BASE_SEES and sees(base, p)]
+
+    def hurt(self, st: SN.Station, pid: int) -> None:
+        """A pilot has hit a base."""
+        name = self.sim.players[pid].name.lower()
+        if name not in self.fought:
+            self.fought.add(name)
+            self.save()
+
+    def _ship(self, sx: int, sy: int, pos, facing) -> Ship:
+        sim = self.sim
+        o = sim.spawn_vex(sx, sy, pos, level=SHIP_LEVEL, name=SHIFTER, design=SHIFTER_DESIGN,
+                          might=SHIP_MIGHT)
+        for w in o.weapons:
+            if w.munition:
+                w.munition = o.loadout[(w.section, w.slot)] = int(ItemId.TEMPORAL)
+        o.cargo = {int(ItemId.TEMPORAL): SPARE_CHARGES}
+        o.ref, o.frame = -2, V.Frame(V.sub(facing, pos))
+        return o
+
+    def _around(self, pos, r) -> V.Vec:
+        rng = self.sim.rng
+        off = V.norm((rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-0.5, 0.5)), (1.0, 0.0, 0.0))
+        return V.add(pos, V.mul(off, rng.uniform(*r)))
+
+    def strength(self) -> int:
+        """How many come this time: one, and by ANOTHER each up to one a base."""
+        return 1 + sum(self.sim.rng.random() < ANOTHER for _ in range(len(self.bases()) - 1))
+
+    def _bases(self) -> None:
+        sim = self.sim
+        here: dict[tuple[int, int], list[Ship]] = {}
+        for pid in sim.players:
+            s = sim.ships.get(pid)
+            if s is not None and s.in_space and s.docked is None and not s.warp:
+                here.setdefault((s.sx, s.sy), []).append(s)
+        held: set[tuple[int, int]] = set()
+        for st in self.bases():
+            base, sw = sim.ships.get(st.ship), self.swarms.setdefault(st.id, Swarm())
+            if base is None or (st.sx, st.sy) in held:        # (one swarm a sector)
+                continue
+            held.add((st.sx, st.sy))
+            pilots = [p for p in here.get((st.sx, st.sy), ()) if sees(base, p)]
+            self._swarm((st.sx, st.sy), sw, pilots)
+        for sid in [k for k in self.swarms if k not in sim.book.stations]:
+            self.strays |= self.swarms.pop(sid).ids
+        for i in list(self.strays):
+            if i not in sim.ships or not sim.ships[i].hostile:
+                self.strays.discard(i)
+                sim.discard(i)
+
+    def _swarm(self, at: tuple[int, int], sw: Swarm, pilots: list[Ship]) -> None:
+        sim, now = self.sim, self.sim.ticks
+        had = bool(sw.ids)
+        sw.ids = {i for i in sw.ids if (o := sim.ships.get(i)) is not None and not o.destroyed}
+        if not pilots:
+            if now - sw.seen >= SWARM_RESET:
+                for i in sw.ids:
+                    sim.discard(i)
+                sw.ids, sw.due = set(), 0
+            return
+        sw.seen = now
+        if sw.ids:
+            for i in sw.ids:
+                o = sim.ships[i]
+                o.awake = True
+                d, p = min(((sim.dist(o, p), p) for p in pilots), key=lambda x: x[0])
+                if d > SWARM_LEASH:
+                    o.sx, o.sy, o.pos = p.sx, p.sy, self._around(p.pos, SWARM_R)
+                    o.vel, o.ref, o.waypoint = p.vel, -2, None
+                    o.post = (o.sx, o.sy, o.pos)
+                o.hostile |= {p.id for p in pilots}
+            return
+        if not sw.due or had:
+            sw.due = now + (SWARM_AGAIN if had else SWARM_FIRST)
+            return
+        if now < sw.due:
+            return
+        sw.due = 0
+        for _ in range(self.strength()):
+            p = sim.rng.choice(pilots)
+            o = self._ship(*at, self._around(p.pos, SWARM_R), p.pos)
+            o.sx, o.sy, o.vel = p.sx, p.sy, p.vel
+            o.hostile = {x.id for x in pilots}
+            sw.ids.add(o.id)
+        n = len(sw.ids)
+        for p in pilots:
+            sim.send(p.id, P.Msg(P.Channel.ALERT, f"{n} {SHIFTER} ship{'' if n == 1 else 's'} out of nowhere: "
+                                                  "this is their space!"))
+
+    def station_gone(self, st: SN.Station, killer: int) -> None:
+        """A station was destroyed: one of theirs, or the one they raid."""
+        sim = self.sim
+        who = sim.players[killer].name if killer in sim.players else "Someone"
+        if st.faction == FACTION:
+            if st.id in self.first:
+                self.first.remove(st.id)
+                left = len(self.first)
+                self.save()
+                sim.announce(f"{who} destroyed {st.name}, a Time-shifter base! " + (
+                    "Their hold weakens, but it is not broken." if left else "Their hold is broken."), "invasion")
+                if not left and self.phase == OPEN:
+                    self._win()
+            else:
+                self.save()
+                sim.announce(f"{who} destroyed {st.name}, a base the Time-shifters had taken.", "invasion")
+            return
+        r = self.raid
+        if r is None or r["station"] != st.id:
+            return
+        if r["state"] != "fight" or killer in sim.players:
+            self._raid_over(None)
+            return
+        r["state"], r["until"] = "hold", self.clock() + REBUILD
+        r["where"] = [st.sx, st.sy, list(st.pos)]
+        r["n"] = max(1, len(self.raiders))
+        self.save()
+        sim.announce(f"{st.name} in sector {st.sx},{st.sy} has fallen to the Time-shifters. They rebuild it as "
+                     f"their own in {REBUILD / MINUTE:.0f} minutes, unless its guard is destroyed!", "invasion")
+
+    def _win(self) -> None:
+        sim = self.sim
+        for st in self.bases():            # those they had taken
+            SN.collapse(sim, st)
+        for sw in self.swarms.values():
+            self.strays |= sw.ids
+        for i in self.strays:
+            sim.discard(i)
+        self.swarms, self.strays = {}, set()
+        self._withdraw()
+        self.phase, self.at, self.raid = WON, self.clock(), None
+        self.until, self.told = self.at + REALITY, 0
+        names, self.fought = self.fought, set()
+        self.save()
+        log.info("the Time-shifters are beaten by %s", ", ".join(sorted(names)))
+        sim.announce(WON_TEXT, "invasion")
+        sim.announce(HOLE_TEXT, "invasion")
+        for pid, p in list(sim.players.items()):
+            if p.name.lower() in names:
+                names.discard(p.name.lower())
+                sim._feat(pid, FEAT)
+        for name in sorted(names):
+            sim.shared.owe(name, FEAT)
+
+    # ---- the white hole
+    def _fade(self, now: float) -> None:
+        text = None
+        while self.told < len(LAST_DAYS) and self.until - now <= LAST_DAYS[self.told][0]:
+            text = LAST_DAYS[self.told][1]
+            self.told += 1
+        if now >= self.until:
+            self.over = True
+        elif text:
+            self.save()
+            self.sim.announce(f"The white hole grows. In {text} it overwrites this reality with a new one.",
+                              "invasion")
+
+    def keep(self, on: bool) -> bool:
+        """An admin has the white hole wait (on), or start its month anew."""
+        if self.phase != WON or on != bool(self.until):
+            return False
+        self.until, self.told = 0.0 if on else self.clock() + REALITY, 0
+        self.save()
+        self.sim.announce("The white hole is stable. This reality stays as it is, for now." if on else HOLE_TEXT,
+                          "invasion")
+        return True
+
+    # ---- raids
+    def _prey(self) -> SN.Station | None:
+        """A finished station of a pilot's, out where they dare to go."""
+        sim, least = self.sim, max(1, RAID_REACH - self.taken)
+        got = [st for st in sim.station_ships.values()
+               if st.faction != FACTION and st.complete(sim.book.now()) and ring_of(st.sx, st.sy) >= least]
+        return sim.rng.choice(sorted(got, key=lambda s: s.id)) if got else None
+
+    def _withdraw(self) -> None:
+        for i in self.raiders:
+            if i in self.sim.ships:
+                self.sim.discard(i)
+        self.raiders = set()
+
+    def _raid_over(self, text: str | None) -> None:
+        self._withdraw()
+        self.raid = None
+        self.next_raid = self.clock() + self.sim.rng.uniform(*RAID_EVERY)
+        self.save()
+        if text:
+            self.sim.announce(text, "invasion")
+
+    def _raids(self, now: float) -> None:
+        sim, r = self.sim, self.raid
+        self.raiders = {i for i in self.raiders if (o := sim.ships.get(i)) is not None and not o.destroyed}
+        if r is None:
+            if now >= self.next_raid:
+                st = self._prey()
+                if st is None:
+                    self.next_raid = now + RAID_LATER
+                    return
+                self.raid = {"state": "coming", "station": st.id, "name": st.name, "n": self.strength(),
+                             "at": now + WARNING, "until": 0.0, "where": [st.sx, st.sy, list(st.pos)]}
+                self.save()
+                sim.announce(f"Time-shifter scouts are headed for {st.name}, sector {st.sx},{st.sy}. They strike "
+                             f"in {WARNING / MINUTE:.0f} minutes. Defend it!", "invasion")
+                SN.tell_away(sim, st, f"Time-shifters raided {st.name} ({SN._when(sim)}).")
+            return
+        st = sim.book.stations.get(r["station"])
+        if r["state"] == "coming":
+            if st is None:
+                self._raid_over(None)
+            elif now >= r["at"]:
+                r["state"], r["until"] = "fight", now + RAID_LASTS
+                self._strike(st.sx, st.sy, sim.ships[st.ship].pos, r)
+                self.save()
+                SN.tell_friends(sim, st, f"{st.name} is under attack by {r['n']} {SHIFTER} "
+                                         f"ship{'' if r['n'] == 1 else 's'}!")
+            return
+        if not self.raiders:
+            if r["state"] == "fight":
+                self._raid_over(f"{r['name']} held: the Time-shifter raid is beaten.")
+            else:
+                self._raid_over(f"The guard at {r['name']} is destroyed. The Time-shifters will not rebuild it.")
+        elif r["state"] == "fight" and now >= r["until"]:
+            self._raid_over(f"{r['name']} held out: the Time-shifters have withdrawn.")
+        elif r["state"] == "hold" and now >= r["until"]:
+            sx, sy, pos = r["where"]
+            self.taken += 1
+            new = self._found(sx, sy, tuple(pos))
+            sim.book.save(True)
+            self._raid_over(f"The Time-shifters have made {r['name']} their own: {new.name}, sector {sx},{sy}.")
+
+    def _strike(self, sx: int, sy: int, pos, r: dict) -> None:
+        for _ in range(int(r["n"])):
+            o = self._ship(sx, sy, self._around(pos, RAID_R), pos)
+            self.sim._wrap(o)
+            o.raid, o.post = int(r["station"]), (sx, sy, pos)
+            self.raiders.add(o.id)
+
+    def fly(self, v: Ship) -> None:
+        """A raider's step: at a pilot close by, else at the station."""
+        sim = self.sim
+        close = {pid for pid in sim.players if (p := sim.ships.get(pid)) is not None and p.in_space
+                 and p.docked is None and not p.warp and sim.near(v, p.sx, p.sy)
+                 and sim.dist(v, p) <= RAIDER_SEES and sees(v, p)}
+        v.hostile |= close
+        st = sim.book.stations.get(v.raid)
+        t = sim.ships.get(st.ship) if st is not None else None
+        if close or t is None:
+            sim._step_vex(v)
+            return
+        sim._step_power(v)
+        sim._reload(v)
+        v.hostile.clear()
+        v.target = t.id
+        sim._vex_dogfight(v, t, sim.dist(v, t))
+
+
+__all__ = ["COUNTDOWN", "Endgame", "FACTION", "FEAT", "FELL_TEXT", "OVER_TEXT", "SHIFTER", "SHIFTERS"]

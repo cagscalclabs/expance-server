@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.26
+# ExpanCE wire protocol, version 1.27
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -40,6 +40,7 @@ here and lands in both repos together.
 | 1.24 | Blueprints: the PARTS catalog lists only what the pilot can have built, and is sent again when a blueprint is unlocked or shared; up to 32 parts (ids 24 Advanced drive, 25 Corona drive, 26 Solar pulse); shield charge by section: STATUS `shield` after `patrol_need` |
 | 1.25 | Turning and what is near the ship: VIEW `slide` runs say how far each primitive moves when the client pans for the pilot's own turn; they replace `own_at` / `own_n` |
 | 1.26 | The cloaking device: ACTION 15, STATUS `flags2` 0x40 / 0x80, part 27; part 28, the Slipstream drive; readings that fail in void space (255 in CONTACTS `hull`, STATUS `target_hull` and LONGSCAN `hostiles`); PART upgrades go past level 3, and `cost` may be stealth points. SYSTEMS tells hardpoints (`slot_jobs`, `slot_section`, `slot_left`; SYSTEMS_OP 8) from the other jobs. Reactor gas: STATUS `gas`, POWER `gas` and `gas_minutes`, items 11–14. LONGSCAN lists only the sectors the pilot has been in; weapons fire in warp at a ship in the same warp field. The light of what shines nearby: VIEW flag 0x08 and its glow block, ten palette entries kept for it; part 29, the Auto-repair module, stat 19 (repair rate) |
+| 1.27 | The QI Drive: ACTION 16, part 30, stat 20 (precision). Sectors may be of ring 10, which opens while the server runs. The glow's rings are a sprite: VIEW's glow block is only colours (a 1.26 client shows it right too) |
 
 ## Transport
 
@@ -146,6 +147,7 @@ ACTION codes:
 | 13 | combat mode ATK eZ80 |
 | 14 | combat mode DEFENSE |
 | 15 | cloaking device on / off (1.26, below) |
+| 16 | QI Drive: jump to the course's mark (1.27, below) |
 
 **Cloak** (ACTION 15). A ship with a working cloaking device is hidden: no
 other pilot's VIEW draws it, and CONTACTS lists it only for a ship whose
@@ -154,6 +156,14 @@ they find they keep until the next try. A lock on a ship that is lost to the
 sensors is dropped (a MESSAGE). Firing drops the cloak; it is back 6 s after the
 last shot. It needs 25 % of the device's hit points and power, and does not
 work in warp or docked. STATUS `flags2` says how it stands.
+
+**QI Drive** (ACTION 16, 1.27). With one fitted (part 30), the ship is at once
+near the mark of its COURSE, wherever on the map that is: at random within the
+drive's radius (1,000 km, down to 50 km with its upgrades), at rest and clear of
+every body. The client sends COURSE first, then ACTION 16. A jump takes 300 PU
+at once, so it needs that much in the capacitor, and guns that have been cold
+for 3 s. Done, the course is over (EVENT 9, and a SECTOR if it is another one);
+refused, a system MESSAGE says why and the ship flies the course.
 
 **Battle films** (where the server makes them): when a battle a pilot
 fought in is over, each of its pilots gets a system MESSAGE, "Battle over:
@@ -678,21 +688,19 @@ most `count`. There are none while `turn` is 0.
 disc, a nebula) space itself is lit. With flag 0x08 the view has this block:
 
 ```
-i16 x, i16 y        // the source's centre on the screen (may lie outside it)
-u16 r0, u16 r       // where the rings start and end, px; r = 0: no rings,
-                    // else r0 <= r <= 800; |x|, |y| <= 1600
+u8  reserved[8]     // 0. (Until 1.27: i16 x, y, u16 r0, r, rings for the client
+                    // to paint, r <= 800 and |x|, |y| <= 1600)
 u8  core[3]         // r, g, b at the source
 u8  ambient[3]      // r, g, b of space everywhere else
 ```
 
-The client paints the view's background with it instead of colour 0: `ambient`,
-and 9 rings round (x, y). Ring i (0 the innermost) ends at
-`r0 + (r - r0) × (i + 1) / 9` and has the colour `ambient + (core - ambient) ×
-w[i] / 256`, w = 234, 191, 152, 116, 84, 56, 33, 15, 3. The rings pan like the
-stars, the whole way. The ten colours go in palette entries **33** (ambient) and
-**61, 75, 89, 117, 131, 145, 173, 187, 201** (rings, innermost first). The
-server uses these entries in no sprite, so a client can change them at any time
-and repaint only when the rings move.
+The client paints the view's background in `ambient` instead of colour 0. Round
+the source there is a halo of 9 rings, an ordinary SPRITE under everything else.
+It is drawn in palette entries the client sets itself from this block: **33** is
+`ambient`, and **61, 75, 89, 117, 131, 145, 173, 187, 201** (the rings, innermost
+first) are `ambient + (core - ambient) × w[i] / 256`, w = 234, 191, 152, 116, 84,
+56, 33, 15, 3. The server uses these entries in no other sprite, so a change of
+light needs no new sprite and nothing repainted.
 
 | op | name    | fields |
 |----|---------|--------|
@@ -716,7 +724,7 @@ Colours are palette indices: 0 space, 1 white, 2 dim, 3 grey, 4 yellow,
 | index | colour |
 |---|---|
 | 0–19 | (0,0,10), (255,255,255), (70,74,96), (150,156,176), (255,224,72), (255,140,24), (240,48,48), (72,224,104), (96,208,255), (48,96,220), (150,72,220), (12,20,48), (110,16,24), (24,96,48), (140,96,56), (230,96,200), (16,36,88), (24,96,128), (150,200,255), (60,24,96) |
-| 20–255 | the **art palette**, set by PALETTE; 33, 61, 75, 89, 117, 131, 145, 173, 187 and 201 are the glow's (VIEW) and in no sprite |
+| 20–255 | the **art palette**, set by PALETTE; 33, 61, 75, 89, 117, 131, 145, 173, 187 and 201 are the glow's (VIEW): the client sets them, and only the halo's sprite uses them |
 
 Sprite pixels use the art palette. The server sends its default art
 palette after WELCOME (16 ramps of 14 shades plus 12 greys), or the
@@ -982,7 +990,8 @@ owner, half price for members) and its daily supply budget (the owner's
 Panel 2 is the cargo hold (tabs Systems, Cargo; the client shows its own
 Systems screen for tab 0). Panel 3 comes with flag 0x04 as the answer to
 ACTION 9 with nothing in range: found a station there (a text row: its
-name; 50,000 credits) or deliver steel plates to one being built.
+name; 50,000 credits) or deliver steel plates to one being built. While somebody
+hails the pilot, ACTION 9 is answered with that talk instead, wherever the ship is.
 
 Within 20 km of a Waypoint there is no combat: no damage is done to or by
 a ship there (training and practice drones excepted), and the Vex leave
@@ -1163,7 +1172,8 @@ at will) for energy weapons; 5 magazine (+1 round), 6 reload (−15 % time),
 thrust (+10 %) for engines; 10 output (+10 %) for generators; 11 cooling
 (+15 %) for radiators; 12 range (+15 %) for sensors; 13 capacity (+20 %)
 for capacitors and cargo holds; 14 turning (+10 %) for RCS; 17 cloak
-(harder to find, 1 stealth point a level) for the cloaking device. Any other level costs
+(harder to find, 1 stealth point a level) for the cloaking device; 20 precision
+(1,000 km, then 500, 200 and 50) for the QI Drive. Any other level costs
 35 % of the part's price times the level (at least 50 credits). Upgrades
 are part of the design and stay with the part through refits; those of a
 part that comes off go into the next of its kind the pilot fits.

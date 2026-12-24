@@ -38,6 +38,14 @@ expance_server/
                 blueprints shared with everyone (shared.json)
   stations.py   player stations: founding, building, pool, modules, members, turrets (stations.json)
   panel.py      station screens (PANEL): Buy / Sell / Store / Refit / Station tabs, founding
+  treaty.py     old enemies as allies: the stand-off, the hail, the bosses that fly along
+  reality.py    the reset a month after the victory (old data in realities/)
+  endgame.py    the invasion: countdown, ring 10, the Time-shifters' bases and raids (endgame.json)
+  relic.py      the Relic's boss and its Sentinels
+  qi.py         the QI Drive's jump
+  news.py       what happened in the world, for the PDA and the RSS feed (news.json)
+  mail.py       private messages and station alerts, kept 30 days (mail.json)
+  pda.py        the pilots' web app: its API, sign-in (pda_sessions.json) and the RSS feed
   commands.py   chat commands (/msg, and the admins' /kick, /ban, /grant ...); bans.json
   policy.py     takedown strikes / repeat-infringer records + operator CLI
   web.py        website on HTTP: serves site/ (home, world map, pilot's guide, legal) and
@@ -154,6 +162,8 @@ off):
   the map, and the stat tables for frames, parts, weapons, rounds, shields,
   alloys and items. The tables are built from the game data when the server
   starts (`helptables.py`), so they always match the server.
+- `/pda`: the pilots' PDA, a web app that can be installed (see *The PDA*), and
+  `/news.xml`, its news as RSS.
 - `/legal`: terms of service, privacy policy, and the "User-Generated Content
   and Intellectual Property" policy (`/assets` and `/dmca` redirect there).
 - `/contact`: a form for copyright notices (the 17 U.S.C. §512(c)(3)
@@ -249,11 +259,24 @@ directory (`born`, unix time). `off` turns the schedule off; an admin can open
 the next ring early with `/expand` either way. A ring opens only as the server
 starts, so the nightly restart does it. Rings don't close again.
 
+Ring 10 is another matter: it opens only 7 days after pilots have beaten the boss
+of the Relic, in ring 9, and brings the invasion of the Time-shifters (DESIGN.md,
+"The end of the map"). It opens while the server runs. An admin can start,
+skip or call off the countdown with `/invasion`. The state is in `endgame.json`.
+
+**The reset.** 30 days after pilots win, the server restarts by itself and the game
+begins anew: a 1 x 1 map, and every pilot's ship, credits, points and stations gone.
+Callsigns, sign-ins, bans, strikes, chat, messages, news and films stay. The old
+`designs.json`, `stations.json`, `shared.json`, `world.json` and `endgame.json` are
+moved to `realities/<date>/` in the data directory and are never deleted; to go back,
+stop the server and copy them over the new ones, with `until` in `endgame.json` set
+to 0 (else it resets again). `/invasion cancel` after the victory stops the clock.
+
 What a ring holds is dealt out at random when it opens, and then stays: a
 Waypoint in one of every four sectors in a row, one sector of **void space**
 (SHIPS.md, "Void space"), and of the rest about 40 % with nothing in them (a third
-of those have a lone gas cloud) and 60 % with a random mix of star or black hole, planets, asteroid fields and
-nebula. Inside the sectors only void space has enemies so far; between them, at
+of those have a lone gas cloud), in ring 9 the Relic, and 60 % with a random mix of star or black hole, planets, asteroid fields and
+nebula. Inside the sectors only void space and the Relic have enemies so far; between them, at
 warp, there are Ghosts. Enemies get stronger with each ring, and toward a sector's
 centre (SHIPS.md, "How strong an enemy is"). A few borders have a stray planet,
 comet, asteroid or black hole by them. Pilots see none of it on their charts until
@@ -331,6 +354,36 @@ to send a line to every pilot, as `WEB` or under a handle.
 - `--web-chat on|off` (`EXPANCE_WEB_CHAT`, default on): off closes the
   website's box (pilots' lines still show on the map).
 
+- What was said is kept for a week (500 lines, `chat.json`), for the PDA. The
+  World Map's History shows the last 6 hours of it.
+
+## The PDA
+
+`/pda` on the website is for pilots who are not at their calculator. On a phone it
+installs like an app (Android: Install; iPhone: Share, Add to Home Screen).
+
+- **Comms**: the chat. **Messages**: private ones, `/msg`. **Alerts**: the news (a
+  bigger map, a blueprint shared with everyone, a boss destroyed, the invasion,
+  `/say`) and what happened to the pilot's own station. The countdown to the
+  invasion shows on top.
+- Reading chat and news takes no account; both are public. To write, and for private
+  messages, a pilot signs in with the account they play with, through the same device
+  flow and client as the calculator's, so the provider needs no new settings. They
+  must have played once, for that is where the account gets its callsign. It puts no
+  ship in space and takes no player slot.
+- Messages to a pilot who is away wait for them, on the PDA and, at the next launch,
+  in the game (the newest 5). They are kept 30 days in `mail.json`, **readable to
+  whoever can read the data directory**, and are not logged.
+- Bans, IP bans and mutes hold there too, and its lines count as the pilot's: one
+  every 2 s after a burst of 3.
+- A PDA stays signed in for 30 days after its last use, by a cookie for `/pda` alone
+  (HttpOnly, SameSite=Strict, and Secure if `--site-url` is https). The server keeps
+  only a hash of it (`pda_sessions.json`).
+- It refreshes every 3 s while it is on screen. There are no push notifications: for
+  those, point an RSS reader at `/news.xml`, which is public and has the news only.
+  Set `--site-url`, or its links lead nowhere.
+- Without sign-in on the server the PDA only listens.
+
 ## Callsigns
 
 With sign-in on, the first account to use a callsign owns it. To change theirs,
@@ -352,12 +405,12 @@ and the pilot need not be online unless it says so. TIME is `30m` (or just
 | `/help [COMMAND]` | The commands you may use |
 | `/id` | Your account id |
 | `/who` | Who is online |
-| `/msg NAME TEXT` | A private message to a pilot who is online |
+| `/msg NAME TEXT` | A private message to a pilot. One who is away gets it later (without sign-in on the server, only to who is online) |
 
 | Admins | |
 |---|---|
 | `/id NAME` | That pilot's account id |
-| `/say TEXT` | Announce something to every pilot and on the World Map page, as `SERVER` |
+| `/say TEXT` | Announce something to every pilot and on the World Map page, as `SERVER`; it is in the news too |
 | `/kick NAME [TIME]` | Disconnect them and, with a TIME, keep them out that long |
 | `/ban NAME [TIME]` | Ban the account, whatever callsign it uses |
 | `/ip-ban NAME [TIME]` | Ban the address they play from (IPv6: its /64), in the game and in web chat |
@@ -367,10 +420,13 @@ and the pilot need not be online unless it says so. TIME is `30m` (or just
 | `/grant NAME credits N` | Credits. N may be negative, to take back a mistake |
 | `/grant NAME points diplomacy\|combat\|stealth N` | Points, likewise |
 | `/grant NAME material steel\|titanium\|durasteel N` | Plates into the hold: they must be flying or docked, with room |
-| `/grant NAME tech ID` | Unlock a blueprint in their shipyard, by number or name (24 Advanced drive, 25 Corona drive, 26 Solar pulse, 27 Cloaking device, 28 Slipstream drive) |
+| `/grant NAME tech ID` | Unlock a blueprint in their shipyard, by number or name (24 Advanced drive, 25 Corona drive, 26 Solar pulse, 27 Cloaking device, 28 Slipstream drive, 30 QI Drive) |
 | `/webchat on\|off` | Open or close the website's chat box, until the next restart |
 | `/webchat unblock WHO` | Let a web visitor blocked for spam chat again: their handle or address, as `/bans` shows it |
 | `/expand`, `/expand cancel` | One more ring of sectors at the next start, or not after all |
+| `/invasion` | Where the invasion stands |
+| `/invasion start`, `/invasion cancel` | Start the week's countdown without the Relic's boss, or call it off. The map must have 9 rings. After the victory: `cancel` stops the white hole's clock, so nothing is reset; `start` begins its month again |
+| `/invasion open` | Open ring 10 now. This can't be undone |
 | `/restart [MINUTES]`, `/restart cancel` | Warn the pilots, save and start again (default: 1 minute; no films are made) |
 
 - **Admins** are listed by account id in `--admins` (`EXPANCE_ADMINS`),
@@ -386,7 +442,8 @@ and the pilot need not be online unless it says so. TIME is `30m` (or just
   contact form.
 - Behind a proxy the website sees only the proxy's address. Have the proxy set
   `X-Real-IP` and name it in `--trusted-proxies` (`EXPANCE_TRUSTED_PROXIES`):
-  its address or network, or `private` for any private address. The website's
+  its address or network, or `private` for any private address. On CagsCalcLabs
+  hosting that is the default. Without it web chat has no handles. The website's
   rate limits then count per visitor too.
 - Admin commands are logged with who gave them. For a private message the log
   says who wrote to whom, not what.

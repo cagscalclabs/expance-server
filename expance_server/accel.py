@@ -18,8 +18,7 @@ import numpy as np
 
 AVAILABLE = importlib.util.find_spec("numba") is not None
 
-AMBIENT = 0.22                                   # as raster.shade
-DIFFUSE = 0.95
+DIFFUSE = 0.95                                   # as raster.shade
 SHININESS = 24.0
 FILL_MIN = 6                                     # as raster.encode_rle4
 
@@ -27,7 +26,7 @@ FILL_MIN = 6                                     # as raster.encode_rle4
 def _mesh_tris(tv, tn, tm, light, hv, rgb, zb):
     """Z-buffered, smooth-lit triangles into rgb (H, W, 3) / zb (H, W).
     tv: (T, 3, 3) grid x, y and depth per corner; tn: (T, 3, 3) corner
-    normals; tm: (T, 5) r, g, b, spec, emit; hv: the half vector."""
+    normals; tm: (T, 5) r, g, b, spec, emit; light: raster.lamp; hv: the half vector."""
     H, W = zb.shape
     for t in range(tv.shape[0]):
         ax, ay, az = tv[t, 0, 0], tv[t, 0, 1], tv[t, 0, 2]
@@ -59,12 +58,11 @@ def _mesh_tris(tv, tn, tm, light, hv, rgb, zb):
                 nz = w0 * tn[t, 0, 2] + w1 * tn[t, 1, 2] + w2 * tn[t, 2, 2]
                 ln = max(math.sqrt(nx * nx + ny * ny + nz * nz), 1e-6)
                 nx, ny, nz = nx / ln, ny / ln, nz / ln
-                lam = min(1.0, max(0.0, nx * light[0] + ny * light[1] + nz * light[2]))
+                lam = min(1.0, max(0.0, nx * light[0, 0] + ny * light[0, 1] + nz * light[0, 2]))
                 sp = min(1.0, max(0.0, nx * hv[0] + ny * hv[1] + nz * hv[2]))
                 sp = sp ** SHININESS * spec * 255.0
-                k = AMBIENT + DIFFUSE * lam
                 for c in range(3):
-                    v = tm[t, c] * k + sp
+                    v = tm[t, c] * (light[2, c] + light[1, c] * lam) + sp * light[1, c] / DIFFUSE
                     if emit != 0.0:
                         v = v * (1.0 - emit) + tm[t, c] * emit
                     rgb[py, px, c] = v
@@ -170,6 +168,6 @@ def warm_up() -> None:
     tn = np.zeros((1, 3, 3), np.float64)
     tn[:, :, 2] = -1.0
     tm = np.ones((1, 5), np.float64)
-    mesh_tris(tv, tn, tm, np.zeros(3), np.zeros(3), np.zeros((2, 2, 3), np.float32),
+    mesh_tris(tv, tn, tm, np.zeros((3, 3)), np.zeros(3), np.zeros((2, 2, 3), np.float32),
               np.full((2, 2), np.inf, np.float32))
     rle4_rows(np.zeros((1, 2), np.uint8), np.ones((1, 2), np.bool_), np.zeros(8, np.uint8))

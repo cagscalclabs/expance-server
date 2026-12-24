@@ -124,6 +124,8 @@ class WorldConfig:
     start: float = ALPHA_EPOCH_UNIX              # the galaxy's start (where the bodies are)
     rings: int = 0                               # how far the alpha world reaches
     ring_seeds: tuple[int, ...] = ()
+    final: int | None = None                     # the last ring's seed, once it is open
+    hole: bool = False                           # the white hole is there
 
 
 @dataclass
@@ -149,6 +151,7 @@ class RenderPool:
         self.broken = False
         self.closing = False
         self._needs_world = False
+        self._final = cfg.final
         self.skipped = 0
         self.rendered = 0
         self.backends: list[str] = []             # what each worker rasterises with
@@ -194,6 +197,10 @@ class RenderPool:
             w = self.assign.pop(pid)
             w.players.discard(pid)
             w.pending.pop(pid, None)
+        if sim.galaxy.final != self._final:          # the last ring has opened (endgame.py)
+            self._final = sim.galaxy.final
+            for w in self.workers:
+                w.outq.put(pickle.dumps(("final", self._final)))  # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle
         world = {k: getattr(sim, k) for k in WORLD_FIELDS}
         blob = pickle.dumps(("world", world, players), pickle.HIGHEST_PROTOCOL)  # nosemgrep: python.lang.security.deserialization.pickle.avoid-pickle
         for w in self.workers:
@@ -308,8 +315,8 @@ def worker_main(conn, cfg: WorldConfig) -> None:
     except (OSError, EOFError):
         return
     shares = _Shares()
-    sim = Sim(Galaxy(cfg.seed, cfg.world, cfg.start, cfg.rings, cfg.ring_seeds), training_drones=cfg.training_drones,
-              seed=cfg.seed, policy=shares, stock_only=False, pvp=cfg.pvp)
+    sim = Sim(Galaxy(cfg.seed, cfg.world, cfg.start, cfg.rings, cfg.ring_seeds, cfg.final, cfg.hole),
+              training_drones=cfg.training_drones, seed=cfg.seed, policy=shares, stock_only=False, pvp=cfg.pvp)
     stock_only = cfg.stock_only
     epochs: dict[int, tuple[int, int]] = {}      # pid -> (serial, sprites_epoch)
     while True:
@@ -320,6 +327,9 @@ def worker_main(conn, cfg: WorldConfig) -> None:
         kind = msg[0]
         if kind == "stop":
             return
+        if kind == "final":
+            sim.galaxy.open_final(msg[1])
+            continue
         if kind == "world":
             _, world, players = msg
             for k, v in world.items():

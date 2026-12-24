@@ -11,7 +11,7 @@
 <div class="universe" aria-hidden="true"></div>
 <header class="topbar"><nav class="shell nav" aria-label="Main navigation">
   <a class="brand" href="/" aria-label="ExpanCE home"><span class="brand-icon" aria-hidden="true"></span><span><span class="brand-name">EXPAN<span>CE</span></span><span class="brand-sub">DEEP SPACE COMBAT & EXPLORATION</span></span></a>
-  <div class="navlinks"><a href="/map">World Map</a><a href="/help">Help</a><a href="/legal" aria-current="page">Legal</a></div>
+  <div class="navlinks"><a href="/map">World Map</a><a href="/pda">PDA</a><a href="/help">Help</a><a href="/legal" aria-current="page">Legal</a></div>
 </nav></header>
 <main class="shell page" id="top">
   <div class="page-head">
@@ -120,7 +120,7 @@
         <header><h2 id="privacy-h">Privacy Policy</h2><span>02</span></header>
 
         <h3 id="privacy-short">In short</h3>
-        <div class="callout"><p>The game needs very little about you: a callsign, your network address while you are connected, and your saved ship. This website sets no cookies and runs no analytics or third-party trackers. We don't sell data, and we don't show ads.</p></div>
+        <div class="callout"><p>The game needs very little about you: a callsign, your network address while you are connected, and your saved ship. This website sets a cookie only if you sign in to the PDA, and runs no analytics or third-party trackers. We don't sell data, and we don't show ads.</p></div>
 
         <h3 id="privacy-game">When you play</h3>
         <p>When your calculator connects to an ExpanCE server, the server handles:</p>
@@ -152,13 +152,17 @@
         <p>Chat is public. A line sent in chat goes to every pilot on the server and can't be taken back.</p>
         <ul>
           <li><strong>In the game</strong>, your lines are shown under your <strong>callsign</strong>, never your name. They also appear on the public <a href="/map">world map</a> for about two minutes, in a bubble beside your ship. Like the ships, the bubble is two minutes behind the game, so it doesn't show where you are now.</li>
+          <li><strong>From the <a href="/pda">PDA</a></strong>, when you are signed in, your lines are shown under your callsign too, and are logged like those from the game.</li>
+          <li><strong>History.</strong> The last lines said, up to 500 and for at most 7 days, are stored and can be read by anyone on the PDA.</li>
+          <li><strong>Private messages</strong> (<strong>/msg</strong>, or Messages on the PDA) are shown only to the two pilots. The server stores them for up to 30 days, so that they reach a pilot who is away. They are not encrypted in storage, so whoever runs the server could read them. The logs say who wrote to whom, not what.</li>
           <li><strong>From the world map</strong>, anyone can send a line to every pilot. These lines are shown as <strong>WEB</strong>, or under a handle if you choose one with <strong>/handle</strong>. We then store the handle with your <strong>network address</strong>, until you drop it (<strong>/handle off</strong>) or don't use it for 90 days. If an address sends spam, we store it for as long as it is blocked from chat.</li>
           <li><strong>Logs.</strong> The server writes every chat line to its logs, so that we can deal with abuse. An in-game line is logged with your callsign. A line from the world map is logged with the <strong>network address</strong> it came from. Like other server logs, these are kept only for a limited time.</li>
         </ul>
         <p>Don't put personal information in chat, yours or anyone else's.</p>
 
         <h3 id="privacy-site">This website</h3>
-        <p>This website sets no cookies, runs no analytics, and loads nothing from third parties: no fonts, scripts, images or embeds. Its own software doesn't log visits. The network that hosts it may keep standard access logs (address, time and page requested) for security and troubleshooting.</p>
+        <p>If you sign in to the <a href="/pda">PDA</a>, this website sets one cookie, which keeps you signed in on that device. It holds a random code, is sent only to the PDA's pages, and ends when you sign out or don't use the PDA for 30 days. The server stores a scrambled copy of the code with your account's ID. There are no other cookies. The PDA also remembers in your browser which alerts you have seen, and keeps a copy of its own files so that it opens offline.</p>
+        <p>This website runs no analytics, and loads nothing from third parties: no fonts, scripts, images or embeds. Its own software doesn't log visits. The network that hosts it may keep standard access logs (address, time and page requested) for security and troubleshooting.</p>
         <p>If you send a line from the world map's chat box, it is logged with your network address; see <a href="#privacy-chat">Chat</a>.</p>
         <p>If you use the <a href="/contact">contact form</a>, we store what you write, with your network address and the time, so that we can review it and prevent abuse.</p>
 
@@ -181,6 +185,7 @@
         <ul>
           <li><strong>Pilot records</strong> are kept until you ask us to delete them, or until progress is reset.</li>
           <li><strong>Server logs</strong>, chat lines included, are kept for a limited time, as long as we need them for running the game and dealing with abuse.</li>
+          <li><strong>Chat history</strong> is kept for up to 7 days, and <strong>private messages</strong> and alerts about your station for up to 30.</li>
           <li><strong>Contact form submissions</strong> are kept as long as needed to handle them, and as a record of copyright notices.</li>
         </ul>
         <p>To see or delete what we hold about your callsign or account, email <span class="contact">{{contact}}</span> from an address we can reply to, with your callsign. We may ask you to prove it's yours, for example by signing in or doing something in the game.</p>

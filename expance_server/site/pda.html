@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>PDA — ExpanCE</title>
+  <meta name="description" content="The pilot's PDA: chat, private messages and alerts from ExpanCE, without launching a ship.">
+  <meta name="theme-color" content="#05090f">
+  <meta name="apple-mobile-web-app-title" content="ExpanCE">
+  <link rel="manifest" href="/pda.webmanifest">
+  <link rel="icon" href="/assets/pda-192.png" type="image/png">
+  <link rel="apple-touch-icon" href="/assets/pda-180.png">
+  <link rel="alternate" type="application/rss+xml" title="ExpanCE: Command" href="/news.xml">
+  <link rel="stylesheet" href="/pda.css">
+  <script src="/pda.js" defer></script>
+</head>
+<body>
+<div class="app">
+  <header class="bar">
+    <a class="brand" href="/" aria-label="ExpanCE home"><span class="brand-icon" aria-hidden="true"></span><span class="brand-name">EXPAN<span>CE</span></span><span class="brand-pda">PDA</span></a>
+    <div class="who">
+      <span class="signal off" id="signal" role="status">Connecting</span>
+      <button type="button" class="link" id="account" aria-expanded="false" aria-controls="sheet" hidden></button>
+    </div>
+  </header>
+  <section class="invasion" id="invasion" aria-live="off" hidden><b id="inv-title"></b><span id="inv-text"></span></section>
+
+  <section class="sheet" id="sheet" aria-labelledby="sheet-h" hidden>
+    <h2 id="sheet-h">Sign in</h2>
+    <div id="sign-start">
+      <p>Use the account you play with. You then chat and send messages under your callsign, with no ship in space.</p>
+      <button type="button" class="btn" id="sign-go">Sign in</button>
+    </div>
+    <div id="sign-code" hidden>
+      <p>Open the sign-in page and confirm this code. Then come back here.</p>
+      <p class="code" id="code"></p>
+      <a class="btn" id="code-link" target="_blank" rel="noopener noreferrer">Open the sign-in page</a>
+      <p class="dim" id="code-wait">Waiting for you to confirm…</p>
+    </div>
+    <div id="signed" hidden>
+      <p>Signed in as <b id="me-name"></b>.</p>
+      <p class="dim" id="aboard"></p>
+      <button type="button" class="btn ghost" id="sign-out">Sign out of this device</button>
+    </div>
+    <p class="err" id="sign-err" role="alert"></p>
+    <div class="install">
+      <button type="button" class="btn ghost" id="install" hidden>Install the app</button>
+      <p class="dim" id="install-hint" hidden>To install it on an iPhone or iPad: Share, then Add to Home Screen.</p>
+      <p class="dim">Prefer a feed reader? The alerts are also at <a href="/news.xml">/news.xml</a>. <a href="/legal#privacy">Privacy</a></p>
+    </div>
+  </section>
+
+  <main>
+    <section class="pane" id="p-chat" role="tabpanel" aria-labelledby="t-chat">
+      <ol class="log" id="chat" aria-label="Chat, oldest first"></ol>
+      <form class="send" id="chat-form" autocomplete="off">
+        <input id="chat-text" maxlength="128" aria-label="Message to every pilot" placeholder="Hail every pilot" enterkeyhint="send">
+        <button class="btn" type="submit">Send</button>
+      </form>
+    </section>
+    <section class="pane" id="p-mail" role="tabpanel" aria-labelledby="t-mail" hidden>
+      <div id="threads">
+        <form class="send top" id="new-form" autocomplete="off">
+          <input id="new-to" maxlength="16" aria-label="Callsign to write to" placeholder="Write to a callsign">
+          <button class="btn" type="submit">Open</button>
+        </form>
+        <ul class="threads" id="thread-list" aria-label="Conversations"></ul>
+        <p class="none" id="mail-none"></p>
+      </div>
+      <div id="thread" hidden>
+        <div class="thread-head"><button type="button" class="link" id="back">‹ All</button><h2 id="with"></h2></div>
+        <ol class="log" id="mail" aria-label="Messages, oldest first"></ol>
+        <form class="send" id="mail-form" autocomplete="off">
+          <input id="mail-text" maxlength="128" aria-label="Private message" placeholder="Private message" enterkeyhint="send">
+          <button class="btn" type="submit">Send</button>
+        </form>
+      </div>
+    </section>
+    <section class="pane" id="p-news" role="tabpanel" aria-labelledby="t-news" hidden>
+      <ol class="news" id="news" aria-label="Alerts, newest first"></ol>
+      <p class="none" id="news-none" hidden>Nothing to report yet.</p>
+    </section>
+  </main>
+  <p class="toast" id="toast" role="status" aria-live="polite"></p>
+
+  <nav class="tabs" role="tablist" aria-label="PDA">
+    <button type="button" role="tab" id="t-chat" aria-controls="p-chat" aria-selected="true">Comms<i id="n-chat" hidden></i></button>
+    <button type="button" role="tab" id="t-mail" aria-controls="p-mail" aria-selected="false">Messages<i id="n-mail" hidden></i></button>
+    <button type="button" role="tab" id="t-news" aria-controls="p-news" aria-selected="false">Alerts<i id="n-news" hidden></i></button>
+  </nav>
+  <noscript><p class="none">The PDA needs JavaScript. The alerts are also a feed: <a href="/news.xml">/news.xml</a></p></noscript>
+</div>
+</body>
+</html>

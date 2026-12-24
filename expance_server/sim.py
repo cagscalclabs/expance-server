@@ -52,7 +52,7 @@ from .clock import fticks, ticks
 from .fights import FIGHT_QUIET, Fight
 from .combat import DK_SHIELDED, GENERATOR_SCRAM_HEAT, Damage, HitReport, Hull, section_hit
 from . import physics as PH
-from .galaxy import (HEAT_CLEAR, HOME, LS, MAX_RINGS, SECTOR_HALF, SECTOR_M, VOID, Galaxy, SBody, SectorInfo,
+from .galaxy import (FINAL_RING, HEAT_CLEAR, HOME, LS, SECTOR_HALF, SECTOR_M, VOID, Galaxy, SBody, SectorInfo,
                      ring_of)
 from .protocol import (Action, AssetFormat, AssetTag, BodyKind, Channel, Color, ContactKind,
                        Controls, CreditReason, EventKind, StatusFlags, StatusFlags2, System,
@@ -62,20 +62,25 @@ from . import actions as A
 from . import advanced as AD
 from . import pvp as DU
 from . import cloak as CL
+from . import endgame as EG
+from . import treaty as TY
 from . import gas as GA
 from . import glow as GL
+from . import qi as QI
+from . import relic as RE
 from . import repair as RP
 from . import temporal as TM
 from . import void as VD
 from . import sensors as SE
 from . import wake as WK
+from .news import News, lines
 from .tech import AIM_MAX, Emitter, Launcher, Munition, stack_warp
 from .store import POINTS, SharedBook
 from .ships import (ALLOYS, AMMO, BLUEPRINT_PAY, EMITTERS, LASERS, LAUNCHERS, MUNITIONS, SHIELDS, WEAPON_PARTS,
                     C, ENGINES, FRAMES, GENERATORS, ITEMS, PARTS, POD_RELOAD_TICKS,
                     POD_ROCKETS, REFUND_RATE, SECTION_NAMES, SELL_RATE, SENSOR_BASE,
                     SENSOR_PER_ARRAY, START_CREDITS, VEX_DESIGN, WARP_DRAW_FACTOR, Design,
-                    GHOST_DESIGN, SHADE_DESIGN, UMBRA_DESIGN, VEX_CHAMPION_DESIGN, VEX_CORONA_DESIGN, ItemId,
+                    CUSTODIAN_DESIGN, GHOST_DESIGN, SHADE_DESIGN, UMBRA_DESIGN, VEX_CHAMPION_DESIGN, VEX_CORONA_DESIGN, ItemId,
                     MODULE_ITEM, PRACTICE_ITEM, STATION_MODULES, DesignError, ItemCat, PartId, amount,
                     Section, cargo_kg,
                     Alloy, build_plates, fit_module, refit_design, remove_module,
@@ -224,6 +229,8 @@ ROCKET_TRAIL = 6                  # exhaust puffs: the rocket's last positions,
 TRAIL_EVERY = ticks(0.1)          # one every this many ticks
 
 # ---- Vex AI
+STREAM_S = 0.6                    # shots of one gun this close behind each other are drawn as one
+STREAM_COS = math.cos(math.radians(3.0))   # ... while they fly the same way
 BOLT_TRACK_DEG_S = 1.0            # how fast a bolt can bend onto its target
 NO_TARGET_GAP = ticks(4)          # between two "holding fire" lines
 BOLT_HIT_PAD = 4.0                # m beyond the target's radius still hits
@@ -318,6 +325,7 @@ CONTACTS_EVERY = ticks(0.5)       # CONTACTS to the client this often
 TARGET_RANGE = 30000.0
 DRAW_SHIP_RANGE = 200_000.0       # m: farther ships are not drawn
 ROUND_BODIES = (BodyKind.STAR, BodyKind.PLANET, BodyKind.NEBULA, BodyKind.BLACK_HOLE)
+HALO_ROOM = (1, 6)                 # primitives, bytes: the light's halo (glow.halo) goes in last
 ACCRETION_RADII = 3000.0          # a black hole's glowing disc, in horizon radii
 # (primitives, bytes) held per round body: a disc + its ring, or a texture
 BODY_RESERVE = (2, 2 * (1 + max(P.OP_SIZES[VW.Op.DISC], P.OP_SIZES[VW.Op.SPRITE])))
@@ -561,6 +569,13 @@ class Ship:
     scans: dict[int, tuple[int, bool]] = field(default_factory=dict)   # cloaked ship's id ->
     #                         (tick its next check is due, this ship's sensors have it)
     rewinds: bool = False   # a base that turns back time (temporal.py)
+    raid: int = 0           # HOSTILE: the station it is out to destroy (endgame.py)
+    # treaties (treaty.py)
+    ally: int = 0           # HOSTILE: a boss that flies with this pilot
+    parley: int = 0         # HOSTILE: it holds its fire on this pilot, for now
+    unpaid: bool = False    # HOSTILE: nothing to be had for destroying it
+    peace: frozenset[str] = frozenset()   # a pilot's: the sectors (treaty.land_key) that are friends
+    truce: str = ""         # ... and the one that talks with them now
     # reactor gas (gas.py): kg of each in the tank; None: the server's ships need none
     gas: dict[int, float] | None = None
     gas_use: float = 0.0    # PU/s of what it burns now, at Efficiency 0
@@ -661,6 +676,7 @@ class Rocket:
     spec: Munition = _POD           # what kind of round (tech.Munition)
     name: str = "launcher"          # what fired it (fight statistics)
     warned: bool = False            # its target has had the incoming alert
+    side: int = 0                   # an ally's: the pilot it flies with (treaty.py)
     wake: int = 0                   # fired at warp: the pilot whose wake it flies in (wake.py)
     ref: int = -1                   # the body it moves with (its launcher's)
 
@@ -699,7 +715,7 @@ AI_NAMES = ("patrol", "attack", "circle", "evade", "extend", "inspect", "withdra
 
 
 # what gives a point only once in a pilot's life: boss key -> kind (store.POINTS)
-FEATS = {"corona": ("combat", 1)}
+FEATS = {"corona": ("combat", 1), RE.KEY: ("combat", 2), EG.FEAT: ("combat", 3)}
 
 
 def feat_points(feat: str) -> tuple[str, int] | None:
@@ -724,6 +740,7 @@ class Boss:
     drops: tuple = ()          # blueprints (ships.BLUEPRINTS) to the pilot who destroys it,
                                # but those already shared with everyone
     wake: float = 0.0          # m/s: it draws a fight toward its body (the Sun) this fast
+    might: float = 1.0         # x the damage it does
 
 
 BOSSES = (
@@ -741,6 +758,11 @@ BOSSES = (
     Boss("corona", "Vex Corona", "Sun", VEX_CORONA_DESIGN, 5.0, 0, ticks(10), 20000,
          ((Alloy.TITANIUM, 10), (Alloy.DURASTEEL, 6)), heatproof=True,
          drops=(PartId.CORONA_DRIVE, PartId.SOLAR_PULSE), wake=0.3 * C),
+    # the Relic's, in the last ring that grows (relic.py): the end of the ordinary map, and
+    # not meant for one ship
+    Boss(RE.KEY, RE.CUSTODIAN, "Relic", CUSTODIAN_DESIGN, 11.0, 2, ticks(8), 40000,
+         ((Alloy.TITANIUM, 12), (Alloy.DURASTEEL, 12)), gun_cd=1.5,
+         drops=(PartId.QI_DRIVE,), might=1.2),
 )
 # void space's (void.py sends it, after its Shades, in each void sector)
 SHADE_BOSS = Boss("void", VD.UMBRA, "", UMBRA_DESIGN, 4.0, 0, ticks(6), 12000,
@@ -822,6 +844,8 @@ class PlayerState:
     no_target_at: int = -10_000          # tick of the last "holding fire"
     points: dict[str, int] = field(default_factory=lambda: dict.fromkeys(POINTS, 0))
     feats: set[str] = field(default_factory=set)         # FEATS done (each gives its point once)
+    # treaty.land_key -> {"boss": whose boss flies with them, "back": unix time it is back}
+    treaties: dict[str, dict] = field(default_factory=dict)
     advanced: dict[str, int] = field(default_factory=dict)   # branch -> rank (advanced.py)
     charted: set[tuple[int, int]] = field(default_factory=set)   # sectors entered (sensors.py)
     ui: object = None                    # the PANEL open and its carts (panel.UiState)
@@ -890,7 +914,8 @@ class Sim:
                  seed: int = 1, policy: AssetPolicy | None = None,
                  stock_only: bool = False, pvp: bool | None = None,
                  stations: SN.StationBook | None = None,
-                 shared: SharedBook | None = None) -> None:
+                 shared: SharedBook | None = None, news: News | None = None,
+                 endgame: EG.Endgame | None = None) -> None:
         self.galaxy = galaxy
         self.policy = policy             # takedown strikes (policy.py)
         self.stock_only = stock_only     # never show one player's custom art to another
@@ -928,6 +953,7 @@ class Sim:
         self.training_timers: dict[int, int] = {}      # player id -> ticks
         self.duels = DU.Duels(self)               # fights between pilots, and their points
         self.voids = VD.Voids(self)               # void space's hunters
+        self.treaties = TY.Treaties(self)         # who has been won over
         self.wakes = WK.Wakes(self)               # ... and those between the sectors
         self.starfield = VW.Starfield(VW.STARFIELD_SEED)
         self._where: dict[tuple[int, int, int], tuple[int, list[V.Vec]]] = {}
@@ -938,7 +964,10 @@ class Sim:
         # player stations (stations.py): each a STARBASE ship, always in the sim
         self.book = stations if stations is not None else SN.StationBook()
         self.shared = shared if shared is not None else SharedBook()    # for every pilot
+        self.news = news if news is not None else News()                # what happened (news.py)
         self.station_ships: dict[int, SN.Station] = {}
+        self.endgame = endgame if endgame is not None else EG.Endgame()
+        self.endgame.attach(self)
         for st in list(self.book.stations.values()):
             if self.galaxy.valid(st.sx, st.sy):
                 SN.spawn(self, st)
@@ -1582,8 +1611,16 @@ class Sim:
     def spawn_boss(self, boss: Boss, sx: int, sy: int, pos: V.Vec) -> Ship:
         """A Vex boss at pos: its own design, spare rockets aboard, and no
         second thoughts (it attacks whatever pilot it finds)."""
+        v = self._boss_ship(boss, sx, sy, pos)
+        self.ships[v.id] = v
+        self.bosses[boss.key] = v.id
+        log.info("boss %s spawned in %d,%d", boss.name, sx, sy)
+        return v
+
+    def _boss_ship(self, boss: Boss, sx: int, sy: int, pos: V.Vec) -> Ship:
+        """The ship, not in space yet."""
         v = self._make_ship(self._alloc_id(), HOSTILE, boss.name, sx, sy, pos, boss.design)
-        v.boss = boss
+        v.boss, v.might = boss, boss.might
         v.level = boss.toughness
         v.hull.scale(boss.toughness)
         for m in v.hull.modules:              # its guns' upgrades add no range: a pilot can back off
@@ -1595,9 +1632,6 @@ class Sim:
         v.cargo = {ItemId.ROCKET: boss.rockets} if boss.rockets else {}
         v.post = (sx, sy, pos)
         v.frame = V.Frame((self.rng.uniform(-1, 1), self.rng.uniform(-1, 1), 0.0))
-        self.ships[v.id] = v
-        self.bosses[boss.key] = v.id
-        log.info("boss %s spawned in %d,%d", boss.name, sx, sy)
         return v
 
     def _boss_body(self, boss: Boss) -> tuple[int, int, SBody] | None:
@@ -1620,6 +1654,7 @@ class Sim:
             if found is None:
                 continue
             sx, sy, b = found
+            here = TY.land_key(sx, sy)
             sun = b.kind == BodyKind.STAR
             v = self.ships.get(self.bosses.get(boss.key, 0))
             if v is not None and (v.destroyed or v.boss is not boss):
@@ -1630,6 +1665,7 @@ class Sim:
             else:
                 near = [p for p, w in pilots if self.near(p, sx, sy)
                         and V.length(self.rel_to(p, sx, sy, b.arrival)) <= w]
+            near = [p for p in near if not self.treaties.calm(p, here)]
             if not near:
                 continue
             if v is None:
@@ -1795,7 +1831,7 @@ class Sim:
         self._step_reinforce(pilots)
         self._step_bosses(pilots)
         for v in self.ships.values():
-            if v.is_player or v.training or v.destroyed:
+            if v.is_player or v.training or v.destroyed or v.raid or v.ally or v.parley:
                 continue
             awake = any(self.near(v, p.sx, p.sy) and V.length(self.rel(v, p)) <= w
                         for p, w in pilots)
@@ -1842,7 +1878,8 @@ class Sim:
                    cargo: dict[int, int] | None = None, missions: int = 0,
                    stored: dict[str, dict[int, int]] | None = None, unlocked=(),
                    blueprints=(), points: dict[str, int] | None = None, feats=(),
-                   kept=(), advanced: dict[str, int] | None = None, charted=()) -> int:
+                   kept=(), advanced: dict[str, int] | None = None, charted=(),
+                   treaties: dict[str, dict] | None = None) -> int:
         """Register a player (in the shipyard, no ship in space yet)."""
         pid = self._alloc_id()
         self.players[pid] = PlayerState(name, credits)
@@ -1857,6 +1894,7 @@ class Sim:
         self.players[pid].kept = tuple(kept)
         self.players[pid].advanced = dict(advanced or {})
         self.players[pid].charted = set(charted)
+        self.players[pid].treaties = {k: dict(v) for k, v in (treaties or {}).items()}
         return pid
 
     def _spawn_point(self, info: SectorInfo, station: SBody) -> tuple[V.Vec, V.Vec]:
@@ -1891,6 +1929,7 @@ class Sim:
             info = self.galaxy.sector(ship.sx, ship.sy)
         ship.cargo = st.cargo
         self.ships[pid] = ship
+        self.treaties.launched(ship, st)
         ended = self._take_up_work(ship, st, saved, resumed)
         self._fit_cargo(ship, sell=True)
         self._cargo_changed(ship)
@@ -1911,6 +1950,8 @@ class Sim:
         if st.blueprints:
             self.send(pid, P.Msg(Channel.SYSTEM, f"Blueprints aboard: {self._part_names(st.blueprints)}. "
                                                  f"Dock at a Waypoint or your own station."))
+        if (text := self.endgame.greeting()) is not None:
+            self.send(pid, P.Msg(Channel.ALERT, text))
         for feat in self.shared.take_owed(st.name):      # a fight that ended without them
             self._feat(pid, feat)
         self.assign_mission(pid)
@@ -2160,6 +2201,7 @@ class Sim:
     def remove_player(self, pid: int) -> None:
         st = self.players.get(pid)
         self.duels.left(pid)
+        self.treaties.left(pid)
         if st is not None and st.fight is not None:
             self.end_fight(pid, "left", tell=False)
         for d in [o for o in self.ships.values() if o.training and o.owner == pid]:
@@ -2268,6 +2310,14 @@ class Sim:
         st = self.players.get(pid)
         if st is not None:
             st.outbox.append(msg)
+
+    def announce(self, text: str, kind: str) -> None:
+        """What every pilot should know: an ALERT to those who are on, and the
+        news (news.py) for the rest."""
+        for pid in self.players:
+            for line in lines(text):
+                self.send(pid, P.Msg(Channel.ALERT, line))
+        self.news.post(text, kind)
 
     def drain(self, pid: int) -> list[P.Message]:
         st = self.players.get(pid)
@@ -2422,6 +2472,8 @@ class Sim:
             self._fire_at_will(s)
         elif action == Action.CLOAK:
             CL.toggle(self, s)
+        elif action == Action.INTERPOSE:
+            QI.jump(self, s)
 
     # ------------------------------------------------------ dock / orbit
     def _dock_or_orbit(self, s: Ship) -> None:
@@ -2431,6 +2483,9 @@ class Sim:
             self.send(s.id, P.Msg(Channel.SYSTEM, text))
 
         if s.docked is not None or s.destroyed:
+            return
+        if self.treaties.hailed(s.id) is not None:     # (before all else: somebody waits)
+            self.send(s.id, PN.space_panel(self, s))
             return
         if s.orbit is not None:
             self._leave_orbit(s, "Leaving orbit.")
@@ -2586,6 +2641,7 @@ class Sim:
             if q != pid:
                 self.send(q, P.Msg(Channel.SYSTEM, f"{p.name} shared the {name} blueprint: "
                                                    f"every shipyard sells it now."))
+        self.news.post(f"{p.name} shared the {name} blueprint: every shipyard sells it now.", "tech")
         log.info("%s shared the %s blueprint", p.name, name)
         return f"Shared. +{BLUEPRINT_PAY:,} cr, +1 diplomacy."
 
@@ -2881,7 +2937,7 @@ class Sim:
     def vex_counts(self) -> dict[tuple[int, int], int]:
         out: dict[tuple[int, int], int] = {}
         for s in self.ships.values():
-            if s.kind == HOSTILE and not s.training and not s.cloaked:
+            if s.kind == HOSTILE and not s.training and not s.cloaked and not s.ally:
                 out[(s.sx, s.sy)] = out.get((s.sx, s.sy), 0) + 1
         return out
 
@@ -3093,11 +3149,16 @@ class Sim:
     def disposition(self, viewer: Ship, o: Ship) -> int:
         """How `o` shows on `viewer`'s sensors: HOSTILE (enemy), NEUTRAL or
         PLAYER (ally)."""
+        if o.ally:
+            st = self.players.get(viewer.id)
+            return HOSTILE if st is not None and o.ally != viewer.id and self.ticks - max(
+                st.attacked_by.get(o.id, -10_000), st.attacked_by.get(o.ally, -10_000)) <= FOE_MEMORY else PLAYER
         if o.kind == HOSTILE:
             return HOSTILE if viewer.id in o.hostile else NEUTRAL
         if o.kind == STARBASE:
             stn = self.station_ships.get(o.id)
-            return HOSTILE if stn is not None and SN.is_foe(self, stn, viewer.id) else STARBASE
+            return HOSTILE if stn is not None and (stn.faction or SN.is_foe(self, stn, viewer.id)) \
+                else STARBASE
         st = self.players.get(viewer.id)
         if st is not None and self.ticks - st.attacked_by.get(o.id, -10_000) <= FOE_MEMORY:
             return HOSTILE
@@ -3350,6 +3411,36 @@ class Sim:
             if gun and o is s else None
         return at(near), at(far), own
 
+    def _streams(self, s: Ship) -> list[list[Bolt]]:
+        """The bolts near s as they are drawn: shots of one mount in quick
+        succession at one target are one stream (the first shot first). Only
+        the picture is one: each shot still hits by itself, when it gets there."""
+        guns: dict[tuple, list[Bolt]] = {}
+        for b in self.bolts.values():
+            if self.near(s, b.sx, b.sy):
+                guns.setdefault((b.owner, b.section, b.spec.style, b.target, b.wake), []).append(b)
+        out = []
+        for shots in guns.values():
+            shots.sort(key=lambda b: -b.travelled)
+            run = [shots[0]]
+            for b in shots[1:]:
+                if run[-1].travelled - b.travelled <= STREAM_S * b.spec.speed \
+                        and V.dot(run[0].dir, b.dir) >= STREAM_COS:
+                    run.append(b)
+                else:
+                    out.append(run)
+                    run = [b]
+            out.append(run)
+        return out
+
+    def _stream_seen(self, s: Ship, run: list[Bolt]) -> tuple[V.Vec, V.Vec, tuple | None]:
+        """_bolt_seen of a stream: from the last shot's tail to the first one's head."""
+        tail, head, own = self._bolt_seen(s, run[0])
+        if len(run) > 1:
+            tail, _, last = self._bolt_seen(s, run[-1])
+            own = (own[0], last[1], own[2]) if own is not None and last is not None else None
+        return tail, head, own
+
     def _view_msg(self, pid: int, number: int) -> P.View:
         s = self.ships[pid]
         viewer = self.players.get(pid)
@@ -3365,6 +3456,9 @@ class Sim:
         light = GL.glow(self, s, cam)
         if light is not None:
             flags |= P.VIEW_GLOW
+            dl.reserve(*HALO_ROOM)
+
+        hull_lamp, dl.lamp = GL.lamps(self, s, cam, dl.sprites, self.manual_turn(s) > 0.0)
 
         # 1. aim point and target marker always make it in
         VW.crosshair(dl, cam, V.ZERO, s.frame, s.third_person,
@@ -3374,7 +3468,7 @@ class Sim:
             rt = self.rel(s, t)
             with dl.sliding(cam.slide(rt)):
                 if VW.bracket_or_arrow(dl, cam, rt, t.radius,
-                                       Color.RED if t.kind == HOSTILE else Color.GREEN,
+                                       Color.RED if t.kind == HOSTILE and not t.ally else Color.GREEN,
                                        SHIP_MIN_PX if V.length(rt) <= SHIP_GROW_RANGE else 0.0):
                     flags |= VW.VIEW_TARGET_ON_SCREEN
         # 2. weapons fire goes here, on top of everything: rendered last
@@ -3406,12 +3500,14 @@ class Sim:
         h = s.hull
         if s.third_person and not s.destroyed:
             model, tex = self._model_for(s, viewer)
+            others_lamp, dl.lamp = dl.lamp, hull_lamp
             with dl.sliding(0.0):                # it stays put as the ship turns
                 VW.draw_model(dl, cam, model, V.ZERO, s.frame, Color.CYAN,
                               [sec.heat for sec in h.sections],
                               [sec.structure for sec in h.sections],
                               thrust=self._target_speed(s) > 1.0, tick=self.anim, min_px=0.0,
                               texture=tex, obj=("ship", s.id))
+            dl.lamp = others_lamp
         dl.flush_meshes()
         # 4. other ships, nearest first
         others = []
@@ -3433,7 +3529,7 @@ class Sim:
             model, tex = self._model_for(o, viewer)
             with dl.sliding(cam.slide(r)):
                 VW.draw_model(dl, cam, model, r, o.frame,
-                              Color.RED if o.kind == HOSTILE else Color.GREEN,
+                              Color.RED if o.kind == HOSTILE and not o.ally else Color.GREEN,
                               [x.heat for x in oh.sections], [x.structure for x in oh.sections],
                               thrust=self._target_speed(o) > 1.0, tick=self.anim, texture=tex,
                               obj=("ship", o.id),
@@ -3458,11 +3554,11 @@ class Sim:
                         VW.draw_explosion(dl, cam, re, e.kind, e.size,
                                           FX.frame_at(e.kind, e.age), e.shield,
                                           e.id, EFFECT_MAX_PX)
-            for b in self.bolts.values():
-                if self.near(s, b.sx, b.sy):
-                    tail, head, own = self._bolt_seen(s, b)
-                    VW.draw_bolt(dl, cam, tail, head, b.team, obj=("bolt", b.id),
-                                 style=b.spec.style, own=own)
+            for run in self._streams(s):
+                b = run[0]
+                tail, head, own = self._stream_seen(s, run)
+                VW.draw_bolt(dl, cam, tail, head, b.team, obj=("bolt", b.id),
+                             style=b.spec.style, own=own, stream=len(run) > 1)
             for rk in self.rockets.values():
                 if not self.near(s, rk.sx, rk.sy):
                     continue
@@ -3475,12 +3571,15 @@ class Sim:
         if s.speed < DUST_MAX_SPEED:
             VW.draw_dust(dl, cam, s.pos)
         self.starfield.draw(dl, cam, None if light is None else lambda x, y: GL.light_at(light, x, y))
+        if light is not None:                    # under all of it
+            dl.release(*HALO_ROOM)
+            GL.halo(dl, light)
         turn = min(255, int(round(self.manual_turn(s))))
         # the INPUT this view reflects, and how long its controls had turned
         # the ship by this tick: the client pans by what it turned beyond that
         age = int(round(s.held * 1000.0))
         return P.View(number & 0xFFFF, flags, dl.prims, turn, s.seq & 0xFF,
-                      max(0, min(0xFFFF, age)), P.slide_runs(dl.slides) if turn else [], light)
+                      max(0, min(0xFFFF, age)), P.slide_runs(dl.slides) if turn else [], GL.wire(light))
 
     def _draw_body(self, dl: VW.DrawList, cam: VW.Camera, s: Ship, viewer: PlayerState | None,
                    info: SectorInfo, i: int, b: SBody, r: V.Vec, lit: bool = False) -> None:
@@ -3628,6 +3727,12 @@ class Sim:
                 SN.step(self, s)
                 if s.rewinds:
                     TM.step_base(self, s)
+            elif s.raid:
+                self.endgame.fly(s)          # whether a pilot is there or not
+            elif s.ally:
+                self.treaties.fly(s)
+            elif s.parley:
+                self.treaties.hold(s)
             elif (s.awake or s.training) and (s.sx, s.sy) in near:
                 if s.training or s.practice or len(self.players) < MIN_INDEXED_PILOTS:
                     self._step_vex(s)
@@ -3642,7 +3747,7 @@ class Sim:
             else:
                 continue
             if s.id in self.ships and not s.destroyed and s.docked is None \
-                    and s.kind != STARBASE:
+                    and s.kind != STARBASE and not s.ally:
                 self._hazards(s)             # starlight, tides, rocks
             if s.id in self.ships and not s.destroyed:
                 rep = s.hull.step_heat(s.eff(System.COOLING), self.dt)
@@ -3653,8 +3758,10 @@ class Sim:
         self._step_rockets()
         CL.step(self)
         if self.every(CK.TICK_RATE):
+            self.treaties.step()             # (first: it keeps the others off those it talks with)
             self.voids.step()
             self.wakes.step()
+            self.endgame.step()
             SN.tick(self)                    # stations finished, and where they are
         self._step_vex_respawn(near)
         self._step_training()
@@ -3794,16 +3901,20 @@ class Sim:
         changed, rim = self._wrap(s)
         if s.is_player:
             if changed:
-                self.activate_around(s.sx, s.sy)
-                self.send(s.id, P.Event(EventKind.SECTOR_ENTERED, (s.sx << 8) | s.sy, 0))
-                SE.enter(self, s)
-                self._mission_arrival(s)
+                self.arrived(s)
             if rim:
                 if s.warp:
                     self._drop_warp(s, WarpDrop.RIM)
                 s.set_speed = 0.0
                 s.course = None
                 self.send(s.id, P.Msg(Channel.SYSTEM, "Galactic rim: nothing beyond."))
+
+    def arrived(self, s: Ship) -> None:
+        """A pilot's ship has come into the sector it is in."""
+        self.activate_around(s.sx, s.sy)
+        self.send(s.id, P.Event(EventKind.SECTOR_ENTERED, (s.sx << 8) | s.sy, 0))
+        SE.enter(self, s)
+        self._mission_arrival(s)
 
     def _step_autopilot(self, s: Ship) -> None:
         c = s.course
@@ -4178,6 +4289,8 @@ class Sim:
             v.focus = 0
             if v.ai not in AI_COMBAT:
                 self._vex_mode(v, AI_ATTACK, ticks(8) + self.rng.randint(0, ticks(4)))
+            if self.treaties.out:
+                foe = self.treaties.nearer(v, *foe)
             v.target = foe[1].id
             self._vex_dogfight(v, foe[1], foe[0])
             return
@@ -4199,7 +4312,9 @@ class Sim:
                 self._vex_inspect(v, p)
                 return
         if not v.training:
-            fresh = next((p for d, p in seen if d <= VEX_DETECT and p.id not in v.wary), None)
+            land = TY.land(v)
+            fresh = next((p for d, p in seen if d <= VEX_DETECT and p.id not in v.wary
+                          and not self.treaties.calm(p, land)), None)
             if fresh is not None and v.boss is not None:
                 self._vex_turn_hostile(v, fresh)      # a boss does not stop to look
                 return
@@ -4256,7 +4371,7 @@ class Sim:
                         if p.speed > 1.0 else V.add(side, V.mul(rel, 0.2)))
 
     def _vex_turn_hostile(self, v: Ship, p: Ship, alert: bool = True) -> None:
-        if p.id in v.hostile or not p.is_player:
+        if p.id in v.hostile or not p.is_player or self.treaties.calm(p, TY.land(v)):
             return
         v.hostile.add(p.id)
         v.wary.pop(p.id, None)
@@ -4412,7 +4527,7 @@ class Sim:
         if V.dot(side, v.frame.fwd) < 0:
             side = V.mul(side, -1.0)                      # the side it is already heading
         v.ai_dir = V.norm(V.add(V.add(away, V.mul(side, 0.9)), V.mul(v.frame.fwd, 0.6)), away)
-        if v.boss is not None and v.boss.wake:            # the way it leads: toward its star
+        if v.boss is not None and v.boss.wake and not v.ally:   # the way it leads: toward its star
             info = self.galaxy.sector(v.sx, v.sy)
             for i in info.hot:
                 sun = V.norm(V.sub(self.body_pos(info, i), v.pos))
@@ -4776,7 +4891,8 @@ class Sim:
         reach = self.detect_range(s)
         return any(o is not s and o.in_space and o.docked is None and not o.practice
                    and not o.training and self.disposition(s, o) == HOSTILE
-                   and self.near(s, o.sx, o.sy) and self.dist(s, o) <= reach
+                   and self.near(s, o.sx, o.sy) and self.dist(s, o) <= (
+                       reach if o.kind != STARBASE else EG.BASE_SEES)
                    for o in self.ships.values())
 
     def firing_solution(self, s: Ship) -> bool:
@@ -4900,16 +5016,25 @@ class Sim:
         shoots back at those who did (stations.py). The Vex leave it be."""
         if a is b:
             return False
+        if (got := self.treaties.fight(a, b)) is not None:
+            return got
         if a.kind == STARBASE:
             st = self.station_ships.get(a.id)
-            return st is not None and b.is_player and SN.is_foe(self, st, b.id)
+            return st is not None and (b.is_player or b.ally or b.raid == st.id) and SN.is_foe(self, st, b.id)
         if b.kind == STARBASE:
             st = self.station_ships.get(b.id)
-            return st is not None and a.is_player and not SN.friend_of(self, st, a.id)
+            return st is not None and (not SN.friend_of(self, st, TY.side(a)) if TY.side(a) else a.raid == st.id)
         return self._hostile_kind(a.kind, b)
 
     def _hostile_kind(self, kind: int, b: Ship) -> bool:
         return kind != b.kind or (self.pvp and kind == PLAYER and b.is_player)
+
+    def _round_meets(self, r: Rocket, o: Ship) -> bool:
+        """Does a round go off at o? Not at its own side."""
+        if not (r.side or o.ally):
+            return self._hostile_kind(r.faction, o)
+        ours, theirs = r.side or (r.owner if r.faction == PLAYER else 0), TY.side(o)
+        return ours != theirs and (self.pvp or not (ours and theirs))
 
     def _muzzle(self, s: Ship, section: int) -> V.Vec:
         """Where a weapon in `section` fires from: the nose, or out on the
@@ -5029,7 +5154,8 @@ class Sim:
             if targets is not None:
                 candidates = targets.query(r, V.length(step) + max_radius + r.spec.fuse)
             for o in candidates:
-                if (o.id == r.owner or not self._hostile_kind(r.faction, o)
+                if (o.id == r.owner or not self._round_meets(r, o)
+                        or o.kind == STARBASE and r.faction == HOSTILE and r.target != o.id
                         or not o.in_space or not self.near(r, o.sx, o.sy)):
                     continue
                 # in the rocket's frame: segment 0 -> step against the ship
@@ -5065,6 +5191,8 @@ class Sim:
         fraction; `jolt` then goes straight into the struck section's
         modules (a disruptor). `weapon`: what fired it (fight statistics)."""
         if not target.in_space:
+            return None
+        if attacker != target.id and self.treaties.spared(target, attacker):
             return None
         if attacker != target.id and self._no_combat(target, attacker):
             if attacker in self.players and \
@@ -5119,17 +5247,22 @@ class Sim:
         them; a player remembers who shot at them (CONTACTS shows them as
         hostile for a while)."""
         a = self.ships.get(attacker)
-        if a is None or not a.is_player or attacker == target.id:
+        if a is None or not TY.side(a) or attacker == target.id:
             return
-        if target.is_player:
-            st = self.players.get(target.id)
+        if TY.side(target):
+            st = self.players.get(TY.side(target))
             if st is not None:
                 st.attacked_by[attacker] = self.ticks
             return
+        if a.ally:                           # what an ally does its pilot answers for
+            attacker = a.ally
+            if (a := self.ships.get(attacker)) is None:
+                return
         if target.kind != HOSTILE:
             return
+        self.treaties.provoked(attacker, target)
         for v in self.ships.values():
-            if v.kind == HOSTILE and not v.destroyed and attacker not in v.hostile and (
+            if v.kind == HOSTILE and not v.destroyed and not v.ally and attacker not in v.hostile and (
                     v is target or (self.near(v, target.sx, target.sy)
                                     and self.dist(v, target) <= VEX_CALL_R)):
                 self._vex_turn_hostile(v, a)
@@ -5156,6 +5289,9 @@ class Sim:
             self._destroy(target, attacker or 0)
 
     def _destroy(self, target: Ship, killer: int) -> None:
+        by = self.ships.get(killer)
+        if by is not None and by.ally:       # an ally's kills are its pilot's
+            killer = by.ally
         self._effect(target.sx, target.sy, target.pos, FX.DEATH,
                      target.radius * DEATH_SCALE, vel=target.seen_vel, victim=target.id, by=killer,
                      wake=target.wake)
@@ -5201,6 +5337,9 @@ class Sim:
         for s in self.ships.values():
             if s.target == target.id:
                 s.target = 0
+        if target.ally:
+            self.treaties.lost(target)
+            return
         if target.practice:
             if target.owner in self.players:
                 self._end_practice(target.owner, "won")
@@ -5221,7 +5360,7 @@ class Sim:
             self.vex_timers.setdefault(key, VEX_RESPAWN_TICKS)
             # one down: the post may call another in (at the smaller count's odds)
             self.reinforce.setdefault(target.garrison, self.ticks + VEX_REINFORCE_TICKS)
-        if killer in self.players:
+        if killer in self.players and not target.unpaid:
             amount = round((BOUNTY + self.rng.randint(-BOUNTY_SPREAD, BOUNTY_SPREAD)) * target.level
                            * ring_pay(target.sx, target.sy))
             got = self._salvage(killer, target.level)
@@ -5237,8 +5376,14 @@ class Sim:
         self.boss_back[boss.key] = self.ticks + BOSS_RESPAWN_TICKS
         self._boss_feat(v, killer)
         st = self.players.get(killer)
-        if st is None:
-            return
+        if st is not None:
+            self.news.post(f"{st.name} destroyed the {boss.name} in sector {v.sx},{v.sy}.", "boss")
+            self._boss_spoils(v, killer, st)
+        if boss.key == RE.KEY:
+            self.endgame.relic_fell(st.name if st is not None else "")
+
+    def _boss_spoils(self, v: Ship, killer: int, st: PlayerState) -> None:
+        boss = v.boss
         s = self.ships.get(killer)
         got = []
         if s is not None:
@@ -5308,7 +5453,8 @@ class Sim:
                     if (sx, sy, g.body) not in self.posts and g.count:
                         posts[(sx, sy, g.body)] = 1
         posts = {g: n for g, n in posts.items()
-                 if self.galaxy.sector(g[0], g[1]).bodies[g[2]].name not in MISSION_EXCLUDE}
+                 if self.galaxy.sector(g[0], g[1]).bodies[g[2]].name not in MISSION_EXCLUDE
+                 and TY.land_key(g[0], g[1]) not in s.peace}
         if not posts:
             st.mission = None
             st.mission_retry = MISSION_RETRY_TICKS
@@ -5371,7 +5517,7 @@ class Sim:
 
 def ring_pay(sx: int, sy: int) -> float:
     """x what a fight won in sector (sx, sy) pays at home."""
-    return 1.0 + RING_PAY * min(ring_of(sx, sy), MAX_RINGS)
+    return 1.0 + RING_PAY * min(ring_of(sx, sy), FINAL_RING)
 
 
 def patrol_pay(earned: float, sx: int, sy: int) -> int:

@@ -264,6 +264,27 @@ def _tex_verdant(g: Grid, seed: int) -> np.ndarray:         # violet flora, teal
     return col * (1 - cloud[..., None]) + 235 * cloud[..., None]
 
 
+def _tex_relic(g: Grid, seed: int) -> np.ndarray:           # a machine: plates, lit seams
+    d = g.d
+    rows, cols = 14, 28
+    v, u = g.lat / math.pi * rows, g.lon / math.tau * cols
+    v, u = v - v.min(), u - u.min()
+    iv = np.floor(v)
+    u = u + 0.5 * (iv % 2)
+    plate = np.sin(iv * 12.9898 + np.floor(u) % cols * 78.233 + seed % 97) * 43758.5453
+    plate = plate - np.floor(plate)
+    col = np.array((74, 78, 88)) * (0.65 + 0.7 * plate[..., None])
+    col = col * (0.75 + 0.5 * fbm(d * 6, seed, 4)[..., None])
+    fv, fu = v - np.floor(v), u - np.floor(u)
+    seam = (np.minimum(fv, 1 - fv) < 0.07) | (np.minimum(fu, 1 - fu) < 0.05)
+    col[seam] = col[seam] * 0.35
+    lit = seam & (fbm(d * 3 + 9, seed + 5, 4) > 0.55)
+    col[lit] = (70, 230, 210)
+    scar = ridged(d * 2.0, seed + 11, 4) > 0.93             # old wounds
+    col[scar] = (28, 24, 26)
+    return col
+
+
 @dataclass(frozen=True)
 class PlanetKind:
     name: str                                  # galaxy.SBody.look
@@ -285,6 +306,7 @@ PLANETS: dict[str, PlanetKind] = {k.name: k for k in (
     PlanetKind("gas_warm", _gas(True), (230, 210, 180), random=False),
     PlanetKind("gas_cool", _gas(False), (170, 210, 240), random=False),
     PlanetKind("gas_pale", _gas(True, pale=True), (240, 220, 170), random=False),
+    PlanetKind("relic", _tex_relic, None, random=False),
 )}
 PLANET_KINDS = tuple(k for k, v in PLANETS.items() if v.random)
 NAMED_KINDS = tuple(k for k, v in PLANETS.items() if not v.random)

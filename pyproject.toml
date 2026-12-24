@@ -22,7 +22,7 @@ expance-server = "expance_server.__main__:main"
 packages = ["expance_server"]
 
 [tool.setuptools.package-data]
-expance_server = ["site/*.html", "site/*.css", "site/*.js", "site/assets/*"]
+expance_server = ["site/*.html", "site/*.css", "site/*.js", "site/*.webmanifest", "site/assets/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

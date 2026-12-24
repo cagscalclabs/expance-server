@@ -94,6 +94,7 @@ draws.
 | Sensor array | 700 | 5 t | −2 | any | 12 | +1 ls contact range, +1 LONGSCAN radius; weapons reach 5 % further (below) |
 | Capacitor bank | 600 | 8 t | 0 | any | 15 | +60 PU stored power |
 | Cloaking device | 9,000 + blueprint | 12 t | −6 | any | 20 | hides the ship (see *Cloaking*) |
+| QI Drive | 24,000 + blueprint | 34 t | −4 | any | 26 | jumps to its course, anywhere on the map (see *The QI Drive*) |
 | Auto-repair | 6,500 | 8 t | −1 | any | 18 | mends damaged modules in flight (see *Auto-repair*); **sold only from ring 1 outward** |
 
 **Blueprint parts** (`ships.py BLUEPRINTS`) are in no shipyard until a
@@ -105,6 +106,8 @@ than the Warp drive's and shielding against a star; the Slipstream drive
 (30 t) has two coils round one core; the Solar pulse (13 t) is
 a beam laser's optics (11 t) and a light collector; the Cloaking device (12 t)
 is a field generator between a shield emitter (8 t) and a heavy shield (16 t).
+The QI Drive (34 t) is the heaviest part of all: a field ring that has to hold a
+whole ship, and the banks that fire it at once, over the Slipstream drive's 30 t.
 The Auto-repair (8 t) is a bench of manipulators and spare stock, as heavy as
 a shield emitter.
 
@@ -517,6 +520,20 @@ sensors (to lock, follow and shoot at, still not to see) until the next try.
   warp or docked.
 - The blueprint comes from the Umbra (below).
 
+### The QI Drive
+
+ACTION 16 ([alpha] on the sector chart or the galaxy map) puts the ship at the
+mark of its course at once, wherever on the map that is (`qi.py`): a body, a
+station, a sector's centre.
+
+- It lands at random within 1,000 km of the mark; its three Precision upgrades
+  make that 500, 200 and 50 km. Never inside a body.
+- A jump takes 300 PU out of the capacitor in one go. A stock ship stores far
+  less, so it needs about three upgraded capacitor banks too.
+- Guns have to have been cold for 3 s. A gravity well does not matter.
+- It is no engine: the ship still needs one.
+- The blueprint comes from the Relic's Custodian (below).
+
 ### Auto-repair
 
 `repair.py`. It mends damaged modules one at a time, the worst off first and
@@ -538,7 +555,7 @@ lock range of launchers. Bosses' own guns get none of it.
 
 ### Temporal charges
 
-A torpedo for enemies still to come (`temporal.py`); nobody carries one yet.
+The Time-shifters' torpedo (`temporal.py`, `endgame.py`).
 40 kinetic + 320 explosive, always. If it damaged modules, 25 % chance that one
 of the ship's upgrades goes back a level, for good (at most 3 a fight, never in
 practice). 3 % chance that the ship turns up 5 to 20 km away. Their bases, under
@@ -654,6 +671,42 @@ Umbra pays 12,000 cr (and 25 % more per ring, below), plates, the **Cloaking dev
 outward the **Slipstream drive** blueprint too (`void.DROP_RING`), and, once in
 each void sector, 5 stealth points. Then the sector is quiet for 30 min; left
 empty for 5 min, it starts over.
+
+**The Relic** (`relic.py`): one sector of ring 9 has a machine the size of a moon,
+and the last conventional boss. The **Relic Custodian** (the Corona's hull in
+durasteel: 3 disruptors, a beam laser, 2 plasma cannons, a torpedo tube, 3 heavy
+shields, a level-3 auto-repair; hull and heat × 11, damage + 20 %, both on top of
+the ring's) wakes 2 **Sentinels** when the fight starts and one more every 90 s, at
+most 3 at a time. While one flies, it feeds the Custodian 5 % of its shields a
+second, so they go first. It pays 40,000 cr × 3.25, the **QI Drive** blueprint and,
+once in a pilot's life, 2 combat points to all who damaged it. Its first end starts
+the invasion.
+
+**The Time-shifters** (`endgame.py`) hold 5 sectors of ring 10, which opens 7 days
+after the Custodian's end. (Growing older never opens it.)
+
+- Each has a **base**, a pilots' station with every slot full (2 fusion reactors, 3
+  heavy shields, 3 disruptors, 2 plasma cannons, capacitor, sensors), hull × 1.5. It
+  has 200,000 cr, half of it for whoever breaks it.
+- They swarm any pilot in such a sector: 10 s after they come in, and 45 s after the
+  last of a swarm is gone. One ship comes for certain, and each further one with 60 %,
+  up to as many as they have bases. Each is a raider's hull × 3 with a disruptor and
+  **temporal charges** (below).
+- 12 h after the ring opens, and every 6–12 h from then on, as many go for a pilots'
+  station, which everybody hears 15 min before. They reach ring 6, and one ring
+  further in for each station they have taken; never Home. After an hour they give up.
+  A station that falls is theirs in 30 min unless the raiders there are destroyed: a
+  base more (hull × 1, 60,000 cr), so more ships each time.
+- **Allies**: a pilot with a treaty (DESIGN.md, "The end of the map") has that sector's
+  boss along, as strong as it is as a foe: Champion, Corona, Custodian, or that void
+  sector's Umbra. One per treaty, and all of them fly. Enemies and bases shoot at them too.
+- With the first five bases gone the rest collapse and it is over: 3 combat points,
+  once, to everyone who damaged one.
+
+Simulated with fully upgraded Corvettes (5 fights each), the wins: Custodian
+0 of 5 with 1 or 2 ships, 2 with 3, 4 with 4; a base with its swarm 0 of 5 with 1
+or 2 ships, 1 with 3, 4 with 5. A bare station falls to 3–5 raiders in 10–20 min,
+one built like a base only to 4 or 5.
 
 **Ghosts** (`wake.py`) live in the space between two sectors, within 1,000 ls of
 the border. A ship that crosses it at warp, however fast, has a 25 % chance of

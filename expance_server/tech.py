@@ -82,6 +82,7 @@ class StatId(IntEnum):
     CLOAK = 17        # a cloaking device: harder for sensors to find (paid in stealth points)
     ECONOMY = 18      # a fusion reactor: more out of a kilogram of gas, and of the radiation (gas.py)
     REPAIR = 19       # an auto-repair module: points a second (repair.py)
+    PRECISION = 20    # a QI Drive: how near its mark it lands (qi.py)
 
 
 @dataclass(frozen=True)
@@ -133,6 +134,7 @@ STATS: dict[int, StatSpec] = {s.id: s for s in (
     StatSpec(StatId.ECONOMY, "Efficiency", 0.10, "mul"),
     StatSpec(StatId.WARP, "Max warp", 0.0, "steps", steps=WARP_STEPS),
     StatSpec(StatId.REPAIR, "Repair rate", 0.0, "steps", steps=(0.5, 0.5, 1.0)),   # 1 to 3 points/s
+    StatSpec(StatId.PRECISION, "Precision", 0.0, "steps", steps=(-500e3, -300e3, -150e3)),   # 1000 to 50 km
 )}
 def max_level(stat: int, base: bool = False, extra: int = 0) -> int:
     """How many levels `stat` takes on a ship (or, base, a station), with
@@ -411,6 +413,20 @@ class Cloak(Tech):
 
 
 @dataclass(frozen=True)
+class Interposer(Tech):
+    radius: float                       # m from its mark: where it lands (qi.py)
+    energy: float                       # PU a jump, all at once from the capacitor
+    BOOST: ClassVar = {StatId.PRECISION: (("radius",), False)}
+
+    @property
+    def base_upgrades(self):
+        return ()                       # (a station stays where it is)
+
+    def lines(self):
+        return [("Lands", f"in {self.radius / 1000:.0f} km"), ("Jump", f"{self.energy:.0f} PU")]
+
+
+@dataclass(frozen=True)
 class Capacitor(Tech):
     charge: float                       # PU stored
     BOOST: ClassVar = {StatId.CAPACITY: (("charge",), False)}
@@ -555,7 +571,7 @@ def aimed(t, k: float):
 
 
 __all__ = ["ArmorPlate", "AutoRepair", "AIM_MAX", "aimed", "Bridge", "Capacitor", "Cloak", "POINT_STATS", "Drive", "ENERGY_FAMILIES", "Emitter",
-           "FAMILY_NAMES", "Family", "Fit", "Generator", "Hold", "Launcher", "Munition",
+           "FAMILY_NAMES", "Family", "Fit", "Generator", "Hold", "Interposer", "Launcher", "Munition",
            "PROJECTILE_FAMILIES", "Radiator", "Rcs", "STATS", "Sensor", "Shield", "StatId",
            "StatSpec", "Tech", "Mount", "boosted", "upgrade_cost", "upgrade_seconds", "max_level",
            "level_limit", "ADVANCED_RANKS", "LEVELS_PER_RANK", "DEFENSE", "COMBAT",

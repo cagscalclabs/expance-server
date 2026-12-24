@@ -58,6 +58,7 @@ class SpriteCache:
         self.keys_of: dict[int, set[Hashable]] = {}
         self.objs_of: dict[int, set[Hashable]] = {}
         self.frame = 0
+        self.hull_light = None               # (glow.hull_lamp's: how the pilot's own ship was last lit)
         self.sent = 0
         self.used: set[int] = set()
         self.out: list[P.Message] = []

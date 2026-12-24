@@ -14,21 +14,31 @@ network address and in total on the website (webchat.py). Every line is logged
 The website only ever sees pilots' lines, never where they are: a bubble
 is drawn at the pilot's marker on the map, which runs DELAY seconds behind
 the game (webmap.py).
+
+What was said lately is kept over a restart (chat.json), for the pilots' PDA
+(pda.py) and the map page's History.
 """
 from __future__ import annotations
 
 import json
+import logging
 import time
 from collections import deque
+from pathlib import Path
 
 from . import protocol as P
+from .store import _write
+
+log = logging.getLogger("expance.chat")
 
 PILOT_BURST = 3           # a pilot's chat: lines at once ...
 PILOT_RATE = 0.5          # ... then one every 2 s
 FEED_KEEP = 40            # lines the website's feed holds
 FEED_AGE = 120.0          # s a line stays in the feed
-HISTORY_KEEP = 200        # lines the history holds (pilots' and the website's)
-HISTORY_AGE = 6 * 3600.0  # s a line stays in it (and it starts empty with the server)
+HISTORY_KEEP = 200        # lines the map page's history shows (pilots' and the website's)
+HISTORY_AGE = 6 * 3600.0  # s a line stays in it
+LOG_KEEP = 500            # lines kept in all, for the PDA ...
+LOG_AGE = 7 * 86400.0     # ... and for how long (s)
 WEB_NAME = "WEB"
 
 
@@ -60,11 +70,34 @@ class ChatFeed:
     """The pilots' latest lines, for the World Map page (bubbles at their
     markers), and the history of everything said (the page's History)."""
 
-    def __init__(self, clock=time.time) -> None:
+    def __init__(self, clock=time.time, path: str | None = None) -> None:
         self.clock = clock
+        self.path = Path(path) if path else None      # chat.json (None: memory only)
+        self.dirty = False
         self.lines: deque[dict] = deque(maxlen=FEED_KEEP)
-        self.history: deque[dict] = deque(maxlen=HISTORY_KEEP)
+        self.history: deque[dict] = deque(maxlen=LOG_KEEP)
         self.next_id = 1
+        if self.path and self.path.is_file():
+            try:
+                raw = json.loads(self.path.read_text())
+                got = [{"id": int(x["id"]), "t": float(x["t"]), "from": str(x["from"]),
+                        "text": str(x["text"]), "web": bool(x["web"])} for x in raw["lines"]]
+                self.next_id = int(raw["next"])
+                self.history.extend(got)
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                log.error("could not read %s: %s. The chat starts afresh", self.path, e)
+
+    def save(self) -> None:
+        """Now and then (GameServer.save_stations), not at every line."""
+        if self.path is None or not self.dirty:
+            return
+        self.dirty = False
+        _write(self.path, json.dumps({"v": 1, "next": self.next_id, "lines": self.since()}), ".chat-")
+
+    def since(self, after: int = 0) -> list[dict]:
+        """Everything said since line `after`, oldest first."""
+        now = self.clock()
+        return [x for x in self.history if x["id"] > after and now - x["t"] < LOG_AGE]
 
     def add(self, sender: str, text: str, web: bool = False) -> None:
         """A line said: a pilot's goes to the feed too, the website's
@@ -72,13 +105,14 @@ class ChatFeed:
         line = {"id": self.next_id, "t": round(self.clock(), 1), "from": sender, "text": text}
         self.next_id += 1
         self.history.append({**line, "web": web})
+        self.dirty = True
         if not web:
             self.lines.append(line)
 
     def history_body(self, enabled: bool = True) -> bytes:
         """The history (HISTORY_AGE), oldest first."""
         now = self.clock()
-        lines = [x for x in self.history if now - x["t"] < HISTORY_AGE]
+        lines = [x for x in self.history if now - x["t"] < HISTORY_AGE][-HISTORY_KEEP:]
         return json.dumps({"enabled": enabled, "last": self.next_id - 1, "lines": lines},
                           separators=(",", ":")).encode()
 

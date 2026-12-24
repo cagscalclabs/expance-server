@@ -11,7 +11,8 @@ key: {item: count}} (items left at stations), "unlocked": [part id] (blueprints
 redeemed at the pilot's own station), "blueprints": [part id] (aboard, not redeemed yet),
 "kept": [[part, alloy, [[stat, level]]]] (improved modules off the ship: ships.Kept),
 "points": {"diplomacy" | "combat" | "stealth": int}, "feats": [str] (what gave a
-point that can be earned once only), "callsign": str (account records)}.
+point that can be earned once only), "treaties": {"x,y": {"boss": str, "back": unix
+time}} (whom they have won over: treaty.py), "callsign": str (account records)}.
 Pre-1.3 files stored the design itself as the record; those still load
 (with the starting credits).
 """
@@ -20,6 +21,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -158,11 +160,23 @@ class PilotStore:
         raw = self._record(name).get("feats")
         return {f for f in raw if isinstance(f, str)} if isinstance(raw, list) else set()
 
+    def treaties(self, name: str) -> dict[str, dict]:
+        """Whom the pilot has won over (treaty.py): {sector: {"boss", "back"}}."""
+        raw = self._record(name).get("treaties")
+        out: dict[str, dict] = {}
+        for k, v in raw.items() if isinstance(raw, dict) else ():
+            if re.fullmatch(r"\d{1,3},\d{1,3}", k) and isinstance(v, dict) \
+                    and v.get("boss") in ("champion", "corona", "relic", "void"):
+                back = v.get("back", 0.0)
+                out[k] = {"boss": v["boss"], "back": float(back) if isinstance(back, (int, float)) else 0.0}
+        return out
+
     def put(self, name: str, design: Design | None = None, credits: int | None = None,
             cargo: dict[int, int] | None = None, missions: int | None = None,
             stored: dict[str, dict[int, int]] | None = None, unlocked=None,
             blueprints=None, points: dict[str, int] | None = None, feats=None,
-            ship: dict | None | bool = False, kept=None, advanced=None, charted=None) -> None:
+            ship: dict | None | bool = False, kept=None, advanced=None, charted=None,
+            treaties: dict[str, dict] | None = None) -> None:
         """Save what is given, in one write. `ship`: as put_ship() (False:
         leave it as it is)."""
         rec = dict(self._record(name))
@@ -176,6 +190,8 @@ class PilotStore:
             rec["feats"] = sorted(feats)
         if advanced is not None:
             rec["advanced"] = {k: int(v) for k, v in sorted(advanced.items())}
+        if treaties is not None:
+            rec["treaties"] = {k: dict(v) for k, v in sorted(treaties.items())}
         if charted is not None:
             rec["charted"] = sorted([sx, sy] for sx, sy in charted)
         if kept is not None:

@@ -26,7 +26,7 @@ from enum import IntEnum
 from . import actions as A
 from .clock import fticks, ticks
 from .tech import (ArmorPlate, AutoRepair, Bridge, Capacitor, Cloak, Drive, Emitter, Family, Fit, Generator, Hold,
-                   Launcher, Munition, Radiator, Rcs, Sensor, Shield, StatId, STATS, Tech,
+                   Interposer, Launcher, Munition, Radiator, Rcs, Sensor, Shield, StatId, STATS, Tech,
                    level_limit, stack_warp)
 
 ARC = A.WEAPON_ARC   # every weapon's half-angle (dorsal/ventral mounts see wider: A.mount_arc)
@@ -120,6 +120,7 @@ class PartId(IntEnum):
     CLOAK = 27           # (from a blueprint too)
     SLIPSTREAM = 28      # (and this)
     AUTO_REPAIR = 29     # sold only from ring 1 outward (OUTER_PARTS)
+    QI_DRIVE = 30        # (from a blueprint: the Relic's)
 
 
 class ItemId(IntEnum):
@@ -249,6 +250,10 @@ PARTS: dict[int, Part] = {p.id: p for p in (
     # capacitor bank or a shield emitter (8 t). Its power is what it uses while it mends
     Part(P_.AUTO_REPAIR, "Auto-repair", "REPR", Cat.UTILITY, 6500, 8, -1.0, ALL, 18,
          "Mends modules. Sold in ring 1+", AutoRepair(1.0)),
+    # Quantum Interposition: the Relic's own way of being elsewhere. Superconducting rings
+    # and their cryostats: heavier than any warp coil (the Slipstream's two: 30 t)
+    Part(P_.QI_DRIVE, "QI Drive", "QI", Cat.UTILITY, 24000, 34, -4.0, ALL, 26,
+         "Be anywhere on the map. 300 PU", Interposer(1_000e3, 300.0)),
 )}
 del P_, L, PL, DS, SL
 
@@ -257,7 +262,7 @@ del P_, L, PL, DS, SL
 # for everyone (Sim.redeem_blueprint)
 BLUEPRINT_PAY = 10_000       # cr for sharing one at a Waypoint (and a diplomacy point)
 BLUEPRINTS = frozenset({PartId.ADVANCED_DRIVE, PartId.CORONA_DRIVE, PartId.SOLAR_PULSE,
-                        PartId.CLOAK, PartId.SLIPSTREAM})
+                        PartId.CLOAK, PartId.SLIPSTREAM, PartId.QI_DRIVE})
 
 
 # parts only stations this many rings out sell (session.handle_design): bought there, they
@@ -881,6 +886,19 @@ UMBRA_DESIGN = _armed(_d(
     (P.FUSION_REACTOR, P.FUSION_REACTOR)), 2) \
     .with_level(Section.DORSAL, 2, StatId.REPAIR, 3) \
     .with_level(Section.PORT, 1, StatId.CLOAK, 3).with_level(Section.STARBOARD, 1, StatId.RANGE, 3)
+# the Relic's (relic.py): its Custodian, shielded on both sides with guns all round, and the
+# Sentinels that feed those shields
+CUSTODIAN_DESIGN = _armed(dataclasses.replace(
+    _d(FrameId.VEX_CORONA, (P.DISRUPTOR, P.BEAM_LASER, P.TORPEDO_TUBE, P.HEAVY_SHIELD),
+       (P.FUSION_DRIVE, P.FUSION_DRIVE, P.DISRUPTOR),
+       (P.HEAVY_SHIELD, P.PLASMA_CANNON, P.RADIATOR), (P.HEAVY_SHIELD, P.PLASMA_CANNON, P.RADIATOR),
+       (P.BRIDGE, P.DISRUPTOR, P.AUTO_REPAIR), (P.FUSION_REACTOR, P.FUSION_REACTOR)),
+    hull_alloy=Alloy.DURASTEEL), 3).with_level(Section.DORSAL, 2, StatId.REPAIR, 3)
+SENTINEL_DESIGN = _d(FrameId.VEX_RAIDER, (P.BEAM_LASER, P.LASER), (P.FUSION_DRIVE, P.RADIATOR),
+                     (P.SHIELD,), (P.RCS,), (P.BRIDGE,), (P.FUSION_REACTOR,))
+# the Time-shifters' ship (endgame.py): its tube holds temporal charges
+SHIFTER_DESIGN = _d(FrameId.VEX_RAIDER, (P.DISRUPTOR, P.TORPEDO_TUBE), (P.FUSION_DRIVE, P.RADIATOR),
+                    (P.SHIELD,), (P.RCS,), (P.BRIDGE,), (P.FUSION_REACTOR,))
 del P
 
 

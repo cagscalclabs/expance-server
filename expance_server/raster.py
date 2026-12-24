@@ -367,6 +367,18 @@ DIFFUSE = 0.95
 SHININESS = 24.0
 
 
+def lamp(direction, key=(DIFFUSE,) * 3, fill=(AMBIENT,) * 3) -> np.ndarray:
+    """A light, as the mesh rasterisers take it (3 x 3): the unit vector toward it
+    in camera space, how much of a surface's r, g, b it lights when it faces it,
+    and how much shows anyway."""
+    return np.array((direction, key, fill), np.float64)
+
+
+def _lamp(light) -> np.ndarray:
+    light = np.asarray(light, np.float64)
+    return light if light.ndim == 2 else lamp(light)       # (just a direction: plain white)
+
+
 def _half_vector(light: np.ndarray) -> np.ndarray:
     hv = light + np.array([0.0, 0.0, -1.0], np.float32)
     return hv / max(np.linalg.norm(hv), 1e-6)
@@ -375,12 +387,13 @@ def _half_vector(light: np.ndarray) -> np.ndarray:
 def shade(base: np.ndarray, n: np.ndarray, light: np.ndarray, spec: float, emit: float,
           hv: np.ndarray | None = None) -> np.ndarray:
     """Lit colour for unit normals n (..., 3) in camera space (z into the
-    screen), light = unit vector toward the light."""
+    screen), light = unit vector toward the light, or a lamp()."""
+    light, key, fill = _lamp(light).astype(np.float32)
     lam = np.clip((n * light).sum(-1), 0.0, 1.0)
     if hv is None:
         hv = _half_vector(light)
     sp = np.clip((n * hv).sum(-1), 0.0, 1.0) ** SHININESS * spec * 255.0
-    lit = base * (AMBIENT + DIFFUSE * lam)[..., None] + sp[..., None]
+    lit = base * (fill + key * lam[..., None]) + sp[..., None] * (key / DIFFUSE)
     if emit:
         lit = lit * (1.0 - emit) + base * emit
     return lit
@@ -438,8 +451,8 @@ class MeshBatch:
         np.subtract(px, gx, out=projected[:, 0])
         np.subtract(py, gy, out=projected[:, 1])
         projected[:, 2] = zs
-        lv = np.asarray(light, np.float64)
-        hv = lv + np.array([0.0, 0.0, -1.0])
+        lv = _lamp(light)
+        hv = lv[0] + np.array([0.0, 0.0, -1.0])
         hv /= max(float(np.linalg.norm(hv)), 1e-6)
         offset = self.width
         self.gpu.indexed_mesh(key, fa.idx, materials, fa.indices[shown], normals,
@@ -488,6 +501,7 @@ def mesh_rgba(tris: list, lines: list, light: np.ndarray, view_w: int, view_h: i
     lighting every sample from its interpolated normal (smooth shading
     within creases, flat across them).
 
+    light: a lamp(), or a direction
     tris:  ((x, y, z) x 3 screen pixels + depth, (n) x 3 camera-space unit
             normals, Material)
     lines: ((x, y, z) x 2, rgb), drawn over the faces they lie on
@@ -516,8 +530,8 @@ def mesh_rgba(tris: list, lines: list, light: np.ndarray, view_w: int, view_h: i
         tn = np.array([t[1] for t in tris], np.float64).reshape(T, 3, 3)
         tm = np.array([(*t[2].rgb, t[2].spec, t[2].emit) for t in tris],
                       np.float64).reshape(T, 5)
-        lv = np.asarray(light, np.float64)
-        hv = lv + np.array([0.0, 0.0, -1.0])
+        lv = _lamp(light)
+        hv = lv[0] + np.array([0.0, 0.0, -1.0])
         hv = hv / max(float(np.linalg.norm(hv)), 1e-6)
         if gpu is not None:
             pts, pcol = _line_samples(lines, grid, W, H)
@@ -533,7 +547,7 @@ def mesh_rgba(tris: list, lines: list, light: np.ndarray, view_w: int, view_h: i
 
     if tris:
         # The camera, light and pixel centres are constant across the mesh.
-        hv = _half_vector(light)
+        hv = _half_vector(_lamp(light)[0].astype(np.float32))
         centres = np.arange(max(W, H), dtype=np.float32) + 0.5
     for (pa, pb, pc), (na, nb, nc), mat in tris:
         a, b, c = grid(pa), grid(pb), grid(pc)

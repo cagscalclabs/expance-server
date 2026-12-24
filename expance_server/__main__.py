@@ -13,7 +13,7 @@ import urllib.parse
 from . import __version__
 from . import nightly as N
 from . import web as W
-from .commands import RESTART_TEXT, parse_admins
+from .commands import parse_admins
 from .battles import DEFAULT_QUOTA, FILM_BACKENDS
 from .galaxy import WORLDS
 from .growth import parse_schedule, size
@@ -34,6 +34,10 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
     def dflt(name: str, default):
         v = env.get("EXPANCE_" + name)
         return default if v is None or v == "" else v
+
+    # On CagsCalcLabs hosting only the platform's own proxy reaches the website,
+    # and it always writes X-Real-IP itself: no setting needed there.
+    hosted = bool(env.get("CCL_APP_ID"))
 
     p = argparse.ArgumentParser(prog="expance-server", description="ExpanCE game server",
                                 epilog="Flags may also be set as EXPANCE_<FLAG> environment "
@@ -98,11 +102,12 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
     w.add_argument("--web-chat", choices=("on", "off"), default=dflt("WEB_CHAT", "on"),
                    help="let World Map visitors post to the game's chat as WEB (default on; "
                         "pilots' lines still show on the map when off)")
-    w.add_argument("--trusted-proxies", default=dflt("TRUSTED_PROXIES", ""),
+    w.add_argument("--trusted-proxies", default=dflt("TRUSTED_PROXIES", "private" if hosted else ""),
                    help="who may name the visitor's address in an X-Real-IP header: the "
                         "addresses or networks (a.b.c.d/n) of the proxies in front of the "
                         "website, separated by commas, or 'private' for any private address. "
-                        "Default: nobody, so behind a proxy all visitors look like one")
+                        "Default: private on CagsCalcLabs hosting; elsewhere nobody, so "
+                        "behind a proxy all visitors look like one")
     w.add_argument("--gallery-url", default=dflt("GALLERY_URL", W.GALLERY_URL),
                    help="imgs.json listing the home page's gallery images (they must be on "
                         f"{W.MEDIA}); empty: keep the page's built-in image")
@@ -244,7 +249,7 @@ async def amain(args: argparse.Namespace) -> bool:
                                  world_map=feed.body, films=server.film_library,
                                  chat_post=server.web_talk.post,
                                  chat_name=server.web_talk.name,
-                                 chat_feed=server.chat_json,
+                                 chat_feed=server.chat_json, pda=server.pda,
                                  gallery=(lambda: gallery.images) if gallery else None),
                           args.proxies)
         hport = await web.start(args.host, args.http_port)
@@ -268,7 +273,7 @@ async def amain(args: argparse.Namespace) -> bool:
             due.result()
             work = asyncio.create_task(N.work(server))
         else:
-            work = asyncio.create_task(N.work(server, 0, RESTART_TEXT))
+            work = asyncio.create_task(N.work(server, 0, server.restart_text))
         await asyncio.wait({stopped, work}, return_when=asyncio.FIRST_COMPLETED)
         again = not stop.is_set()
         if not again and server.films is not None:       # told to stop meanwhile

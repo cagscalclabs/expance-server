@@ -58,6 +58,7 @@ class DeviceCode:
     verification_uri: str
     expires_in: int
     interval: int
+    verification_uri_complete: str = ""    # with the code in it, if the provider has one
 
 
 @dataclass
@@ -185,7 +186,8 @@ class OidcClient:
         try:
             dc = DeviceCode(str(doc["device_code"]), str(doc["user_code"]),
                             str(doc["verification_uri"]), int(doc["expires_in"]),
-                            int(doc.get("interval", 5)))
+                            int(doc.get("interval", 5)),
+                            str(doc.get("verification_uri_complete") or ""))
         except (KeyError, TypeError, ValueError):
             raise LoginError("The login service sent an invalid answer.") from None
         dc.expires_in = max(30, min(dc.expires_in, 1800))

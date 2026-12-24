@@ -32,12 +32,14 @@ them acts on the row now at that index, which is the same kind of thing).
 """
 from __future__ import annotations
 
+import textwrap
 from dataclasses import dataclass, field
 
 from . import advanced as AD
 from . import gas as GA
 from . import protocol as P
 from . import stations as SN
+from . import treaty as TY
 from .protocol import PanelId, PanelKey
 from .ships import (BLUEPRINT_PAY, ITEMS, MODULE_ITEM, PARTS, PRACTICE_ITEM, STATION_MODULES, ItemCat, ItemId,
                     cargo_kg, fit_module)
@@ -147,6 +149,7 @@ def op(sim, pid: int, msg: P.PanelOp) -> P.Panel | None:
     key = msg.key
     if key == PanelKey.CLOSE:
         ui.panel = PanelId.NONE
+        sim.treaties.closed(pid)
         return None
     if key == PanelKey.OPEN:
         if msg.panel not in (PanelId.STATION, PanelId.CARGO, PanelId.SPACE):
@@ -846,6 +849,8 @@ def space_panel(sim, s, note: str = "", show: bool = True) -> P.Panel:
     st = sim.players[pid]
     ui = _ui(sim, pid)
     ui.panel, ui.tab = PanelId.SPACE, 0
+    if (t := sim.treaties.hailed(pid)) is not None:
+        return hail_panel(sim, t, st, ui, note, show)
     rows = _rows_space(sim, s, st)
     ui.sel = _selectable(rows, ui.sel, 1)
     cap = sim.hold_capacity(s)
@@ -856,6 +861,47 @@ def space_panel(sim, s, note: str = "", show: bool = True) -> P.Panel:
                    [P.PanelRow(r.flags, r.cells[:P.PANEL_CELL]) for r in rows[:WINDOW]],
                    rows[ui.sel].detail[:104] if rows else "",
                    note[:52], "[enter] choose  [clear] back")
+
+
+def _hail_rows(t, st) -> list[Row]:
+    """What the boss says (treaty.py), and what the pilot may do."""
+    rows = [Row(HEAD, line) for line in textwrap.wrap(t.pages[t.page], TY.COLUMNS)]
+    if t.state == TY.HAIL:
+        n = st.points["diplomacy"]
+        rows += [Row(HEAD, ""),
+                 Row(0 if n else DIM, f"{TY.OFFER} (1 diplomacy point)", ("peace",),
+                     f"You have {n}. They are allies for good,|and their leader flies with you."),
+                 Row(0, "Not now", ("no",), "They let you go. They may ask again.")]
+    elif t.page < len(t.pages) - 1:
+        rows += [Row(HEAD, ""), Row(GOOD, "Go on", ("on",))]
+    return rows
+
+
+def hail_panel(sim, t, st, ui, note: str = "", show: bool = True) -> P.Panel:
+    rows = _hail_rows(t, st)
+    ui.sel = _selectable(rows, ui.sel, 1)
+    last = t.state == TY.TALK and t.page == len(t.pages) - 1
+    return P.Panel(PanelId.SPACE, 0, ["Hail"], ui.sel, P.PANEL_SEL | (P.PANEL_SHOW if show else 0),
+                   t.boss.name[:26], "", "", [0], "", len(rows), 0,
+                   [P.PanelRow(r.flags, r.cells[:P.PANEL_CELL]) for r in rows[:WINDOW]],
+                   rows[ui.sel].detail[:104], note[:52], "[clear] end" if last else "[enter] choose  [clear] back")
+
+
+def _hail_op(sim, s, st, ui, t, msg: P.PanelOp) -> P.Panel:
+    rows = _hail_rows(t, st)
+    ui.sel = _selectable(rows, min(msg.row, len(rows) - 1), 1 if msg.row >= ui.sel else -1)
+    act, note = rows[ui.sel].act, ""
+    if msg.key == PanelKey.ENTER and act:
+        if act == ("peace",):
+            note = sim.treaties.accept(s.id)
+        elif act == ("on",):
+            sim.treaties.turn(s.id)
+        else:
+            sim.treaties.decline(s.id)
+            return P.Panel(PanelId.SPACE, 0, ["Hail"], 0, P.PANEL_SEL, t.boss.name[:26], "", "", [0], "", 1, 0,
+                           [P.PanelRow(HEAD, "The channel is closed.")], "", "", "[clear] back")
+        ui.sel = 0
+    return space_panel(sim, s, note, show=False)
 
 
 def _rows_space(sim, s, st) -> list[Row]:
@@ -946,6 +992,8 @@ def space_op(sim, pid: int, msg: P.PanelOp) -> P.Panel | None:
     st = sim.players.get(pid)
     if s is None or st is None:
         return None
+    if (t := sim.treaties.hailed(pid)) is not None:
+        return _hail_op(sim, s, st, _ui(sim, pid), t, msg)
     rows = _rows_space(sim, s, st)
     if not rows:
         return space_panel(sim, s, show=False)

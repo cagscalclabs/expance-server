@@ -1,0 +1,16 @@
+{
+  "id": "/pda",
+  "name": "ExpanCE PDA",
+  "short_name": "ExpanCE",
+  "description": "Chat, private messages and alerts from ExpanCE.",
+  "start_url": "/pda",
+  "scope": "/pda",
+  "display": "standalone",
+  "background_color": "#000000",
+  "theme_color": "#05090f",
+  "icons": [
+    {"src": "/assets/pda-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any"},
+    {"src": "/assets/pda-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any"},
+    {"src": "/assets/pda-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}

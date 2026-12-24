@@ -11,7 +11,7 @@
 <div class="universe" aria-hidden="true"></div>
 <header class="topbar"><nav class="shell nav" aria-label="Main navigation">
   <a class="brand" href="/" aria-label="ExpanCE home"><span class="brand-icon" aria-hidden="true"></span><span><span class="brand-name">EXPAN<span>CE</span></span><span class="brand-sub">DEEP SPACE COMBAT & EXPLORATION</span></span></a>
-  <div class="navlinks"><a href="/map">World Map</a><a href="/help" aria-current="page">Help</a><a href="/legal">Legal</a></div>
+  <div class="navlinks"><a href="/map">World Map</a><a href="/pda">PDA</a><a href="/help" aria-current="page">Help</a><a href="/legal">Legal</a></div>
 </nav></header>
 <main class="shell page" id="top">
   <div class="page-head">
@@ -92,8 +92,10 @@
           <ol>
             <li><a href="#blueprints">Bosses and blueprints</a></li>
             <li><a href="#points">Points</a></li>
+            <li><a href="#invasion">The Relic and the invasion</a></li>
           </ol></li>
         <li><a href="#stations">13. Your own station</a></li>
+        <li><a href="#pda">14. The PDA</a></li>
       </ol>
     </nav>
 
@@ -198,7 +200,7 @@
         <h3 id="controls-chat">Chat (<kbd>ln</kbd>)</h3>
         <p>The chat window opens over the instruments while your ship flies on: it keeps its course and speed, and the steering keys type instead. Letters are the keys' green labels and <kbd>0</kbd> is a space. <kbd>alpha</kbd> switches between capitals, small letters and 123 (digits and punctuation: <kbd>sto→</kbd> !, <kbd>x²</kbd> ?, <kbd>x⁻¹</kbd> ', <kbd>,</kbd> <kbd>(</kbd> <kbd>)</kbd> <kbd>.</kbd> and the operators). <kbd>del</kbd> erases, <kbd>enter</kbd> sends the line and closes the window, <kbd>clear</kbd> empties it (or closes the window, keeping a line you did not send). A line holds 64 characters, and you can send one every 2 seconds.</p>
         <p>Lines from other pilots appear at the top of the screen in pink, after their callsign in cyan; lines from visitors to the World Map page come as <strong>WEB</strong>, or the handle they chose, in green. Your own lines go to the World Map page too, shown in a bubble by your ship on the system chart (which, like the ships, is two minutes behind). Be kind: everything said in chat is public and logged by the server.</p>
-        <p>A line that starts with <strong>/</strong> (the <kbd>÷</kbd> key, in 123) is a command, and only you see the answer: <strong>/who</strong> lists the pilots online, <strong>/msg</strong> <em>callsign text</em> sends a private message to one of them, <strong>/id</strong> tells your account id, and <strong>/help</strong> lists the commands.</p>
+        <p>A line that starts with <strong>/</strong> (the <kbd>÷</kbd> key, in 123) is a command, and only you see the answer: <strong>/who</strong> lists the pilots online, <strong>/msg</strong> <em>callsign text</em> sends a private message to a pilot (one who is away gets it later), <strong>/id</strong> tells your account id, and <strong>/help</strong> lists the commands.</p>
 
         <h3 id="controls-power">Power</h3>
         <p><kbd>▲</kbd> <kbd>▼</kbd> pick a system, <kbd>+</kbd> <kbd>−</kbd> set its level from 0 to 10 (life support is fixed), <kbd>enter</kbd> everything to 10, <kbd>÷</kbd> all stop, <kbd>graph</kbd> the map, <kbd>trace</kbd> or <kbd>clear</kbd> back to flight.</p>
@@ -487,6 +489,7 @@
           <li>The <strong>Vex Champion</strong> waits at Pluto with beam lasers, a light shield and a single torpedo. It carries the blueprint for the <strong>Advanced drive</strong> (warp 4, up to 5.75 upgraded).</li>
           <li>The <strong>Vex Corona</strong> hunts near the Sun with solar pulses and heavy shields. Its pulses are mostly heat and get stronger the closer to the Sun you are, and while you fight within 8 km of it, it draws you both sunward. Fit good <strong>radiators</strong>, finish it quickly, or break away: get more than 8 km clear, or warp out. It carries the blueprints for the <strong>Corona drive</strong> (warp 7, up to 8.75 upgraded) and the <strong>solar pulse</strong>.</li>
           <li>The <strong>Umbra</strong> hunts in <a href="#void">void space</a>. It carries the blueprint for the <strong>cloaking device</strong> and, from the second ring outward, for the <strong>slipstream drive</strong> (warp 10, up to 11.75 upgraded). A slipstream drive does not add to other warp drives, so one is enough.</li>
+          <li>The <strong>Relic Custodian</strong> guards <a href="#invasion">the Relic</a>, in the ninth ring. It carries the blueprint for the <strong>QI Drive</strong>.</li>
           <li><strong>Bring them home:</strong> blueprints need no hold space, but if your ship is destroyed first, they are lost. Hand them in on the station's <strong>Refit</strong> tab:
             <ul>
               <li><strong>At a station you own</strong>, the part is unlocked for you alone.</li>
@@ -498,7 +501,7 @@
         <p>Pilots collect <strong>diplomacy</strong>, <strong>combat</strong> and <strong>stealth</strong> points. Yours are listed on the Cargo screen (<kbd>window</kbd>, then right).</p>
         <ul>
           <li><strong>Diplomacy:</strong> 1 for each blueprint you share at a Waypoint, and 1 for joining a fight between pilots against whoever started it. Attacking another pilot unprovoked costs you 1.</li>
-          <li><strong>Combat:</strong> 1 when the Vex Corona is destroyed, for every pilot who damaged it. You can earn this one only once, however often you beat it. Also 1 for winning a fight against other pilots.</li>
+          <li><strong>Combat:</strong> 1 when the Vex Corona is destroyed, for every pilot who damaged it. You can earn this one only once, however often you beat it. Also 1 for winning a fight against other pilots, and, once each, 2 for the Relic Custodian and 3 for beating the invasion.</li>
           <li><strong>Stealth:</strong> 5 for destroying the Umbra, once in each void sector.</li>
         </ul>
         <p>One stray hit on another pilot is not an attack, but locking them and firing is. A fight in which nobody is hit for a minute is a draw. The same pilot can earn you points only once a day.</p>
@@ -516,6 +519,19 @@
 
         <h3 id="cloak">Cloaking</h3>
         <p>With a cloaking device fitted, <kbd>alpha</kbd> on the tactical map hides your ship: no pilot sees it, and it is not in battle films or on the web map. Good sensors may still find it for a few seconds at a time, and whoever finds it can lock and shoot at it. One plain sensor array never does. Firing drops the cloak until 6 seconds after your last shot. It does not work in warp, docked, without power, or with the device below 25 % health.</p>
+
+        <h3 id="qi">The QI Drive</h3>
+        <p>With a QI Drive fitted, pick a body on the sector chart or a sector on the galaxy grid and press <kbd>alpha</kbd>: you are there, wherever on the map it is. You come out at random within 1,000 km of the mark, or 500, 200 and 50 km as you upgrade it. A jump takes 300 PU from your capacitor in one go, so you need about three upgraded capacitor banks as well, and guns that have been quiet for 3 seconds. If the drive can't jump it says why, and the autopilot flies there instead.</p>
+
+        <h3 id="invasion">The Relic and the invasion</h3>
+        <p>One sector of the ninth ring holds <strong>the Relic</strong>, a machine the size of a moon. Its <strong>Custodian</strong> is the last and toughest of the bosses: bring three or four good ships. It calls <strong>Sentinels</strong>, and while one of them flies, it feeds the Custodian's shields. Shoot those first.</p>
+        <p>The first time the Custodian falls, something beyond the map takes notice. A week later the invasion begins, and the map reaches further out than before. What waits there is for you to find out. Come as a team.</p>
+        <ul>
+          <li>The invaders <strong>raid pilots' stations</strong> in the outer rings, every 6 to 12 hours. Everyone is warned 15 minutes before. If a station falls and nobody destroys the raiders within half an hour, they rebuild it as their own.</li>
+          <li>The more they take, the more ships come each time, and the further in they reach. They never come to Home.</li>
+          <li>You may find that former enemies may now share a common goal. If hostile ships lock on to you, think before you shoot, and keep a <a href="#points">diplomacy point</a> at hand.</li>
+        </ul>
+        <p>If pilots win, their victory will not last forever: a month later this reality is overwritten by a new one. The map is back to the solar system, and every pilot starts again with nothing but their callsign. The <a href="#pda">PDA</a> shows how long is left.</p>
         <a class="top" href="#top">↑ Back to top</a>
       </section>
 
@@ -532,6 +548,19 @@
           <li><strong>Stock:</strong> the Store tab also shows the station's stock of rounds. The owner sets a daily supply budget there (<kbd>+</kbd> <kbd>−</kbd>, then <kbd>enter</kbd>): once a day the pool spends up to that on rounds at the nearest Waypoint's prices, split evenly over every kind, into the stock (20 t, more with cargo-hold modules). The owner takes rounds free; members pay half price, into the pool. <kbd>−</kbd> marks a round to take, <kbd>enter</kbd> takes them.</li>
           <li><strong>Attack:</strong> other pilots can attack your station, but it is built to take a siege: one ship needs several minutes to bring down even a bare one. Its emitters fire back at whoever hit it in the last minute, and it repairs itself after 30 seconds unharmed. You and your members are alerted when it is attacked and as its hull falls past 75, 50 and 25 %; if you are not playing, you are told when you next launch.</li>
           <li><strong>Spoils:</strong> if it is destroyed, half its pool, its stock of rounds and its steel go to the pilots who fought there, attackers and defenders alike (its owner and members who fought them, or were docked there or within 30 km): the credits shared evenly, the items into whichever holds have room. The rest is gone, with what was stored there.</li>
+        </ul>
+        <a class="top" href="#top">↑ Back to top</a>
+      </section>
+
+      <!-- =========================================================== 14 -->
+      <section class="part" id="pda" aria-labelledby="pda-h">
+        <header><h2 id="pda-h">The PDA</h2><span>14</span></header>
+        <p>The <a href="/pda">PDA</a> is the game's radio for your phone or computer. You can chat and send private messages under your callsign without a ship in space, read what was said while you were away, and see the alerts: a bigger map, a blueprint shared with everyone, a boss destroyed, an attack on your station, the countdown to the invasion.</p>
+        <ul>
+          <li><strong>Sign in</strong> with the account you play with. You must have played once, because that is where you choose your callsign. Without signing in you can read chat and alerts.</li>
+          <li><strong>Install it:</strong> on Android or a computer choose Install the app, if your browser offers it. On an iPhone or iPad: Share, then Add to Home Screen.</li>
+          <li><strong>Messages</strong> to a pilot who is away wait for them: on their PDA, and in the game the next time they launch. They are kept for 30 days.</li>
+          <li><strong>Feed readers:</strong> the alerts are also an RSS feed, at <a href="/news.xml">/news.xml</a>. A reader that notifies you is the way to hear of them while the PDA is closed.</li>
         </ul>
         <a class="top" href="#top">↑ Back to top</a>
       </section>

@@ -13,14 +13,15 @@ and ``{{table:name}}`` with a stat table built from the game data
 A deliberately small HTTP/1.1 server on asyncio streams (stdlib only, no new
 dependencies). It is exposed to the internet, so it is strict:
 
-* GET/HEAD for pages, POST only to /contact and /chat; one request per connection
+* GET/HEAD for pages, POST only to /contact, /chat and /pda/...; one request per connection
   (``Connection: close``), no keep-alive, no chunked bodies.
 * Request line + headers at most MAX_HEAD bytes; a POST needs a
   Content-Length of at most MAX_BODY; the whole request must arrive within
   REQUEST_TIMEOUT; at most MAX_CONNECTIONS at once.
 * Everything from the request that is echoed back is HTML-escaped; pages set
   a strict Content-Security-Policy (scripts, styles and fetches from this
-  site only, no inline code) and no cookies.
+  site only, no inline code). The one cookie is the PDA's (pda.py), for /pda
+  alone.
 * Form posts are rate limited per IP, and the notices file is capped.
 * Chat posts (the World Map page's chat box, see chat.py) need the
   X-Expance-Chat header, which a page on another site cannot send without
@@ -33,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import inspect
 import ipaddress
 import json
 import logging
@@ -42,7 +44,7 @@ import urllib.parse
 from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Awaitable, Callable
 
 from . import __version__
 from . import protocol as P
@@ -70,6 +72,7 @@ SECURITY_HEADERS = (
     ("Content-Security-Policy",
      "default-src 'none'; script-src 'self'; style-src 'self'; "
      f"img-src 'self' {MEDIA}; media-src 'self'; connect-src 'self'; form-action 'self'; "
+     "manifest-src 'self'; worker-src 'self'; "
      "base-uri 'none'; frame-ancestors 'none'"),
     ("X-Content-Type-Options", "nosniff"),
     ("X-Frame-Options", "DENY"),
@@ -80,18 +83,24 @@ DEFAULT_CONTACT = "info@cagscalclabs.net"
 STATIC_CACHE = "public, max-age=3600"
 PAGES_TYPE = "text/html; charset=utf-8"
 TYPES = {".html": PAGES_TYPE, ".css": "text/css; charset=utf-8",
-         ".js": "text/javascript; charset=utf-8", ".webp": "image/webp"}
+         ".js": "text/javascript; charset=utf-8", ".webp": "image/webp", ".png": "image/png",
+         ".webmanifest": "application/manifest+json"}
 # URL -> file in SITE_DIR
-PAGES = {"/": "index.html", "/map": "map.html", "/help": "help.html", "/legal": "legal.html"}
+PAGES = {"/": "index.html", "/map": "map.html", "/help": "help.html", "/legal": "legal.html",
+         "/pda": "pda.html"}
 FILES = {"/index.css": "index.css", "/map.css": "map.css", "/doc.css": "doc.css",
          "/site.js": "site.js", "/map.js": "map.js", "/films.js": "films.js",
          "/assets/sky-wide.webp": "assets/sky-wide.webp",
-         "/assets/sky-tall.webp": "assets/sky-tall.webp"}
+         "/assets/sky-tall.webp": "assets/sky-tall.webp",
+         "/pda.css": "pda.css", "/pda.js": "pda.js", "/pda-sw.js": "pda-sw.js",
+         "/pda.webmanifest": "pda.webmanifest", "/assets/pda-180.png": "assets/pda-180.png",
+         "/assets/pda-192.png": "assets/pda-192.png", "/assets/pda-512.png": "assets/pda-512.png"}
 # old addresses -> where that content lives now
 MOVED = {"/assets": "/legal#content", "/dmca": "/legal#content", "/policy": "/legal#content",
          "/privacy": "/legal#privacy", "/terms": "/legal#terms"}
 REASONS = {200: "OK", 206: "Partial Content", 301: "Moved Permanently", 303: "See Other", 400: "Bad Request", 404: "Not Found",
            405: "Method Not Allowed", 408: "Request Timeout", 411: "Length Required",
+           410: "Gone", 401: "Unauthorized", 403: "Forbidden", 409: "Conflict", 502: "Bad Gateway",
            413: "Content Too Large", 415: "Unsupported Media Type",
            416: "Range Not Satisfiable",
            429: "Too Many Requests", 500: "Internal Server Error", 431: "Request Header Fields Too Large",
@@ -304,7 +313,7 @@ def load_site(info: SiteInfo, root: Path = SITE_DIR) -> dict[str, tuple[bytes, s
     return out
 
 
-NAV = (("/map", "World Map"), ("/help", "Help"), ("/legal", "Legal"))
+NAV = (("/map", "World Map"), ("/pda", "PDA"), ("/help", "Help"), ("/legal", "Legal"))
 
 
 class Site:
@@ -318,7 +327,7 @@ class Site:
                  chat_post: Callable[[str, str], tuple[int, dict]] | None = None,
                  chat_name: Callable[[str], str] | None = None,
                  chat_feed: Callable[[int], bytes] | None = None,
-                 gallery: Callable[[], list[tuple[str, str]]] | None = None) -> None:
+                 gallery: Callable[[], list[tuple[str, str]]] | None = None, pda=None) -> None:
         self.info = info
         self.films = films            # battles.FilmLibrary, or None
         self.notices_path = Path(data_dir) / "notices.jsonl" if data_dir else None
@@ -326,14 +335,17 @@ class Site:
         self.world_map = world_map
         self.limiter = RateLimiter(POSTS_PER_WINDOW, POST_WINDOW, clock)
         self.chat_post, self.chat_feed, self.chat_name = chat_post, chat_feed, chat_name
+        self.pda = pda                # pda.Pda: the pilots' web app, and the RSS feed
         self.gallery = gallery        # -> [(image URL, title)] from imgs.json (gallery.py)
         self._home: tuple[list, bytes] | None = None     # the last home page built from it
         self.memory_notices: list[dict] = []          # without a data dir (tests, dev)
         self.files = load_site(info)
 
     # ---- routing
-    def handle(self, req: Request) -> Response:
+    def handle(self, req: Request) -> Response | Awaitable[Response]:
         path = req.path.rstrip("/") or "/"
+        if self.pda is not None and path.startswith("/pda/"):
+            return self.pda.handle(req)
         if req.method == "POST" and path not in ("/contact", "/chat"):
             return Response(405, b"", "text/plain", (("Allow", "GET, HEAD"),))
         if path in MOVED:
@@ -341,7 +353,10 @@ class Site:
         if path in self.files:
             body, ctype = self.files[path] if path != "/" else (self.home(), PAGES_TYPE)
             return Response(200, body, ctype,
-                            cache="no-cache" if path in PAGES else STATIC_CACHE)
+                            cache="no-cache" if path in PAGES or path == "/pda-sw.js" else STATIC_CACHE)
+        if path == "/news.xml" and self.pda is not None:
+            return Response(200, self.pda.rss(), "application/rss+xml; charset=utf-8",
+                            cache="public, max-age=60")
         if path.startswith("/battles/"):
             return self.film_file(req, path[len("/battles/"):])
         page = {"/contact": self.contact, "/map.json": self.map_json,
@@ -392,7 +407,7 @@ Not affiliated with Texas Instruments.</small></p></section></div></main></body>
 
     def robots(self, req: Request) -> Response:
         return Response(200, b"User-agent: *\nDisallow: /contact\nDisallow: /map.json\n"
-                        b"Disallow: /battles\nDisallow: /chat\n", "text/plain; charset=utf-8")
+                        b"Disallow: /battles\nDisallow: /chat\nDisallow: /pda/\n", "text/plain; charset=utf-8")
 
     def map_json(self, req: Request) -> Response:
         if self.world_map is None:
@@ -718,6 +733,8 @@ class WebServer:
                                 "(or its address)", ip)
                 head_only = req.method == "HEAD"
                 resp = self.site.handle(req)
+                if inspect.isawaitable(resp):
+                    resp = await resp
             except HttpError as e:
                 resp = Response(e.status, f"{e.status} {e}\n".encode(), "text/plain; charset=utf-8")
             except (asyncio.TimeoutError, TimeoutError):

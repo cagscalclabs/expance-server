@@ -2,10 +2,13 @@
 
 Space is not black next to a star. What gives off light where a ship is
 (SOURCES: a body kind -> how strong and what colour) tints the whole view, and
-more the closer it is; toward the brightest one the glow deepens in rings
-round it. The client draws only the rings: their colours, and the tint, are
-palette entries of its own (protocol.GLOW_COLORS), so a change of light costs
-it nothing to show.
+more the closer it is; toward the brightest one the glow deepens in a halo
+round it. The halo is a sprite like any other (`halo`), rendered here once per
+size and kept in the client's pool: the client only blits it. (It used to paint
+rings across the whole view itself, all of it again at every move: 7 frames a
+second in a turn, where this makes about twice that.) The tint and the
+halo's colours are palette entries of the client's own (protocol.GLOW_COLORS),
+so a change of light costs it nothing to show.
 
 A new phenomenon that shines (a pulsar, a gamma-ray burst) is an entry in
 SOURCES.
@@ -13,11 +16,15 @@ SOURCES.
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 from typing import TYPE_CHECKING
+
+import numpy as np
 
 from . import defaults as D
 from . import physics as PH
 from . import protocol as P
+from . import raster as R
 from . import vec as V
 from . import view as VW
 from .protocol import BodyKind
@@ -31,7 +38,17 @@ STAR_FAINT, STAR_FULL = 0.3, 150.0     # x Earth's sunlight: where a star's glow
 HOLE_REACH = 30.0              # x a black hole's disc: its glow starts
 NEBULA_LIGHT, NEBULA_REACH = 0.45, 1.6   # inside one; radii out where it is gone
 AMBIENT, AMBIENT_FACING = 0.26, 0.08     # of the light's colour everywhere, and more looking at it
-RING_PX, RING_PX_FULL = 40, 320          # the glow's width round the body: faint, full
+HALO_PX, HALO_PX_FULL = 24, 72           # the halo's width round the body: faint, full
+HALO_STEPS = (0, 4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 192, 256, 320, 400)   # px: the body's size, as the halo knows it
+NEAR = 0.6                               # a level from which space itself lights up, toward 1:
+AMBIENT_NEAR, HALO_NEAR = 0.18, 72       # ... so much more of the colour everywhere, and px of halo
+AMBIENT_MAX = 115                        # (more, and the orange and grey text drowns)
+KEY, KEY_NEAR = 0.80, 0.50               # what a star lights of a hull facing it: far, and more near it
+FILL, FILL_NEAR = 0.45, 0.35             # what shows of the side in shadow: far, and so much of the ambient near
+NEBULA_FILL = 0.8
+HULL_STEP, HULL_REST = 24.0, 4.0         # deg the light swings before the pilot's hull is lit anew: turning, at rest
+HULL_WAIT = 8                            # views between two of them at rest
+HALO_CUT = 24                            # a disc this big hides the halo's middle: left out
 MIN_LEVEL = 0.02
 HOLE_RGB = (255, 150, 70)
 AMBIENT_DEEP, CORE_DEEP = 2.2, 1.5       # the colour's own depth: far from the source, near it
@@ -41,6 +58,10 @@ def _deep(rgb, power: float) -> tuple[float, ...]:
     """A colour as strong as it was, but fuller: pale light looks like dust when dim."""
     top = max(rgb)
     return tuple(top * (v / top) ** power for v in rgb)
+
+
+def _near(level: float) -> float:
+    return max(0.0, min(1.0, level) - NEAR) / (1.0 - NEAR)
 
 
 def _star(b: SBody, seed: int, d: float) -> tuple[float, tuple, float]:
@@ -92,26 +113,110 @@ def glow(sim: Sim, s: Ship, cam: VW.Camera) -> P.Glow | None:
         c = cam.to_cam(rel)
         facing = c[2] / max(1.0, V.length(c))
         deep = _deep(rgb, AMBIENT_DEEP)
-        share = level * (AMBIENT + AMBIENT_FACING * facing)
+        share = level * (AMBIENT + AMBIENT_FACING * facing) + AMBIENT_NEAR * _near(level) * (radius > 0)
         for k in range(3):
             tint[k] += share * deep[k]
         if radius and (best is None or level > best[0]):
             best = (level, rgb, radius, c)
     if best is None and not any(tint):
         return None
-    ambient = tuple(min(110, int(round(DARK[k] + tint[k]))) for k in range(3))
+    ambient = [DARK[k] + tint[k] for k in range(3)]
+    over = max(1.0, max(ambient) / AMBIENT_MAX)          # (all three less, or the colour shifts)
+    ambient = tuple(int(round(c / over)) for c in ambient)
     if best is not None:
         level, rgb, radius, c = best
         p = VW.project(c)
         if p is not None:
             r0 = int(min(P.GLOW_R_MAX // 2, VW.FOCAL * radius / c[2])) & ~3
-            r = min(P.GLOW_R_MAX, r0 + int(RING_PX + RING_PX_FULL * level) & ~3)
+            r0 = max(k for k in HALO_STEPS if k <= r0)
+            r = r0 + int(HALO_PX + (HALO_PX_FULL - HALO_PX) * level + HALO_NEAR * _near(level) + 4) // 8 * 8
             x, y = int(round(p[0])), int(round(p[1]))
             if -r < x < P.VIEW_W + r and -r < y < P.VIEW_H + r:
                 k = 0.30 + 0.60 * level
                 core = tuple(max(a, int(k * v)) for a, v in zip(ambient, _deep(rgb, CORE_DEEP)))
                 return P.Glow(x, y, r0, r, core, ambient)
     return P.Glow(0, 0, 0, 0, ambient, ambient)
+
+
+def starlight(sim: Sim, s: Ship) -> tuple[V.Vec, tuple, tuple] | None:
+    """What lights the hulls round s: the way to it (world), and how much of r, g, b
+    it lights and leaves in shadow (raster.lamp). The brightest thing in the
+    sector, however far: eyes get used to little light. None: nothing here shines."""
+    info = sim.galaxy.sector(s.sx, s.sy)
+    where = best = None
+    haze = [0.0, 0.0, 0.0]
+    for i, b in enumerate(info.bodies):
+        source = SOURCES.get(b.kind)
+        if source is None:
+            continue
+        where = sim.where(s.sx, s.sy) if where is None else where
+        rel = sim.rel_to(s, s.sx, s.sy, where[i])
+        level, rgb, radius = source(b, body_seed(info, i), max(1.0, V.length(rel)))
+        level = max(0.0, min(1.0, level))
+        if not radius:
+            for k in range(3):
+                haze[k] += NEBULA_FILL * level * rgb[k] / 255
+        elif (level > 0.0 or b.kind == BodyKind.STAR) and (best is None or level > best[0]):
+            best = level, rgb, rel
+    if best is None:
+        return (None, (0.95,) * 3, tuple(0.22 + h for h in haze)) if any(haze) else None
+    level, rgb, rel = best
+    top = max(rgb)
+    hue = [(2.0 + c / top) / 3 for c in rgb]             # (all of it would drown the hull's own paint)
+    key = tuple((KEY + KEY_NEAR * level) * h for h in hue)
+    fill = tuple(FILL + FILL_NEAR * _near(level) * c / top + z for c, z in zip(rgb, haze))
+    return V.norm(rel), key, fill
+
+
+def lamps(sim: Sim, s: Ship, cam: VW.Camera, sprites, turning: bool) -> tuple:
+    """The lamps for this view: (the pilot's own ship's, the others').
+
+    A hull that holds still on the screen is sent once; lit by a star it changes
+    as the ship turns under it. So its light swings in steps of HULL_STEP, and
+    comes to where it belongs when the turn ends. Everything else is drawn anew
+    in a turn anyway."""
+    lit = starlight(sim, s)
+    if lit is None:
+        return None, None
+    d, key, fill = lit
+    d = VW.LIGHT if d is None else cam.dir_to_cam(d)
+    if sprites is None:
+        return (VW.Lamp(d, key, fill),) * 2
+    own, at = sprites.hull_light or (None, 0)
+    off = 180.0 if own is None else math.degrees(math.acos(max(-1.0, min(1.0, V.dot(own, d)))))
+    if off > HULL_STEP or not turning and off > HULL_REST and sprites.frame - at >= HULL_WAIT:
+        own = d
+        sprites.hull_light = own, sprites.frame
+    return VW.Lamp(own, key, fill), VW.Lamp(d, key, fill)
+
+
+@lru_cache(maxsize=64)
+def _halo(r0: int, r: int, hollow: bool) -> tuple[list[int], np.ndarray, np.ndarray, int]:
+    k = 1 if r <= 100 else 2 if r <= 240 else 3          # each pixel 2 x 2, 4 x 4 or 8 x 8 on the screen
+    n = 2 * r >> k
+    c = (np.arange(n) + 0.5) * (1 << k) - r
+    d = np.hypot(c[:, None], c[None, :])
+    ring = np.clip((d - r0) * P.GLOW_RINGS / max(1, r - r0), 0, P.GLOW_RINGS - 1).astype(np.uint8)
+    mask = d < r
+    if hollow:
+        mask &= d > r0 - 8
+    return list(P.GLOW_COLORS[1:]), ring, mask, k
+
+
+def halo(dl: VW.DrawList, g: P.Glow | None, hollow: bool = True) -> bool:
+    """Draw g's halo: under everything else, so after it. `hollow`: something covers its middle."""
+    if g is None or not g.r or dl.sprites is None:
+        return False
+    hollow = hollow and g.r0 >= HALO_CUT
+    colors, nib, mask, k = _halo(g.r0, g.r, hollow)
+    pl = dl.sprites.place(("halo",), ("halo", g.r0, g.r, hollow), (g.x, g.y),
+                          lambda: R.Sprite4(colors, nib, mask, g.x - g.r, g.y - g.r, k), cache=True)
+    return dl.sprite(pl)
+
+
+def wire(g: P.Glow | None) -> P.Glow | None:
+    """What VIEW says of it: the colours. No rings: the halo is a sprite."""
+    return None if g is None else P.Glow(0, 0, 0, 0, g.core, g.ambient)
 
 
 def light_at(g: P.Glow | None, x: float, y: float) -> float:
@@ -123,4 +228,4 @@ def light_at(g: P.Glow | None, x: float, y: float) -> float:
     return 0.3 * rgb[0] + 0.59 * rgb[1] + 0.11 * rgb[2]
 
 
-__all__ = ["SOURCES", "body_seed", "glow", "light_at"]
+__all__ = ["SOURCES", "body_seed", "glow", "halo", "lamps", "light_at", "starlight", "wire"]

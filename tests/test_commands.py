@@ -4,7 +4,9 @@ import json
 import signal
 import subprocess
 import sys
+import threading
 import time
+import types
 
 import pytest
 
@@ -28,6 +30,10 @@ async def join(server, port, name, sub, launch=False):
     if server.store.callsign(account_key(sub)) is None:
         server.store.claim(account_key(sub), name)
     c = await Client.connect(port)
+    # A cancelled login's thread still finishes its request, and would take
+    # an account a test meant for the next sign-in: so it asks nobody.
+    real, done = server.oidc, threading.Event()
+    server.oidc = types.SimpleNamespace(start=lambda: done.wait(10))
     c.send(P.Hello(P.PROTO_MAJOR, P.PROTO_MINOR, name))
     c.sess = None
     for _ in range(200):
@@ -36,7 +42,10 @@ async def join(server, port, name, sub, launch=False):
                        and s.state == s.LOGIN), None)
         if c.sess:
             break
+    await asyncio.sleep(0)                                        # (the task has begun)
     c.sess.login_task.cancel()
+    done.set()
+    server.oidc = real
     c.sess.finish_login(account_key(sub), name)
     c.sess.chat_bucket.cap = c.sess.chat_bucket.tokens = 1000
     if launch:
@@ -130,6 +139,10 @@ def test_settings():
     assert parse_args([], environ={"EXPANCE_ADMINS": "x"}).admin_keys == {"acct:x"}
     with pytest.raises(SystemExit):
         parse_args(["--trusted-proxies", "caddy"], environ={})
+    assert parse_args([], environ={}).proxies == ()
+    assert parse_args([], environ={"CCL_APP_ID": "7"}).proxies == ("private",)     # its own proxy, always
+    assert parse_args([], environ={"CCL_APP_ID": "7", "EXPANCE_TRUSTED_PROXIES": "10.0.0.1"}).proxies \
+        == W.parse_proxies("10.0.0.1")
 
 
 # ---------------------------------------------------------------- who may

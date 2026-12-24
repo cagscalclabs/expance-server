@@ -175,7 +175,7 @@ def emit_bolt(sim: Sim, s: Ship, section: int, e, name: str = "laser") -> None:
     from .sim import Bolt
     best = aim_at(sim, s, section, e)
     muzzle = sim._muzzle(s, section)
-    team = FX.TEAM_PLAYER if s.is_player else FX.TEAM_VEX
+    team = FX.TEAM_PLAYER if s.is_player or s.ally else FX.TEAM_VEX
     bolt = Bolt(sim._alloc_id(), s.id, team, s.sx, s.sy, muzzle, mount_axis(s.frame, section),
                 0, V.ZERO, 0.0, spec=e, name=name, ref=sim.ref_of(s),
                 section=section, reach=e.range, wake=WK.field_of(sim, s))
@@ -292,7 +292,7 @@ def launch_round(sim: Sim, s: Ship, section: int, arc: float, mun, name: str = "
     vel = V.add(base, V.mul(axis, mun.launch_speed))
     r = Rocket(sim._alloc_id(), s.id, s.kind, s.sx, s.sy, pos, vel, base, target,
                fuel=mun.burn, ttl=mun.ttl, trail=[(s.sx, s.sy, pos)], spec=mun, name=name,
-               ref=sim.ref_of(s), wake=wake)
+               ref=sim.ref_of(s), wake=wake, side=s.ally)
     sim.rockets[r.id] = r
     return r
 

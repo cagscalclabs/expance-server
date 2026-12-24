@@ -136,6 +136,32 @@ def test_your_shots_come_from_where_your_gun_is_now(section):
     assert V.dist(sim._bolt_seen(s, b)[1], sim.rel(s, b)) < spec.speed * sim.dt
 
 
+def test_shots_in_quick_succession_are_drawn_as_one_stream():
+    sim, pid, s = flying()
+    burst, beam = (SH.PARTS[p].tech for p in (SH.PartId.BURST_LASER, SH.PartId.BEAM_LASER))
+    drawn = lambda: sorted(len(r) for r in sim._streams(s))
+    for _ in range(4):
+        A.emit_bolt(sim, s, SH.Section.FORE, burst)
+        for b in sim.bolts.values():
+            b.travelled += burst.speed * 0.2
+            b.pos = V.add(b.pos, V.mul(b.dir, burst.speed * 0.2))
+    before = [(b.pos, b.amount, b.travelled) for b in sim.bolts.values()]
+    run, = sim._streams(s)
+    assert len(run) == 4 and run[0].travelled == max(b.travelled for b in run)
+    tail, head, own = sim._stream_seen(s, run)
+    first, last = sim._bolt_seen(s, run[0]), sim._bolt_seen(s, run[-1])
+    assert head == first[1] and tail == last[0] and own == (first[2][0], last[2][1], first[2][2])
+    assert [(b.pos, b.amount, b.travelled) for b in sim.bolts.values()] == before      # (the picture only)
+    A.emit_bolt(sim, s, SH.Section.STARBOARD, burst)                    # another gun, another weapon
+    A.emit_bolt(sim, s, SH.Section.FORE, beam)
+    assert drawn() == [1, 1, 4]
+    late = min(sim.bolts.values(), key=lambda b: b.section != SH.Section.FORE or b.spec is not burst)
+    run[-1].travelled -= burst.speed                                    # a pause, and one that turns away
+    assert drawn() == [1, 1, 1, 3] and late
+    run[1].dir = V.norm(V.add(run[1].dir, V.mul(s.frame.up, 0.2)))
+    assert 3 not in drawn()
+
+
 def test_the_view_header_round_trips():
     v = P.View(7, 1, [P.Prim(P.Op.DOT, (1, 2, 3, 1)), P.Prim(P.Op.SPRITE, (2, 4, 5))], 90, 1, 1, [(1, -4), (1, 0)])
     (t, payload), = P.FrameDecoder().feed(P.encode(v))
@@ -403,3 +429,60 @@ def test_the_view_delay_is_logged_when_a_pilot_leaves(caplog):
         asyncio.run(main())
     assert any("'Lag' views: " in r.getMessage() and "drawn" in r.getMessage()
                for r in caplog.records)
+
+
+def test_a_calculator_behind_with_its_views_gets_its_instruments_with_them():
+    """Each packet costs it 10-15 ms: STATUS, CONTACTS and POWER wait for the
+    next VIEW, or half a second."""
+    async def main():
+        server = GameServer(seed=7470, tick_interval=0.03)
+        port = await server.start("127.0.0.1", 0)
+        try:
+            c = await Client.connect(port)
+            await c.play()
+            s, = server.sessions
+            c.auto_ack = False
+            sent = []
+            real, view = s.send, s.send_view
+            s.send = lambda m: (sent.append((server.sim.ticks, m)), real(m))[1]
+            await asyncio.sleep(0.8)                       # it answers nothing: 3 VIEWs, then one a second
+            assert len(s.views_unacked) == 3
+            views = {t for t, m in sent if isinstance(m, P.View)}
+            alone = sorted({t for t, m in sent if isinstance(m, (P.Status, P.Contacts, P.Power))} - views)
+            late = [b - a for a, b in zip(alone, alone[1:])]
+            assert alone and all(d >= 7 for d in late[1:])  # together, half a second apart
+        finally:
+            await server.stop()
+    asyncio.run(main())
+
+
+def test_what_is_queued_goes_out_with_a_view_being_drawn():
+    async def main():
+        server = GameServer(seed=7470, tick_interval=0.03)
+        port = await server.start("127.0.0.1", 0)
+        try:
+            c = await Client.connect(port)
+            await c.play()
+            s, = server.sessions
+            wrote = []
+            s.writer = type("W", (), {"transport": s.writer.transport, "write": lambda _, b: wrote.append(b),
+                                      "close": s.writer.close, "drain": s.writer.drain,
+                                      "wait_closed": s.writer.wait_closed})()
+            s.launched = False                             # (no ticks' output meanwhile)
+            await asyncio.sleep(0.1)
+            wrote.clear()
+            loop = asyncio.get_running_loop()
+            s.view_due = loop.call_later(5.0, s._view_late)
+            s.send(P.Msg(P.Channel.SYSTEM, "a"))
+            await asyncio.sleep(0.02)
+            assert not wrote
+            s.send_frames(P.encode(P.View(1, 0, [])))      # the VIEW: one write
+            await asyncio.sleep(0.02)
+            assert len(wrote) == 1 and s.view_due is None
+            s.view_due = loop.call_later(0.02, s._view_late)
+            s.send(P.Msg(P.Channel.SYSTEM, "b"))           # none comes: not for long
+            await asyncio.sleep(0.1)
+            assert len(wrote) == 2
+        finally:
+            await server.stop()
+    asyncio.run(main())

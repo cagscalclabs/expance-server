@@ -24,6 +24,8 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from . import protocol as P
 from .ships import BLUEPRINTS, ITEMS, PARTS, ItemCat, cargo_kg
+from .endgame import COUNTDOWN_ON, NONE, OPEN, WON
+from .galaxy import FINAL_RING, MAX_RINGS
 from .growth import size
 from .store import ACCOUNT_PREFIX, POINTS, _write, account_key
 
@@ -57,6 +59,7 @@ COMMANDS: dict[str, tuple[str, bool]] = {
     "grant": ("/grant NAME credits|material|points|tech ...", True),
     "webchat": ("/webchat on|off|unblock WHO", True),
     "expand": ("/expand [cancel]", True),
+    "invasion": ("/invasion [start|open|cancel]", True),
     "restart": ("/restart [MINUTES|cancel]", True),
 }
 
@@ -313,22 +316,31 @@ class Commands:
     def do_msg(self, s: Session, args: str, usage: str) -> str:
         if self.server.blocks.get("mute", s.key):
             return "You are muted."
-        low = args.lower()
+        low, srv = args.lower(), self.server
+        # with sign-in also to who is away: it is kept for them (mail.py)
+        names = {x.key: x.name for x in srv.playing()}
+        if srv.oidc is not None:
+            names |= {k: n for k in srv.store.data
+                      if k.startswith(ACCOUNT_PREFIX) and k not in names and (n := srv.store.callsign(k))}
         # the longest callsign the line starts with ("ACE 2" before "ACE")
-        for other in sorted(self.server.playing(), key=lambda x: -len(_plain(x.name))):
-            name = _plain(other.name)
+        for key, other in sorted(names.items(), key=lambda x: -len(_plain(x[1]))):
+            name = _plain(other)
             if low == name or low.startswith(name + " "):
                 text = args[len(name):].strip()
                 if not text:
                     break
-                if other is s:
+                if key == s.key:
                     return "That is you."
-                other.send(P.Chat(0, s.name, (PM_MARK + text)[:P.MAX_CHAT]))
-                log.info("private message %s to %s", s.name, other.name)
-                return f"To {other.name}: {text}"
+                if srv.oidc is not None:
+                    there = srv.private(s.key, key, text)
+                    return f"To {other}{'' if there else ' (away: kept for them)'}: {text}"
+                self.online(key).send(P.Chat(0, s.name, (PM_MARK + text)[:P.MAX_CHAT]))
+                log.info("private message %s to %s", s.name, other)
+                return f"To {other}: {text}"
         else:
             if args:
-                return "Nobody of that callsign is online."
+                return ("Nobody of that callsign is online." if srv.oidc is None
+                        else "Nobody has that callsign.")
         return f"Usage: {usage}"
 
     # ---- admins'
@@ -337,6 +349,7 @@ class Commands:
             raise CommandError(f"Usage: {usage}")
         self.server.broadcast(P.Msg(P.Channel.ALERT, f"{SERVER_NAME}: {args}"))
         self.server.chat_feed.add(SERVER_NAME, args)
+        self.server.news.post(args, "server")
         return ""
 
     def _out(self, who: Session, text: str) -> None:
@@ -547,6 +560,36 @@ class Commands:
         if not w.ask():
             raise CommandError(f"The map is {size(w.rings)} sectors, the most there is.")
         return f"Ring {w.asked} opens at the next restart: {size(w.asked)} sectors."
+
+    # ---- /invasion
+    def do_invasion(self, s: Session, args: str, usage: str) -> str:
+        """The end of the map (endgame.py), without its boss."""
+        srv, args = self.server, args.lower()
+        end = srv.sim.endgame
+        if args == "cancel":
+            if not end.cancel() and not end.keep(True):
+                raise CommandError("No countdown is running.")
+            return ""
+        if args not in ("", "start", "open"):
+            raise CommandError(f"Usage: {usage}")
+        if args == "start" and end.keep(False):
+            return ""
+        if args:
+            if end.phase in (OPEN, WON) or args == "start" and end.phase == COUNTDOWN_ON:
+                raise CommandError("The invasion is on its way already." if end.phase == COUNTDOWN_ON
+                                   else f"Ring {FINAL_RING} is open already.")
+            if not srv.galaxy.single or srv.galaxy.rings < MAX_RINGS:
+                raise CommandError(f"The map has to reach ring {MAX_RINGS} first.")
+            if args == "start":
+                end.start(s.name)
+            else:
+                end.open()
+            return ""
+        if end.phase == NONE:
+            return "No invasion: it begins a week after the Relic's boss falls."
+        if end.phase == WON:
+            return end.greeting() or "The invasion is beaten. The white hole waits."
+        return end.greeting()
 
     # ---- /restart
     def do_restart(self, s: Session, args: str, usage: str) -> str:

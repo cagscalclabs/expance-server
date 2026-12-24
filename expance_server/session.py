@@ -11,6 +11,8 @@ from . import advanced as AD
 from . import chat as CH
 from . import webchat as WC
 from . import commands as CMD
+from . import endgame as EG
+from . import reality as RL
 from .clock import TICK_RATE, ticks
 from . import protocol as P
 from . import ships as SH
@@ -18,6 +20,9 @@ from .battles import (BUSY_SHARE as FILM_BUSY, DEFAULT_QUOTA, FilmLibrary, FilmM
                       start_films)
 from .galaxy import ALPHA_EPOCH_UNIX, Galaxy, ring_of
 from .growth import World, size
+from .mail import Mail
+from .news import News
+from .pda import Pda
 from .protocol import RejectReason
 from .sim import CONTACTS_EVERY, POWER_EVERY, Sim
 from .oidc import LoginError, LoginPending, OidcClient
@@ -35,6 +40,9 @@ SHIP_SAVE_TICKS = ticks(60)   # a playing pilot's ship is saved this often (and 
 STATION_SAVE_TICKS = ticks(30)  # player stations (stations.json): their damage, place and changes
 
 log = logging.getLogger("expance.session")
+
+# callsigns nobody can have: who the server and the Time-shifters speak as
+RESERVED_NAMES = {x.upper() for x in (CMD.SERVER_NAME, EG.SHIFTER, EG.SHIFTERS)}
 
 IDLE_TIMEOUT = 10.0          # seconds without a complete frame before drop
 HANDSHAKE_TIMEOUT = 10.0     # seconds from connect to a successful HELLO
@@ -58,6 +66,7 @@ VIEWS_PER_SEC = TICK_RATE    # a VIEW every tick
 # container) nothing is shed.
 SHED_STEPS = ((0.80, 8), (0.90, 4), (0.95, 1))     # (load share, views a second)
 SHED_HYSTERESIS = 0.05
+MAIL_AT_LAUNCH = 5           # private messages told as a pilot launches; the rest are on the PDA
 LOAD_SAMPLE_TICKS = ticks(1.0)   # read the cgroup once a second
 VIEW_ACK_TIMEOUT = ticks(1.0)    # without an ack, then one VIEW is forced
 SLOW_TICK_LOG_S = 10.0       # after a slow-tick warning, the next waits this long (and counts)
@@ -77,6 +86,8 @@ RATE_HOLD_S = 3.0            # at least this long between two changes
 OVERLOAD_LOG_S = 10.0
 STATUS_MIN_INTERVAL = ticks(0.2)   # between change-driven STATUS
 STATUS_MAX_INTERVAL = ticks(1.0)   # STATUS at least once a second
+INSTRUMENTS_WAIT = ticks(0.5)      # STATUS, CONTACTS, POWER: at most this late, for a client behind with its VIEWs
+VIEW_LATE_S = 0.05                 # what is queued waits this long for a VIEW being drawn
 CUSTOM_ASSETS_TITLE = "Your custom assets"
 SHARED_LINE = "Players near you see your custom ship during this session."
 HIDDEN_LINE = "After a copyright notice, your custom ship is shown only to you."
@@ -202,6 +213,9 @@ class Session:
         self.delays = ViewDelays()
         self.views_unacked: deque[int] = deque()
         self.outbuf = bytearray()        # frames queued this event-loop pass
+        self.contacts_due = self.power_due = False
+        self.instruments = None          # tick since when STATUS, CONTACTS and POWER wait for a VIEW
+        self.view_due: asyncio.TimerHandle | None = None   # a VIEW is being drawn: what is queued goes with it
         self.flush_soon = False
         self.last_view_ack = 0           # sim tick of the last ack (or forced VIEW)
         self.connected_at = time.monotonic()
@@ -227,12 +241,25 @@ class Session:
         if self.state == self.CLOSED:
             return
         self.outbuf += data
+        self._view_came()
         if not self.flush_soon:
             self.flush_soon = True
             asyncio.get_running_loop().call_soon(self.flush)
 
+    def _view_came(self) -> None:
+        if self.view_due is not None:
+            self.view_due.cancel()
+            self.view_due = None
+
+    def _view_late(self) -> None:
+        self.view_due = None
+        self.flush()
+
     def flush(self) -> None:
         self.flush_soon = False
+        if self.view_due is not None and self.state == self.PLAYING \
+                and len(self.outbuf) < VIEW_SKIP_BUFFER:
+            return                           # goes out with the VIEW, or at _view_late
         if not self.outbuf or self.writer.transport is None or self.writer.transport.is_closing():
             self.outbuf.clear()
             return
@@ -250,6 +277,7 @@ class Session:
     def close(self, abort: bool = False) -> None:
         if self.state == self.CLOSED:
             return
+        self._view_came()
         if not abort:
             self.flush()                 # a REJECT or NOTICE queued just before
         self.state = self.CLOSED
@@ -462,7 +490,7 @@ class Session:
         if not (1 <= len(name) <= P.MAX_NAME) or not P.is_valid_text(name) \
                 or name.strip() != name or not name.strip():
             return self.reject(RejectReason.BAD_NAME, "Name must be 1-16 printable chars.")
-        if name.upper() == CMD.SERVER_NAME:
+        if name.upper() in RESERVED_NAMES:
             return self.reject(RejectReason.BAD_NAME, "That callsign is the server's own.")
         banned = self.server.blocks.ip_refusal(self.ip)
         if banned is not None:
@@ -695,6 +723,7 @@ class Session:
         if world.opened:                     # until the next start: a day, with the nightly one
             self.send(P.Msg(P.Channel.SYSTEM, f"The map has grown to {size(world.rings)} sectors. "
                                               "[graph], [mode]: the galaxy grid."))
+        self.server.deliver_mail(self)
         self.send_status(force=True)
 
     def send_view(self, number: int) -> None:
@@ -720,6 +749,9 @@ class Session:
             self._forced(window_open)
             self.views_unacked.append(number & 0xFFFF)
             self.delays.sent(number & 0xFFFF)
+            self._instruments()
+            if self.view_due is None:
+                self.view_due = asyncio.get_running_loop().call_later(VIEW_LATE_S, self._view_late)
             return
         self._forced(window_open)
         try:
@@ -731,6 +763,7 @@ class Session:
             msgs = []
         for m in msgs:
             self.send(m)
+        self._instruments()
         if msgs:
             self.views_unacked.append(msgs[-1].tick)
             self.delays.sent(msgs[-1].tick)
@@ -769,6 +802,17 @@ class Session:
             self.last_status = key
             self.last_status_tick = sim.ticks
 
+    def _instruments(self) -> None:
+        """What is due of STATUS, CONTACTS and POWER."""
+        sim = self.server.sim
+        self.send_status()
+        if self.contacts_due:
+            self.contacts_due = False
+            self.send(sim.contacts_msg(self.pid))
+        if self.power_due:
+            self.power_due = False
+            self.send(sim.power_msg(self.pid))
+
     def on_tick(self) -> None:
         if self.state != self.PLAYING:
             return
@@ -784,11 +828,19 @@ class Session:
                 self.send(m)
         if not self.launched or self.pid not in sim.ships:
             return
-        self.send_status()
-        if sim.every(CONTACTS_EVERY, self.pid):
-            self.send(sim.contacts_msg(self.pid))
-        if sim.every(POWER_EVERY, self.pid + 2):
-            self.send(sim.power_msg(self.pid))
+        self.contacts_due |= sim.every(CONTACTS_EVERY, self.pid)
+        self.power_due |= sim.every(POWER_EVERY, self.pid + 2)
+        # A calculator pays per packet (10-15 ms each, whatever is in it). One
+        # that has not caught up with its VIEWs gets its instruments with the
+        # next of them, not in packets of their own that hold it up further.
+        if len(self.views_unacked) < MAX_VIEWS_IN_FLIGHT:
+            self._instruments()
+            self.instruments = None
+        elif self.instruments is None:
+            self.instruments = sim.ticks
+        elif sim.ticks - self.instruments >= INSTRUMENTS_WAIT:
+            self.instruments = sim.ticks     # (paused: on another screen, perhaps)
+            self._instruments()
         self.save_dirty()
         if sim.every(SHIP_SAVE_TICKS, self.pid):
             self.save_ship(leaving=False)
@@ -813,7 +865,7 @@ class Session:
                                   missions=st.missions_done, stored=st.stored,
                                   unlocked=st.unlocked, blueprints=st.blueprints,
                                   points=st.points, feats=st.feats, kept=st.kept,
-                                  advanced=st.advanced, charted=st.charted,
+                                  advanced=st.advanced, charted=st.charted, treaties=st.treaties,
                                   # with the workshop's queue: what a job took and the
                                   # job itself must never be saved one without the other
                                   ship=(sim.ship_state(self.pid, leaving=False)
@@ -902,14 +954,24 @@ class GameServer:
         # the bodies where they are at `start` (unix time; the server's start
         # in production, so each restart finds the planets moved on)
         # and as big as it has grown (growth.py)
+        if data_dir:
+            RL.renew(data_dir)           # (the white hole may have come: then it is a new one)
         self.growth = World(f"{data_dir}/world.json" if data_dir else None, growth)
+        # and with the last ring, if the invasion has begun (endgame.py)
+        self.endgame = EG.Endgame(f"{data_dir}/endgame.json" if data_dir else None)
         self.galaxy = Galaxy(seed, world, ALPHA_EPOCH_UNIX if start is None else start,
-                             self.growth.rings, tuple(self.growth.seeds))
+                             self.growth.rings, tuple(self.growth.seeds), self.endgame.final(),
+                             self.endgame.phase == EG.WON)
+        self.news = News(f"{data_dir}/news.json" if data_dir else None)
         self.policy = AssetPolicy(f"{data_dir}/asset_policy.json" if data_dir else None)
         self.stations = StationBook(f"{data_dir}/stations.json" if data_dir else None)
         self.sim = Sim(self.galaxy, training_drones=training_drones, seed=seed,
                        policy=self.policy, stock_only=stock_only, stations=self.stations,
-                       shared=SharedBook(f"{data_dir}/shared.json" if data_dir else None))
+                       shared=SharedBook(f"{data_dir}/shared.json" if data_dir else None),
+                       news=self.news, endgame=self.endgame)
+        if self.growth.opened and self.galaxy.single:
+            self.news.post("Command has enough information to approximate the farther reaches: "
+                           f"the {size(self.growth.rings)} map is now available.", "map")
         self.site_url = site_url
         self.store = PilotStore(f"{data_dir}/designs.json" if data_dir else None)
         # saved sign-ins are masked with a secret kept out of the data dir: the
@@ -947,7 +1009,7 @@ class GameServer:
         self.render_workers = render_workers
         self.world_cfg = WorldConfig(seed, world, training_drones, stock_only, self.sim.pvp,
                                      raster, self.galaxy.start, self.galaxy.rings,
-                                     self.galaxy.seeds)
+                                     self.galaxy.seeds, self.galaxy.final, self.galaxy.hole)
         R.use(raster, warm=render_workers == 0)   # for views rendered here (no workers)
         self.pool: RenderPool | None = None
         # battle films (battles.py): set up in start()
@@ -963,15 +1025,20 @@ class GameServer:
         self.max_pending = max_pending
         self.motd = motd
         self.web_chat = web_chat               # the website may post to the game's chat
-        self.chat_feed = CH.ChatFeed()         # pilots' lines, for the website
+        # pilots' lines, for the website and the PDA; private ones (sign-in only)
+        self.chat_feed = CH.ChatFeed(path=f"{data_dir}/chat.json" if data_dir else None)
+        self.mail = Mail(f"{data_dir}/mail.json" if data_dir else None)
+        self.stations.on_notice = self._station_news
         # chat commands (commands.py)
         self.admins = admins                   # the admins' pilot keys
         self.blocks = CMD.Blocks(f"{data_dir}/bans.json" if data_dir else None)
         self.commands = CMD.Commands(self)
         self.web_talk = WC.WebChat(self, data_dir)       # the website's chat box
+        self.pda = Pda(self, data_dir)                   # the pilots' web app
         self.last_ip: dict[str, str] = {}      # pilot key -> address, since the start only
         self.restart_task: asyncio.Task | None = None    # /restart's countdown ...
         self.restart_asked = asyncio.Event()             # ... and its end (__main__.py)
+        self.restart_text = CMD.RESTART_TEXT             # what pilots are told as it closes
         self.sessions: set[Session] = set()
         self.server: asyncio.base_events.Server | None = None
         self._tick_task: asyncio.Task | None = None
@@ -1023,6 +1090,7 @@ class GameServer:
                 ship.fought.discard(old.lower())
                 ship.fought.add(new.lower())
         self.policy.rename(old, new)
+        self.endgame.rename(old, new)
         self.blocks.rename(key, new)
         log.info("callsign changed: %r is now %r (%s)", old, new, key)
         self.broadcast(P.Msg(P.Channel.SYSTEM, f"{old} is now {new}."))
@@ -1045,7 +1113,8 @@ class GameServer:
                                    self.store.feats(session.key),
                                    self.store.kept(session.key),
                                    self.store.advanced(session.key),
-                                   self.store.charted(session.key))
+                                   self.store.charted(session.key),
+                                   self.store.treaties(session.key))
 
     def leave(self, session: Session) -> None:
         if session.pid is not None:
@@ -1074,7 +1143,9 @@ class GameServer:
         return self.server.sockets[0].getsockname()[1]
 
     def save_stations(self, force: bool = False) -> None:
-        """Player stations (stations.py): their damage and place, and any change."""
+        """Player stations (stations.py): their damage and place, and any change;
+        and the chat."""
+        self.chat_feed.save()
         if self.stations.path is None:
             return
         if self.sim.station_ships:
@@ -1115,6 +1186,7 @@ class GameServer:
             except asyncio.CancelledError:
                 pass
         self.save_stations()
+        await self.pda.stop()
         for s in list(self.sessions):
             s.close()
         if self.server:
@@ -1148,14 +1220,46 @@ class GameServer:
              web: bool = False) -> None:
         """A cleaned line to every player past WELCOME (echoed to its
         sender, `origin`), and a pilot's to the website's feed too. One from
-        the website may be longer: a calculator gets it in pieces."""
+        the website or a PDA may be longer: a calculator gets it in pieces."""
         base = P.CHAT_WEB if web else 0
         for s in list(self.sessions):
             if s.state == Session.PLAYING:
-                for part in WC.pieces(text) if web else (text,):
+                for part in WC.pieces(text):
                     s.send(P.Chat(base | (P.CHAT_OWN if s.pid == origin and not web else 0),
                                   sender, part))
         self.chat_feed.add(sender, text, web=web)
+
+    def private(self, sender: str, to: str, text: str) -> bool:
+        """A private message between two accounts (their keys). True: they are in
+        the game, and have it. It is kept either way (mail.py)."""
+        there = next((s for s in self.playing() if s.key == to), None)
+        name = self.store.callsign(sender) or "?"
+        if there is not None:
+            self._pm(there, name, text)
+        self.mail.send(sender, to, text, read=there is not None)
+        log.info("private message %s to %s", name, self.store.callsign(to))
+        return there is not None
+
+    @staticmethod
+    def _pm(s: Session, name: str, text: str) -> None:
+        for part in WC.pieces(text, CMD.PM_MARK):
+            s.send(P.Chat(0, name, part))
+
+    def deliver_mail(self, s: Session) -> None:
+        """A pilot launches: what was written to them meanwhile."""
+        got = self.mail.unread(s.key) if self.oidc is not None else []
+        for x in got[-MAIL_AT_LAUNCH:]:
+            self._pm(s, self.store.callsign(x["a"]) or "(gone)", x["text"])
+        if len(got) > MAIL_AT_LAUNCH:        # (those stay unread)
+            s.send(P.Msg(P.Channel.SYSTEM, f"{len(got) - MAIL_AT_LAUNCH} older messages are on your PDA "
+                                           "(the website's /pda)."))
+        self.mail.seen(got[-MAIL_AT_LAUNCH:])
+
+    def _station_news(self, name: str, text: str, key: str) -> None:
+        """What a pilot who is away is told of their station: on the PDA too."""
+        who = self.store.callsign_owner(name) if self.oidc is not None else None
+        if who is not None:
+            self.mail.alert(who, text, key)
 
     def post_web_chat(self, text: str, ip: str, name: str = CH.WEB_NAME) -> str | None:
         """A line from the website (after WebChat's limits), as `name`: the cleaned line,
@@ -1195,6 +1299,10 @@ class GameServer:
 
     def tick(self) -> None:
         self.sim.step()
+        if self.endgame.over and not self.restart_asked.is_set():     # reality.renew, at the next start
+            log.warning("the white hole: starting again")
+            self.restart_text = EG.OVER_TEXT
+            self.restart_asked.set()
         if self.sim.every(STATION_SAVE_TICKS):
             self.save_stations()
         if self.recorder is not None:

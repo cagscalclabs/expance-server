@@ -24,6 +24,7 @@ if TYPE_CHECKING:                                   # pragma: no cover
 
 OUTMATCHED = 1.5               # x the ship's own tech level: warned
 OUTMATCHED_TEXT = "Sensors indicate hostiles that outmatch you. Proceed with caution."
+FAR_BEYOND = 1000.0            # the Relic's Custodian, a Time-shifter base: no ship alone is a match
 SHIELD_WORTH = 2.0             # a point of shield, that comes back, in points of hull
 
 
@@ -58,7 +59,7 @@ def threat(sim: Sim, info: SectorInfo) -> float:
     if info.env == VOID and not sim.voids.beaten(info.sx, info.sy):
         level, might = danger(info.sx, info.sy, (0.0, 0.0, 0.0))
         most = max(most, WAVES[-1][1] * math.sqrt(level * might) * tech_level(SHADE_DESIGN))
-    return most
+    return FAR_BEYOND if sim.endgame.threat(info.sx, info.sy, info.env) else most
 
 
 def enter(sim: Sim, s: Ship) -> None:

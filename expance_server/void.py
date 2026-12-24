@@ -18,6 +18,7 @@ from . import vec as V
 from .clock import ticks
 from .galaxy import HOME, SECTOR_HALF, VOID, danger, mix32, ring_of
 from .ships import PartId
+from .treaty import land_key
 
 if TYPE_CHECKING:                                   # pragma: no cover
     from .sim import Ship, Sim
@@ -53,6 +54,17 @@ def garbled(sim: Sim, viewer: Ship, key: int) -> bool:
     return mix32(viewer.id, key, sim.ticks // ERR_TICKS) % 100 < ERR_PERCENT
 
 
+def umbra(sx: int, sy: int, pos=(0.0, 0.0, 0.0)):
+    """The Umbra of a void sector, met at pos: (its sim.Boss, the damage it does)."""
+    from .sim import SHADE_BOSS
+    level, might = danger(sx, sy, pos)
+    k = level / danger(HOME[0] + 1, HOME[1], (SECTOR_HALF, 0.0, 0.0))[0]   # (its plain self: at ring 1's edge)
+    return dataclasses.replace(SHADE_BOSS, key=f"void:{sx},{sy}", toughness=SHADE_BOSS.toughness * k,
+                               bounty=round(SHADE_BOSS.bounty * k),
+                               drops=tuple(d for d in SHADE_BOSS.drops
+                                           if ring_of(sx, sy) >= DROP_RING.get(d, 1))), might
+
+
 class Voids:
     def __init__(self, sim: Sim) -> None:
         self.sim = sim
@@ -69,7 +81,8 @@ class Voids:
         for pid in sim.players:
             s = sim.ships.get(pid)
             if s is not None and s.in_space and s.docked is None and not s.warp \
-                    and sim.galaxy.sector(s.sx, s.sy).env == VOID:
+                    and sim.galaxy.sector(s.sx, s.sy).env == VOID \
+                    and not sim.treaties.calm(s, land_key(s.sx, s.sy)):
                 here.setdefault((s.sx, s.sy), []).append(s)
         for key, pilots in here.items():
             v = self.at.setdefault(key, Void())
@@ -110,7 +123,6 @@ class Voids:
             self.sim.send(p.id, P.Msg(P.Channel.ALERT, text))
 
     def _send(self, key: tuple[int, int], v: Void, pilots: list[Ship]) -> None:
-        from .sim import SHADE_BOSS
         sim = self.sim
         boss = v.wave >= len(WAVES)
         n = ESCORT if boss else sim.rng.randint(*WAVES[v.wave])
@@ -120,13 +132,7 @@ class Voids:
             v.ids.add(self._place(sim.spawn_shade(*key, V.ZERO, *danger(*key, p.pos)), p))
         if boss:
             p = sim.rng.choice(pilots)
-            level, might = danger(*key, p.pos)
-            k = level / danger(HOME[0] + 1, HOME[1], (SECTOR_HALF, 0.0, 0.0))[0]   # (its plain self: at
-            b = dataclasses.replace(SHADE_BOSS, key=f"void:{key[0]},{key[1]}",     # ring 1's edge)
-                                    toughness=SHADE_BOSS.toughness * k,
-                                    bounty=round(SHADE_BOSS.bounty * k),
-                                    drops=tuple(d for d in SHADE_BOSS.drops
-                                                if ring_of(*key) >= DROP_RING.get(d, 1)))
+            b, might = umbra(*key, p.pos)
             o = sim.spawn_boss(b, *key, V.ZERO)
             o.might = might
             v.ids.add(self._place(o, p))
@@ -159,4 +165,4 @@ class Voids:
             o.hostile.add(p.id)
 
 
-__all__ = ["ESCORT", "SHADE", "STEALTH_POINTS", "UMBRA", "Void", "Voids", "WAVES", "garbled"]
+__all__ = ["ESCORT", "SHADE", "STEALTH_POINTS", "UMBRA", "Void", "Voids", "WAVES", "garbled", "umbra"]

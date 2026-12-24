@@ -38,6 +38,7 @@ import logging
 import time
 from collections import deque
 
+from .endgame import FACTION
 from .galaxy import HOME
 from .protocol import BodyKind
 from .sim import PLAYER, STARBASE, Sim
@@ -55,13 +56,14 @@ KINDS = {BodyKind.STAR: "star", BodyKind.PLANET: "planet", BodyKind.STATION: "st
 def _ship_kind(s) -> str:
     if s.kind == PLAYER:
         return "pilot"
-    return "drone" if (s.training or s.practice) else "vex"
+    return "drone" if (s.training or s.practice or s.ally) else "vex"
 
 
 def snapshot(sim: Sim, world: str, now: float, with_ships: bool = True) -> dict:
     ships = [s for s in sim.ships.values() if not s.destroyed and not s.cloaked and s.kind != STARBASE] \
         if with_ships else []
-    keys = {HOME} | {(s.sx, s.sy) for s in ships} | {(st.sx, st.sy) for st in sim.book.charted_all()}
+    keys = {HOME} | {(s.sx, s.sy) for s in ships} | {(st.sx, st.sy) for st in sim.book.charted_all()
+                                                               if st.faction != FACTION}   # (theirs are to be found)
     alive: dict[tuple[int, int, int], int] = {}
     for s in ships:
         if s.garrison is not None:
@@ -80,8 +82,9 @@ def snapshot(sim: Sim, world: str, now: float, with_ships: bool = True) -> dict:
                        for b, w in zip(info.bodies, where)]
             # finished player stations (a site under construction does not show)
             + [{"name": st.name, "kind": "station", "x": round(st.pos[0]), "y": round(st.pos[1]),
-                "z": round(st.pos[2]), "r": round(STATION_RADIUS), "look": 0, "owner": st.owner}
-               for st in sim.charted(sx, sy)],
+                "z": round(st.pos[2]), "r": round(STATION_RADIUS), "look": 0,
+                "owner": st.owner}
+               for st in sim.charted(sx, sy) if st.faction != FACTION],
             "posts": [{"body": g.body, "ships": g.count, "level": g.level,
                        "alive": alive.get((sx, sy, g.body), 0) if with_ships else None}
                       for g in info.garrisons],

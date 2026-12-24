@@ -65,7 +65,9 @@ _MESH_VS = "#version 330\n" + _MESH_BODY
 _INDEXED_VS = f"#version 330\n#define INDEXED\n#define MAX_VERTICES {MAX_VERTICES}\n" + _MESH_BODY
 _MESH_FS = """
 #version 330
-uniform vec3 light;
+uniform vec3 light;             // raster.lamp: toward it, what it lights, what shows anyway
+uniform vec3 key;
+uniform vec3 fill;
 uniform vec3 hv;
 in vec3 v_n;
 flat in vec3 v_base;
@@ -75,7 +77,7 @@ void main() {
     vec3 n = v_n / max(length(v_n), 1e-6);
     float lam = clamp(dot(n, light), 0.0, 1.0);
     float sp = pow(clamp(dot(n, hv), 0.0, 1.0), 24.0) * v_mat.x * 255.0;
-    vec3 lit = v_base * (0.22 + 0.95 * lam) + sp;
+    vec3 lit = v_base * (fill + key * lam) + sp * key / 0.95;
     if (v_mat.y != 0.0)
         lit = lit * (1.0 - v_mat.y) + v_base * v_mat.y;
     color = vec4(lit, 1.0);
@@ -325,8 +327,8 @@ class Gpu:
             v[..., 3:6] = tn
             v[..., 6:9] = tm[:, None, 0:3]
             v[..., 9:11] = tm[:, None, 3:5]
-            for k, val in (("grid", (W, H)), ("zmap", zmap), ("light", tuple(light)),
-                           ("hv", tuple(hv))):
+            for k, val in (("grid", (W, H)), ("zmap", zmap), ("light", tuple(light[0])),
+                           ("key", tuple(light[1])), ("fill", tuple(light[2])), ("hv", tuple(hv))):
                 self.mesh_prog[k].value = val
             ctx.depth_func = "<"
             vao = self._upload("mesh", v, self.mesh_prog, "3f 3f 3f 2f", "pos", "nrm", "base", "mat")
@@ -376,7 +378,8 @@ class Gpu:
         hi += (hi - lo) * 0.01 + 1e-3
         prog["zmap"].value = (2.0 / (hi - lo), -1.0 - 2.0 * lo / (hi - lo))
         prog["grid"].value = (W, H)
-        prog["light"].value = tuple(light)
+        for name, v in zip(("light", "key", "fill"), light):
+            prog[name].value = tuple(v)
         prog["hv"].value = tuple(hv)
         self.fbo.use()
         ctx.viewport = (0, 0, W, H)

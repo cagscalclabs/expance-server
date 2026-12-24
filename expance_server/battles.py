@@ -399,7 +399,7 @@ class Recorder:
                 if sec.heat > 60:
                     hot |= 1 << k
             thrust = sim._target_speed(s) > 1.0
-            rows.append([s.id, s.model, 0 if s.is_player else 1, *_vec(r), *_vec(s.frame.fwd, 3),
+            rows.append([s.id, s.model, 0 if s.is_player or s.ally else 1, *_vec(r), *_vec(s.frame.fwd, 3),
                          *_vec(s.frame.up, 3), int(not s.destroyed), int(thrust), dead, hot,
                          int(part), int(jump), int(s.shield > 0.5)])
         bolts = []

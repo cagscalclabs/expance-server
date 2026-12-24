@@ -281,7 +281,10 @@ hits if its path passes within the target's radius + 4 m, so a target that
 jinks hard enough while the bolt is in flight makes it miss. Views draw a
 bolt on the line from its gun, where that is now, to the point it was aimed
 at (`sim.py _bolt_seen`): the shooter turns and flies on after the shot, and
-drawn from where it truly left, a bolt seemed to come from beside the ship. Each shot needs 4 PU of capacitor.
+drawn from where it truly left, a bolt seemed to come from beside the ship. Shots of one
+mount within 0.6 s of each other at one target are drawn as one stream, from the last
+one's tail to the first one's head (`_streams`): one object instead of four or five.
+Each shot still hits by itself, with its own damage. Rounds of launchers are never merged. Each shot needs 4 PU of capacitor.
 Rockets are slower (up to about 600 m/s). A pod fires from its 4-round
 magazine and reloads one round every 3 s from the cargo hold, until the hold
 runs out. Rockets home on the selected target if it is within the pod's
@@ -477,14 +480,37 @@ One key, [y=] (ACTION 9), and the pilot decides; nothing docks by itself.
 - Nothing in range: [y=] opens the **station screen for empty space**:
   found a station here, or deliver steel to yours (below).
 
+## What a packet costs
+
+The calculator's TCP/IP stack hands over about one packet each time it is
+serviced, and each costs it 10-15 ms, whatever is in it. In a fight (150 ms a
+frame) they used to queue up faster than they were taken, and the picture was
+1.5 s old. So: the client takes what there is after a slow frame, and the server
+bundles. What a tick queues goes out in one write, with the VIEW a render worker
+is still drawing (at most 50 ms); a client that is behind with its VIEWs gets
+STATUS, CONTACTS and POWER with the next one, not on their own (at most 0.5 s).
+
 ## Light
 
 Space near something that shines is lit (`glow.py`, VIEW's glow block): the
-whole view takes on its colour, more the closer it is, and rings brighten toward
-it. A star's glow starts at 0.3 × Earth's sunlight and is full at 150 × (about
+whole view takes on its colour, more the closer it is, and a halo brightens toward
+it. The server renders the halo, a sprite the calculator keeps and blits; the
+colours are palette entries, so a change of light repaints nothing. (The
+calculator used to paint rings over the whole view: that halved its frame rate
+in a turn.) A star's glow starts at 0.3 × Earth's sunlight and is full at 150 × (about
 41 ls from the Sun); a black hole's starts 30 of its discs away; a nebula tints
 the space in and round it. Faint stars are lost in the light. A new kind of
 source (a pulsar, a gamma-ray burst) is one entry in `glow.SOURCES`.
+
+Close to a star or a black hole (from level 0.6 on: about 100 ls from the Sun)
+space itself lights up: the ambient colour and the halo both grow faster.
+
+Ships and stations are lit by the brightest source of their sector, from where
+it is and in its colour (`glow.starlight`, `raster.lamp`): one side bright, one
+in shadow, stronger near it. In a dark sector the old light, over the camera's
+shoulder, is back. The pilot's own hull holds still on the screen, so its light
+moves in steps of 24 degrees in a turn and settles when the turn ends
+(`glow.lamps`): a turn costs about 130 bytes a view, not a hull each.
 
 ## Missions (patrol)
 
@@ -495,7 +521,7 @@ source (a pulsar, a gamma-ray burst) is one entry in `glow.SOURCES`.
 - **Bosses and blueprints**: the Champion (Pluto), the Corona (the Sun) and
   the Umbra (void space) drop blueprints for parts no shipyard sells (Advanced
   drive; Corona drive and Solar pulse; Cloaking device and, from ring 2
-  outward, Slipstream drive). At their own station the pilot unlocks the part for
+  outward, Slipstream drive), and so does the Relic's Custodian (QI Drive). At their own station the pilot unlocks the part for
   themself alone; at a Waypoint they share it with every pilot, for 10,000 cr
   and a diplomacy point. Either way the part is still to be bought. Losing the
   ship first loses the blueprint (SHIPS.md, Vex bosses).
@@ -796,6 +822,47 @@ gets one VIEW per second. STATUS is sent on change (at most every 2 ticks)
 and at least once a second. CONTACTS and POWER twice a second. The server
 drops clients that are silent for 10 s or exceed a 48-frame burst /
 30 frames/s sustained.
+
+## The end of the map
+
+Nine rings open with the map's age. In the ninth stands **the Relic**, with the last
+conventional boss. Its first defeat starts a countdown of 7 days, which every pilot
+is told of (and again 3 days, 1 day and 1 hour before the end); then **ring 10**
+opens, under the running game, and with it the invasion of the **Time-shifters**:
+five sectors with a base in each, and raids on pilots' stations that grow with every
+station they take (SHIPS.md, "The Time-shifters"; `endgame.py`). When the five bases
+are destroyed the invasion is over. The state is in `endgame.json`. Pilots are not
+told how to win: announcements, the PDA and the website only hint, and the World Map
+leaves the bases out.
+
+**Treaties** (`treaty.py`) are how diplomacy points count here. While the invasion is
+on, whoever holds a sector (the Vex near their posts and the Sun, Shades in void space,
+the Relic's machines) swarms a pilot who comes, and locks weapons. Without a diplomacy
+point they open fire after 5 s, and pay nothing. With one they wait: 30 s without a shot
+and the sector's boss hails. [y=] answers, a point buys the treaty, and the boss tells
+what it knows of the Time-shifters. From then on, for that pilot alone, that sector's
+hostiles are passive (and cannot be harmed by them), its boss does not come, and the
+boss flies with them instead: it launches, docks and warps with them, fights what they
+fight, and is back 30 min after it is shot down. One treaty a sector: at Home it is the
+Corona by the Sun and the Champion elsewhere, and it covers all Vex there. Treaties are
+in the pilot's record.
+
+**The white hole.** The victory starts a month's countdown (`Endgame.until`), with
+reminders a week, a day, an hour and 5 minutes before. From the next start a white hole
+stands over the centre of the map. When its time comes the server starts again, and
+`reality.py` renews the data before anything reads it: the map 1 x 1 and its age 0, no
+stations, no shared blueprints, no invasion, and of each account's record only the
+callsign. Sign-ins, bans, takedown strikes, chat, messages, news and films stay. The old
+files are kept in `realities/<date>/`.
+
+## The PDA
+
+`/pda` on the website is the game's radio without a ship (`pda.py`): chat and private
+messages as oneself, with what was said before, and the **news** (`news.py`): the map
+grown, blueprints shared, bosses destroyed, the invasion, what an admin says. It can
+be installed on a phone or a computer, and the news is an RSS feed too (`/news.xml`).
+A pilot signs in with the account they play with; that puts nothing in space and
+takes no seat.
 
 ## Roadmap
 
