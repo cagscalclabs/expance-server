@@ -1,4 +1,5 @@
 """The website's chat box (webchat.py): handles, limits, spam."""
+import asyncio
 import json
 
 import pytest
@@ -184,7 +185,7 @@ def test_an_ip_banned_address_and_a_closed_chat():
 
 
 def test_the_page_learns_its_name():
-    site = W.Site(W.SiteInfo(), None, lambda: {}, chat_name=lambda ip: f"at {ip}",
+    site = W.Site(W.SiteInfo(), None, lambda: {}, chat_name=lambda ip, named: f"at {ip}",
                   chat_feed=lambda after, history=False: b"{}")
     r = site.handle(W.Request("GET", "/chat.json", "me=1", {}, b"", IP))
     assert json.loads(r.body) == {"as": f"at {IP}"}
@@ -193,3 +194,46 @@ def test_the_page_learns_its_name():
 def test_an_untrusted_proxy_is_noticed():
     assert W._unheard("172.18.0.2", {"x-real-ip": IP})
     assert not W._unheard("172.18.0.2", {}) and not W._unheard(OTHER, {"x-real-ip": IP})
+
+
+LAN, LAN2, PROXY = "192.168.2.50", "192.168.2.51", "172.18.0.2"
+
+
+def test_a_visitor_on_the_servers_own_network_has_a_handle(chat):
+    w, server, clock = chat
+    assert w.post("/handle Home", LAN, True)[1]["as"] == "Home"
+    assert w.name(LAN, True) == "Home" and w.name(LAN2, True) == "WEB"
+    assert w.post("/handle home", LAN2, True)[0] == 409
+    w.post("hi", LAN, True)
+    assert server.said == [("Home", "hi")]
+    clock.t += 5
+    assert w.post("/handle Home2", LAN, False)[0] == 409       # nobody named it
+    for i in range(100):                                      # may be a gateway: never blocked
+        assert w.post("BUY", LAN, True)[0] in (200, 429)
+
+
+@pytest.mark.parametrize("proxies,real,status", [
+    ("private", LAN, 200), ("private", IP, 200), ("private", None, 409), ("", LAN, 409)])
+def test_a_handle_through_a_proxy(chat, proxies, real, status):
+    """Over HTTP, as the proxy sends it."""
+    w, server, clock = chat
+    site = W.Site(W.SiteInfo(), None, lambda: {}, chat_post=w.post, chat_name=w.name,
+                  chat_feed=lambda after, history=False: b"{}")
+    # the peer (the proxy) is 127.0.0.1, which is private too
+
+    async def t():
+        web = W.WebServer(site, W.parse_proxies(proxies))
+        port = await web.start("127.0.0.1", 0)
+        try:
+            body = b"text=%2Fhandle+Home"
+            r, wr = await asyncio.open_connection("127.0.0.1", port)
+            wr.write(b"POST /chat HTTP/1.1\r\nHost: x\r\nX-Expance-Chat: 1\r\n"
+                     b"Content-Type: application/x-www-form-urlencoded\r\n"
+                     + (b"X-Real-IP: %s\r\n" % real.encode() if real else b"")
+                     + b"Content-Length: %d\r\n\r\n" % len(body) + body)
+            got = await r.read()
+            wr.close()
+            assert int(got.split()[1]) == status, got
+        finally:
+            await web.stop()
+    asyncio.run(t())

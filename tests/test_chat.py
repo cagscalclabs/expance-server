@@ -143,7 +143,7 @@ class Clock:
 def chat_site(clock=None):
     posted = []
 
-    def post(text, ip):
+    def post(text, ip, named):
         text = CH.clean(text)
         if text:
             posted.append((text, ip))

@@ -160,6 +160,7 @@ class Request:
     headers: dict[str, str]
     body: bytes
     ip: str
+    named: bool = False           # a trusted proxy said `ip` (it isn't the proxy's own)
 
 
 @dataclass
@@ -324,8 +325,8 @@ class Site:
                  clock: Callable[[], float] = time.monotonic,
                  world_map: Callable[[], bytes] | None = None,
                  films=None,
-                 chat_post: Callable[[str, str], tuple[int, dict]] | None = None,
-                 chat_name: Callable[[str], str] | None = None,
+                 chat_post: Callable[[str, str, bool], tuple[int, dict]] | None = None,
+                 chat_name: Callable[[str, bool], str] | None = None,
                  chat_feed: Callable[[int], bytes] | None = None,
                  gallery: Callable[[], list[tuple[str, str]]] | None = None, pda=None) -> None:
         self.info = info
@@ -425,7 +426,7 @@ Not affiliated with Texas Instruments.</small></p></section></div></main></body>
         if q.get("history", ["0"])[0] == "1":
             return Response(200, self.chat_feed(0, True), "application/json")
         if q.get("me", ["0"])[0] == "1" and self.chat_name is not None:
-            return Response(200, json.dumps({"as": self.chat_name(req.ip)}).encode(),
+            return Response(200, json.dumps({"as": self.chat_name(req.ip, req.named)}).encode(),
                             "application/json")
         after = q.get("after", ["0"])[0]
         after = int(after) if after.isdigit() and len(after) < 10 else 0
@@ -452,7 +453,7 @@ Not affiliated with Texas Instruments.</small></p></section></div></main></body>
         text = form.get("text", [""])[0][:MAX_SHORT]
         if not text.strip():
             return answer(400, ok=False, error="Type a message first.")
-        status, body = self.chat_post(text, req.ip)
+        status, body = self.chat_post(text, req.ip, req.named)
         return answer(status, **body)
 
     # ---- battle films (battles.py)
@@ -726,6 +727,7 @@ class WebServer:
             try:
                 req = await asyncio.wait_for(read_request(reader, ip), REQUEST_TIMEOUT)
                 req.ip = visitor(ip, req.headers, self.proxies)
+                req.named = req.ip != ip
                 if not self.told and req.ip == ip and _unheard(ip, req.headers):
                     self.told = True
                     log.warning("a proxy at %s names its visitors (X-Real-IP) but is not trusted, "

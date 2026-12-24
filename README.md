@@ -443,7 +443,9 @@ and the pilot need not be online unless it says so. TIME is `30m` (or just
 - Behind a proxy the website sees only the proxy's address. Have the proxy set
   `X-Real-IP` and name it in `--trusted-proxies` (`EXPANCE_TRUSTED_PROXIES`):
   its address or network, or `private` for any private address. On CagsCalcLabs
-  hosting that is the default. Without it web chat has no handles. The website's
+  hosting that is the default. Without it web chat has no handles. Visitors on
+  the server's own network may have a private address there; they can have
+  handles, but are never blocked for spam. The website's
   rate limits then count per visitor too.
 - Admin commands are logged with who gave them. For a private message the log
   says who wrote to whom, not what.

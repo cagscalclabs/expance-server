@@ -9,10 +9,13 @@ Each address may send FAST lines a second. One that keeps pushing (SPAM_*) is
 blocked from web chat, longer each time (BLOCKS); it can still play. Without
 visitors' addresses (behind a proxy that is not in --trusted-proxies all of
 them look like one) there are no handles, and nobody is blocked, for that would
-be everybody.
+be everybody. A private address that a trusted proxy names is somebody on the
+server's own network: they have handles too, but are never blocked, for it may
+be a gateway many come through.
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import textwrap
@@ -43,6 +46,19 @@ BLOCKS = (3600.0, 86400.0, 7 * 86400.0)    # the first block, the second, every 
 HANDLE_AGE = 90 * 86400.0     # s: a handle not used for so long is free again
 MAX_HANDLES = 4096
 RESERVED = {CH.WEB_NAME, SERVER_NAME, "SYSTEM", "ADMIN", "OFF"}
+
+
+def visitor_key(ip: str, named: bool) -> str | None:
+    """Whose handle it is: the network(), or a private address if a trusted
+    proxy named it (web.visitor). None: nobody can tell."""
+    net = network(ip)
+    if net is None and named:
+        try:
+            a = ipaddress.ip_address(ip)
+        except ValueError:
+            return None
+        return str(getattr(a, "ipv4_mapped", None) or a)
+    return net
 
 
 class Handles:
@@ -127,20 +143,21 @@ class WebChat:
         return (self.server.store.callsign_owner(name) is not None
                 or any(s.name.lower() == low for s in self.server.playing()))
 
-    def name(self, ip: str) -> str:
+    def name(self, ip: str, named: bool = False) -> str:
         """Who a line from this address is from (a pilot who has since taken
         the name has the better claim)."""
-        net = network(ip)
+        net = visitor_key(ip, named)
         got = self.handles.get(net) if net else None
         return got if got and not self._pilot(got) else CH.WEB_NAME
 
-    def _handle(self, args: str, ip: str) -> tuple[int, dict]:
+    def _handle(self, args: str, ip: str, named: bool) -> tuple[int, dict]:
         def no(why: str, status: int = 400) -> tuple[int, dict]:
             return status, {"ok": False, "error": why}
-        net = network(ip)
+        net = visitor_key(ip, named)
         if net is None:
+            log.warning("web chat: no handle for %s: no trusted proxy named that address", ip)
             return no("Handles are off: this server can't tell its visitors apart.", 409)
-        now = self.name(ip)
+        now = self.name(ip, named)
         if not args:
             return 200, {"ok": True, "as": now, "note":
                          "You have no handle. Type /handle NAME." if now == CH.WEB_NAME
@@ -180,7 +197,7 @@ class WebChat:
         return f"Blocked from web chat {span(seconds)}: spam."
 
     # ---- a line
-    def post(self, text: str, ip: str) -> tuple[int, dict]:
+    def post(self, text: str, ip: str, named: bool = False) -> tuple[int, dict]:
         """POST /chat: the HTTP status and the answer."""
         def no(status: int, why: str) -> tuple[int, dict]:
             return status, {"ok": False, "error": why}
@@ -204,11 +221,11 @@ class WebChat:
             verb, _, args = text[1:].partition(" ")
             if verb.lower() != "handle":
                 return no(400, "The only command here is /handle NAME.")
-            status, body = self._handle(args.strip(), ip)
+            status, body = self._handle(args.strip(), ip, named)
             return status, body
         if not self.total.allow("*"):
             return no(429, "Chat is busy. Try again in a moment.")
-        name = self.name(ip)
+        name = self.name(ip, named)
         sent = self.server.post_web_chat(text, ip, name)
         if sent is None:
             return no(403, "Web chat is closed to you right now.")
