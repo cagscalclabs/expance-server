@@ -217,10 +217,10 @@ def test_a_hardpoint_gives_back_the_plates_it_took(world):
     dock(world, s)
     s.cargo[ItemId.HARDPOINT_KIT] = 1
     n = s.cargo[ItemId.STEEL] = SH.slot_plates(s.design.frame)
-    assert world.systems(pid, WS.OP_HARDPOINT, 4).job == WS.HARDPOINT
+    assert world.systems(pid, WS.OP_HARDPOINT, 4).slot_jobs == 1
     assert ItemId.STEEL not in s.cargo
     s.design = s.design.with_hull_alloy(Alloy.DURASTEEL)
-    world.systems(pid, WS.OP_STOP)
+    world.systems(pid, WS.OP_STOP_SLOT)
     assert s.cargo[ItemId.STEEL] == n and ItemId.DURASTEEL not in s.cargo
 
 

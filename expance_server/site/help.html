@@ -50,6 +50,7 @@
             <li><a href="#flying-speed">Speed and warp</a></li>
             <li><a href="#flying-dock">Docking and orbit</a></li>
             <li><a href="#flying-power">Power</a></li>
+            <li><a href="#flying-gas">Reactor gas</a></li>
             <li><a href="#flying-space">Gravity, heat and rocks</a></li>
           </ol></li>
         <li><a href="#map">4. The map</a>
@@ -129,6 +130,7 @@
         <h3 id="start-signin">Signing in</h3>
         <p>Servers that have accounts ask you to sign in the first time. The calculator shows a web address and a short code. Open the address on a phone or computer, sign in, and type the code. The game carries on by itself as soon as you have.</p>
         <p>After that the calculator keeps a <strong>saved sign-in</strong> for that server, so later visits skip the code. It lasts 30 days from the last time you used it. Your callsign is tied to your account: nobody else can fly as you.</p>
+        <p><strong>To change your callsign</strong>, type the new one when you connect and sign in with the code once more. It must not be another pilot's. Your ship, credits, stations and everything else stay yours, everyone online is told, and your old callsign is free for anyone to take.</p>
 
         <h3 id="start-assets">Your own ship art</h3>
         <p>You can bring your own ship model and colours in an asset pack, an AppVar named <code>EXPASSET</code>. The game loads it at start (the title screen shows how many assets it accepted) and uploads it when you connect. The pack can only change <strong>your own ship</strong> (a solid mesh, a wireframe model or a 64 × 64 texture) and <strong>your palette</strong>. Pilots near you see your ship; only you see your palette. Stations, planets and the Vex always use the default art. You must have the rights to whatever you upload: see <a href="/legal#content">User-Generated Content</a>.</p>
@@ -160,6 +162,7 @@
           <tr><td><kbd>trace</kbd></td><td>The power screen.</td></tr>
           <tr><td><kbd>window</kbd></td><td>Systems, the ship's workshop (not during a fight).</td></tr>
           <tr><td><kbd>ln</kbd></td><td><strong>Chat</strong>: type a line to every pilot on the server and the World Map page (see <a href="#controls-chat">Chat</a>).</td></tr>
+          <tr><td><kbd>log</kbd></td><td><strong>Console</strong>: the last 64 lines of chat, alerts and messages, while your ship flies on. <kbd>▲</kbd> <kbd>▼</kbd> scroll a line, <kbd>◀</kbd> <kbd>▶</kbd> a page, <kbd>clear</kbd> closes it.</td></tr>
           <tr><td><kbd>clear</kbd></td><td>Sign off. Your ship stays where you left it.</td></tr>
         </tbody></table></div>
 
@@ -174,10 +177,11 @@
 
         <h3 id="controls-shipyard">Shipyard</h3>
         <div class="tablewrap"><table class="keys"><thead><tr><th>Key</th><th>What it does</th></tr></thead><tbody>
-          <tr><td><kbd>▲</kbd> <kbd>▼</kbd></td><td>Pick a row: the template, the hull frame, then one row per slot.</td></tr>
+          <tr><td><kbd>▲</kbd> <kbd>▼</kbd></td><td>Pick a row: the template, the hull frame, then the slots of one section.</td></tr>
+          <tr><td><kbd>+</kbd> <kbd>−</kbd></td><td>Go to the next or previous section of the ship.</td></tr>
           <tr><td><kbd>◀</kbd> <kbd>▶</kbd></td><td>Change it. A slot only offers parts that are allowed in its section.</td></tr>
           <tr><td><kbd>del</kbd></td><td>Empty the slot.</td></tr>
-          <tr><td><kbd>alpha</kbd></td><td>In a refit at a station: add a slot. Pick the section with <kbd>▲</kbd> <kbd>▼</kbd> and press <kbd>enter</kbd> (<kbd>clear</kbd> cancels). It takes a hardpoint kit from the hold and plates of the frame's alloy, and the new, empty slot appears in the list after 60 s.</td></tr>
+          <tr><td><kbd>alpha</kbd></td><td>In a refit at a station: add a slot. Pick the section with <kbd>▲</kbd> <kbd>▼</kbd> and press <kbd>enter</kbd> (<kbd>clear</kbd> cancels). It takes a hardpoint kit from the hold and plates of the frame's alloy, and the new, empty slot appears in the list after 60 s. The shipyard shows the time left. <kbd>alpha</kbd>, then <kbd>del</kbd>, stops the work and gives back what it took.</td></tr>
           <tr><td><kbd>enter</kbd></td><td>Commission and launch. The header shows your credits and what launching costs or refunds.</td></tr>
           <tr><td><kbd>clear</kbd></td><td>Sign off (or, in a refit at a station, go back).</td></tr>
         </tbody></table></div>
@@ -187,13 +191,14 @@
         <div class="tablewrap"><table class="keys"><thead><tr><th>View</th><th>Keys</th></tr></thead><tbody>
           <tr><td>Everywhere on the map</td><td><kbd>2nd</kbd> long-range scan, <kbd>del</kbd> cancel the autopilot course, <kbd>trace</kbd> power, <kbd>graph</kbd> or <kbd>clear</kbd> back to flight.</td></tr>
           <tr><td>Sector chart</td><td><kbd>▲</kbd> <kbd>▼</kbd> pick a body, <kbd>+</kbd> <kbd>−</kbd> zoom, <kbd>enter</kbd> autopilot to the body, <kbd>◀</kbd> <kbd>▶</kbd> switch to Tactical, <kbd>mode</kbd> galaxy grid.</td></tr>
-          <tr><td>Tactical</td><td><kbd>▲</kbd> <kbd>▼</kbd> pick a ship, <kbd>alpha</kbd> lock it as your target, <kbd>enter</kbd> lock and intercept it, <kbd>X,T,θ,n</kbd> lock and follow it, <kbd>+</kbd> <kbd>−</kbd> zoom, <kbd>◀</kbd> <kbd>▶</kbd> back to the sector chart.</td></tr>
+          <tr><td>Tactical</td><td><kbd>▲</kbd> <kbd>▼</kbd> pick a ship, <kbd>alpha</kbd> cloak on or off, <kbd>enter</kbd> lock and intercept it, <kbd>X,T,θ,n</kbd> lock and follow it, <kbd>+</kbd> <kbd>−</kbd> zoom, <kbd>◀</kbd> <kbd>▶</kbd> back to the sector chart.</td></tr>
           <tr><td>Galaxy grid</td><td>Arrows move the cursor (<kbd>▲</kbd> is +y), <kbd>enter</kbd> autopilot to that sector's centre, <kbd>mode</kbd> back to the chart.</td></tr>
         </tbody></table></div>
 
         <h3 id="controls-chat">Chat (<kbd>ln</kbd>)</h3>
         <p>The chat window opens over the instruments while your ship flies on: it keeps its course and speed, and the steering keys type instead. Letters are the keys' green labels and <kbd>0</kbd> is a space. <kbd>alpha</kbd> switches between capitals, small letters and 123 (digits and punctuation: <kbd>sto→</kbd> !, <kbd>x²</kbd> ?, <kbd>x⁻¹</kbd> ', <kbd>,</kbd> <kbd>(</kbd> <kbd>)</kbd> <kbd>.</kbd> and the operators). <kbd>del</kbd> erases, <kbd>enter</kbd> sends the line and closes the window, <kbd>clear</kbd> empties it (or closes the window, keeping a line you did not send). A line holds 64 characters, and you can send one every 2 seconds.</p>
-        <p>Lines from other pilots appear at the top of the screen in pink, after their callsign in cyan; lines from visitors to the World Map page come as <strong>WEB</strong>, in green. Your own lines go to the World Map page too, shown in a bubble by your ship on the system chart (which, like the ships, is two minutes behind). Be kind: everything said in chat is public and logged by the server.</p>
+        <p>Lines from other pilots appear at the top of the screen in pink, after their callsign in cyan; lines from visitors to the World Map page come as <strong>WEB</strong>, or the handle they chose, in green. Your own lines go to the World Map page too, shown in a bubble by your ship on the system chart (which, like the ships, is two minutes behind). Be kind: everything said in chat is public and logged by the server.</p>
+        <p>A line that starts with <strong>/</strong> (the <kbd>÷</kbd> key, in 123) is a command, and only you see the answer: <strong>/who</strong> lists the pilots online, <strong>/msg</strong> <em>callsign text</em> sends a private message to one of them, <strong>/id</strong> tells your account id, and <strong>/help</strong> lists the commands.</p>
 
         <h3 id="controls-power">Power</h3>
         <p><kbd>▲</kbd> <kbd>▼</kbd> pick a system, <kbd>+</kbd> <kbd>−</kbd> set its level from 0 to 10 (life support is fixed), <kbd>enter</kbd> everything to 10, <kbd>÷</kbd> all stop, <kbd>graph</kbd> the map, <kbd>trace</kbd> or <kbd>clear</kbd> back to flight.</p>
@@ -235,7 +240,7 @@
           <tr><td>Row 4</td><td><strong>Ammo</strong> ready in the selected launcher type, "+N" rounds in the hold, and the most urgent status: Collision!, NO POWER, Fire at will, Gravity!, Low power, Overheat, Docked, Orbit, Autopilot.</td></tr>
           <tr><td>Right</td><td>Radar, forward up.</td></tr>
         </tbody></table></div>
-        <p>Hits on you scroll in red ("Laser hit, fore"), hits you land in light blue, alerts in orange. The crosshair turns red while the selected weapon has a firing solution. When a fight goes quiet for 10 seconds you get a summary: time, shots, hits, accuracy, damage each way and kills.</p>
+        <p>Hits on you scroll in red ("Laser hit, fore"), hits you land in light blue, alerts in orange. The crosshair turns red while the selected weapon has a firing solution. When a fight goes quiet for 10 seconds, with no enemy left in your sensor range, you get a summary: time, shots, hits, accuracy, damage each way and kills.</p>
 
         <h3 id="flying-speed">Speed and warp</h3>
         <p><kbd>+</kbd> and <kbd>−</kbd> step the set speed up a ladder (10, 25, 50, 100 m/s … 1, 10, 100, 1000 km/s …) up to your engine's rating. The ship accelerates toward it along its nose.</p>
@@ -253,11 +258,23 @@
         <p>The power screen (<kbd>trace</kbd>) sets each system from 0 to 10. A lower level saves power and weakens the system: engines go slower, shields recharge slower, sensors see less far, weapons fire slower, radiators cool less, and RCS turns slower.</p>
         <div class="callout"><p><strong>Power failure.</strong> If demand outruns the generators and the capacitor runs dry, everything but life support goes down. Shields collapse, weapons stop, the ship can't turn or thrust and drops out of warp. The systems come back once the capacitor recharges to 25 %. Shed load before that happens. A damaged generator makes less power, and one in a section at 150 heat or more shuts down.</p></div>
 
+        <h3 id="flying-gas">Reactor gas</h3>
+        <p>A <strong>fusion reactor</strong> burns gas from its 100 kg tank. A fission reactor is weaker but needs none. New ships start with a full tank, which lasts 8 hours or more. The power screen (<kbd>trace</kbd>) shows how much is aboard and how long it lasts.</p>
+        <ul>
+          <li><strong>Collecting is automatic.</strong> Fly into a cloud or orbit a gas giant, out of warp. Gas fills the tank first, then the cargo hold. The HUD says <em>Collecting</em>.</li>
+          <li><strong>Hydrogen</strong> (5 minutes of full power a kilogram): the L4 and L5 clouds by the Moon. Stations also sell it.</li>
+          <li><strong>Deuterium</strong> (8 minutes): nebulae. <strong>Helium-3</strong> (12 minutes): gas giants, such as Jupiter. <strong>Exotic gas</strong> (25 minutes): void space.</li>
+          <li><strong>Every gas can be sold</strong> at a station. The tank burns the cheapest first and is topped up from the hold.</li>
+          <li><strong>Out of gas</strong>, the reactor lives off background radiation, about a third of its power. Cut systems on the power screen to stay under it: with only the engines on, most ships still manage warp 1.</li>
+          <li>The reactor's <strong>Efficiency</strong> upgrade makes gas last longer and gets more out of the radiation.</li>
+          <li>Docked or signed off, you burn nothing.</li>
+        </ul>
         <h3 id="flying-space">Gravity, heat and rocks</h3>
         <p>The planets go round the Sun and the moons round their planets, at their real speeds. When the server restarts each night they are a day further on. A ship near a planet travels with it, so a ship parked by Earth stays by Earth and speeds there are measured against Earth. Stations stay put beside their planet.</p>
         <ul>
           <li><strong>Gravity.</strong> Every body pulls, harder the heavier it is and the closer you are. Your drive holds the ship against the pull, which leaves less thrust to manoeuvre with. If the pull is stronger than your drive, or the power fails, you fall. Hitting a planet or a star destroys the ship.</li>
           <li><strong>Gravity wells.</strong> Warp needs nearly flat space. Close to a heavy body (36,000 km around Earth, 70 light-seconds around the Sun) warp won't engage, and a ship that warps into a well drops out at its edge, slowed down. Fly out of the well before you warp, and plan warp legs around planets and stars. The map's <a href="#map-chart">gravity line</a> shows the pull and how close it is to beating your drive. Warping to a star drops you out further out, clear of its heat (158 light-seconds from the Sun), so you can wait there safely.</li>
+          <li><strong>Light.</strong> Space glows near a star, a black hole's disc or a nebula, brighter the closer you are.</li>
           <li><strong>Starlight.</strong> Close to a star its light overloads the shields on the side facing it, then heats the hull there until it burns. The console warns you. Mercury is safe, and so is where the autopilot stops or warp drops you.</li>
           <li><strong>Black holes.</strong> A few sectors have a black hole where the star should be. It gives no light, but its pull is enormous and its tides tear apart a ship that gets too close, hundreds of thousands of kilometres out.</li>
           <li><strong>Rocks.</strong> At dogfight speeds an asteroid field is harmless. Racing through one is not: a rock hits with its speed squared, and many times the field's safe speed it wrecks a ship. The console tells you the safe speed when you enter too fast.</li>
@@ -279,11 +296,11 @@
         <h3 id="map-tactical">Tactical</h3>
         <p><kbd>◀</kbd> or <kbd>▶</kbd> on the chart switches to Tactical: every ship in sensor range, with its range and hull. They are marked <span class="tag red">Enemy</span> (a hostile Vex, or a player who shot at you in the last minute), <span class="tag">Neutral</span> or <span class="tag green">Ally</span>.</p>
         <ul>
-          <li><kbd>alpha</kbd> locks the ship as your target.</li>
+          <li><kbd>alpha</kbd> turns your <a href="#cloak">cloaking device</a> on or off, if you have one.</li>
           <li><kbd>enter</kbd> sets an <strong>intercept</strong>: the autopilot chases it and holds 2.5 km off, matching its speed.</li>
           <li><kbd>X,T,θ,n</kbd> <strong>engages</strong> it: your ship follows it in the combat mode, close enough for full damage (see <a href="#weapons-engage">Engaging</a>). Engaging needs your sensors above 50 % power.</li>
         </ul>
-        <p>Your contact range is 50 km, plus 1 light-second for each sensor array, scaled by the sensor power level. Stations in your sector are always shown.</p>
+        <p>Your contact range is 50 km, plus 1 light-second for each sensor array, scaled by the sensor power level. A sensor array also helps your aim: weapons reach 5 % further, and 2 % more for each of its range upgrades (15 % at most). Stations in your sector are always shown.</p>
 
         <h3 id="map-galaxy">Galaxy grid and scans</h3>
         <p><kbd>mode</kbd> switches to the galaxy grid of sectors. Move the cursor and press <kbd>enter</kbd> to fly to the centre of a sector. <kbd>2nd</kbd> runs a <strong>long-range scan</strong> of the sectors around you: what is in them, including Vex posts. It reaches 1 sector, 2 with sensors at 50 % power or more, and 3 with a sensor array fitted.</p>
@@ -427,7 +444,7 @@
         <header><h2 id="workshop-h">Alloys and the workshop</h2><span>10</span></header>
         <p>Every part, and the hull frame itself, is built of an alloy. A new ship is all steel. Strength multiplies a module's hit points (and an armor plate's armor); the three "taken" columns multiply the damage of that kind that reaches it, so lower is better. Density changes part of the mass. On the frame, the alloy works the same way on every section's structure and on the keel.</p>
         {{table:alloys}}
-        <p>The <strong>Systems</strong> screen (<kbd>window</kbd>, not during a fight) is the workshop. Up to 6 jobs queue and run one at a time in the background, and they pause during a fight. Sign off at a dock and the work goes on while you are away: turn the calculator off and collect the results later.</p>
+        <p>The <strong>Systems</strong> screen (<kbd>window</kbd>, not during a fight) is the workshop. Up to 6 jobs queue and run one at a time in the background, and they pause during a fight, which lasts as long as an enemy is in your sensor range. Sign off at a dock and the work goes on while you are away: turn the calculator off and collect the results later.</p>
         <ul>
           <li><strong>Repair</strong> a part with plates of its own alloy from your hold: from nothing to full costs a quarter of a rebuild. The hull row mends structure and keel. Docked, the station repairs everything instead.</li>
           <li><strong>Rebuild</strong> a part in a better alloy (steel, then titanium, then durasteel): 2 plates per tonne of the part, 20 seconds per tonne, four times faster docked or within 50 km of a station. The part keeps working meanwhile and comes back whole.</li>
@@ -442,10 +459,12 @@
         <header><h2 id="economy-h">Credits and supplies</h2><span>11</span></header>
         <ul>
           <li>Destroying a Vex pays a <strong>bounty</strong> of 200 to 600 credits (400 on average), and its salvage goes into your hold: usually a few steel plates, sometimes durasteel.</li>
+          <li>Bounties and patrols pay <strong>25 % more for each ring</strong> you are out from the home sector.</li>
           <li><strong>Patrol orders</strong>, given when you launch, send you to destroy Vex at a post: your first at the Moon, later ones anywhere in the system but Pluto as you fly more of them. Completing them pays 1,500 credits times the level of each Vex you destroyed there (at least 1,000), and refills your magazines.</li>
           <li>Waypoints sell supplies into your <strong>cargo hold</strong> on the Buy tab and buy anything back at half price on the Sell tab. You need a cargo hold to carry anything. Cargo counts toward your mass and is lost with the ship; when a hold is knocked out, what the others can't carry is lost. Items in a station's <strong>Store</strong> are kept safe there.</li>
         </ul>
         {{table:items}}
+        <p>From the first ring outward, shipyards sell the <strong>auto-repair</strong> module (6,500 credits). It mends your damaged modules in flight, fights included: one at a time, 1 point a second (3 fully upgraded), for 1 unit of energy a point. It leaves the last 10 % of your capacitor alone, and does not mend hull or armor.</p>
         <p>Waypoints also sell some modules on the Buy tab (shields, radiators, sensors, capacitors, RCS, armor, and the rocket pod, torpedo tube and dart rack launchers), fitted into a free slot when you buy them, and a free <strong>practice drone</strong>. A booked drone launches once you are 3 km clear of the station and fights only you. When the practice ends, your ship is restored exactly as it was, so practice damage never sticks.</p>
         <a class="top" href="#top">↑ Back to top</a>
       </section>
@@ -463,10 +482,11 @@
         </ul>
 
         <h3 id="blueprints">Bosses and blueprints</h3>
-        <p>Two Vex bosses attack on sight and fire from every side. Each comes back 30 minutes after it is destroyed. The pilot who destroys one gets the bounty and its <strong>blueprints</strong>.</p>
+        <p>Bosses attack on sight and fire from every side. Each comes back 30 minutes after it is destroyed. The pilot who destroys one gets the bounty (5,000 credits for the Champion) and its <strong>blueprints</strong>. All of them carry an <strong>auto-repair</strong> module: a gun you knock out comes back if you give it time.</p>
         <ul>
           <li>The <strong>Vex Champion</strong> waits at Pluto with beam lasers, a light shield and a single torpedo. It carries the blueprint for the <strong>Advanced drive</strong> (warp 4, up to 5.75 upgraded).</li>
           <li>The <strong>Vex Corona</strong> hunts near the Sun with solar pulses and heavy shields. Its pulses are mostly heat and get stronger the closer to the Sun you are, and while you fight within 8 km of it, it draws you both sunward. Fit good <strong>radiators</strong>, finish it quickly, or break away: get more than 8 km clear, or warp out. It carries the blueprints for the <strong>Corona drive</strong> (warp 7, up to 8.75 upgraded) and the <strong>solar pulse</strong>.</li>
+          <li>The <strong>Umbra</strong> hunts in <a href="#void">void space</a>. It carries the blueprint for the <strong>cloaking device</strong> and, from the second ring outward, for the <strong>slipstream drive</strong> (warp 10, up to 11.75 upgraded). A slipstream drive does not add to other warp drives, so one is enough.</li>
           <li><strong>Bring them home:</strong> blueprints need no hold space, but if your ship is destroyed first, they are lost. Hand them in on the station's <strong>Refit</strong> tab:
             <ul>
               <li><strong>At a station you own</strong>, the part is unlocked for you alone.</li>
@@ -477,10 +497,25 @@
         <h3 id="points">Points</h3>
         <p>Pilots collect <strong>diplomacy</strong>, <strong>combat</strong> and <strong>stealth</strong> points. Yours are listed on the Cargo screen (<kbd>window</kbd>, then right).</p>
         <ul>
-          <li><strong>Diplomacy:</strong> 1 for each blueprint you share at a Waypoint.</li>
-          <li><strong>Combat:</strong> 1 when the Vex Corona is destroyed, for every pilot who damaged it. You can earn this one only once, however often you beat it.</li>
-          <li><strong>Stealth:</strong> no way to earn these yet.</li>
+          <li><strong>Diplomacy:</strong> 1 for each blueprint you share at a Waypoint, and 1 for joining a fight between pilots against whoever started it. Attacking another pilot unprovoked costs you 1.</li>
+          <li><strong>Combat:</strong> 1 when the Vex Corona is destroyed, for every pilot who damaged it. You can earn this one only once, however often you beat it. Also 1 for winning a fight against other pilots.</li>
+          <li><strong>Stealth:</strong> 5 for destroying the Umbra, once in each void sector.</li>
         </ul>
+        <p>One stray hit on another pilot is not an attack, but locking them and firing is. A fight in which nobody is hit for a minute is a draw. The same pilot can earn you points only once a day.</p>
+        <p><strong>Spending them:</strong> stealth points upgrade a cloaking device, one a level. Diplomacy points buy <strong>Advanced Defense</strong> and combat points <strong>Advanced Combat</strong>, on the Refit tab of stations 3 rings out from Home (rank I, 2 points) and 6 rings out (rank II, 4 points). Each rank raises the top upgrade level of your shields (Defense) or weapons (Combat) by 2, on your ship and your station, and takes 15 % off: shields and their upgrades, or rounds and weapon upgrades.</p>
+
+        <h3 id="void">Void space</h3>
+        <p>The map grows outward as it ages, ring by ring: the first after a week, the second after a month, then one more every month. What a ring holds is random. Some sectors are empty, about one in four has a Waypoint, and one is <strong>void space</strong>: no star, no Waypoint, and sensors that keep failing (<strong>ERR</strong>). Stay, and cloaked <strong>Shades</strong> come for you, in growing swarms. They appear, fire, and are gone again. After four swarms comes the Umbra, with five more.</p>
+
+        <h3 id="beyond">Beyond Home</h3>
+        <p>Every ring outward is harder. Home gets harder as you leave its centre; everywhere else it is the other way round, and the centre is the worst of it. Your sensors know nothing of a sector until you enter it. From then on it stays on your charts. If what they find there is well beyond your ship, they say so: <em>Sensors indicate hostiles that outmatch you.</em></p>
+        <p>In the dark between two sectors you may pass a stray planet, a comet, an asteroid or even a black hole.</p>
+
+        <h3 id="ghost">Ghosts</h3>
+        <p>Cross from one sector to the next at warp and a <strong>Ghost</strong> may slip into your wake. It stays right behind you, however you turn, and fires at your stern. Only weapons and shields that face <strong>aft</strong> are any use against it. Your sensors lock it as it comes, so select your rear weapon (<kbd>mode</kbd>) and fire. Leave warp yourself and it loses you, but warp on within a minute and a half and it will be back. If it shoots out your drive or your power, it comes out of warp with you to finish the job. It is faster than any single drive, so do not count on outrunning it.</p>
+
+        <h3 id="cloak">Cloaking</h3>
+        <p>With a cloaking device fitted, <kbd>alpha</kbd> on the tactical map hides your ship: no pilot sees it, and it is not in battle films or on the web map. Good sensors may still find it for a few seconds at a time, and whoever finds it can lock and shoot at it. One plain sensor array never does. Firing drops the cloak until 6 seconds after your last shot. It does not work in warp, docked, without power, or with the device below 25 % health.</p>
         <a class="top" href="#top">↑ Back to top</a>
       </section>
 

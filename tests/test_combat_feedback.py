@@ -157,8 +157,13 @@ def test_a_fight_ends_after_ten_quiet_seconds_with_a_summary_and_a_log_line(worl
     s.controls = 0
     f = world.players[pid].fight
     assert f is not None and sum(f.shots.values()) > 0
-    v.pos = ahead(s, 50_000)                                 # out of the fight
+    v.pos = ahead(s, 50_000)                                 # off, but still after them
     v.vel = V.ZERO
+    v.hostile.add(pid)
+    world._step_vex = lambda *a: None
+    run(world, 3 * FIGHT_QUIET)
+    assert world.players[pid].fight is not None              # however long nobody fires
+    v.pos = ahead(s, world.detect_range(s) + 5000)           # out of sensor range
     with caplog.at_level(logging.INFO, logger="expance.sim"):
         run(world, FIGHT_QUIET + 15)
     assert world.players[pid].fight is None

@@ -106,7 +106,7 @@ def test_a_boss_pays_well_and_comes_back_later(sol):
     assert any("Vex Champion destroyed" in t.text for t in sim.drain(pid) if isinstance(t, P.Msg))
     assert any("destroyed the Vex Champion" in t.text for t in sim.drain(other)
                if isinstance(t, P.Msg))
-    assert st.credits > c0 + 5000
+    assert st.credits == c0 + 5000
     run(sim, 50)
     assert boss(sim, "champion") is None                  # not straight back
     sim.ticks += S.BOSS_RESPAWN_TICKS

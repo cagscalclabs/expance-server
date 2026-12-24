@@ -8,6 +8,7 @@ from expance_server import protocol as P
 from expance_server import session as SS
 from expance_server import ships as SH
 from expance_server import vec as V
+from expance_server.galaxy import HOME
 from expance_server.protocol import Action, ContactKind, Controls, EventKind, StatusFlags
 from expance_server.session import GameServer
 
@@ -209,7 +210,8 @@ def test_refit_while_docked():
         r, _ = await c.until(lambda m: isinstance(m, P.DesignResult))
         assert r.ok == 1 and "Refitted" in r.text
         new = sim.ships[s.id]
-        assert new is not s and new.docked == idx and new.pos == s.pos
+        assert new is not s and new.docked == idx
+        assert V.dist(new.pos, s.pos) < 1e5      # (a tick may have passed: the station moves)
         assert new.design == SH.TEMPLATES[3].design
         assert server.store.get("Refit") == SH.TEMPLATES[3].design
         st, _ = await c.until(lambda m: isinstance(m, P.Status) and m.credits == r.credits)
@@ -238,7 +240,7 @@ def test_hardpoint_resends_the_saved_design():
         rows = len(s.design.slots[top])
         s.cargo[ItemId.HARDPOINT_KIT] = 1
         s.cargo[SH.ALLOYS[s.design.hull_alloy].item] = SH.slot_plates(s.design.frame)
-        assert sim.systems(s.id, WS.OP_HARDPOINT, top).job == WS.HARDPOINT
+        assert sim.systems(s.id, WS.OP_HARDPOINT, top).slot_jobs == 1
         sim.players[s.id].jobs[0].done = WS.HARDPOINT_S        # nearly finished
         m, _ = await c.until(lambda m: isinstance(m, P.Templates) and m.current is not None)
         assert len(m.current.slots[top]) == rows + 1 and m.current.slots[top][-1] == 0
@@ -672,7 +674,7 @@ def test_scan():
         await c.play()
         c.send(P.Scan())
         m, _ = await c.until(lambda m: isinstance(m, P.LongScan))
-        assert len(m.entries) == 25
+        assert [(e.sx, e.sy) for e in m.entries] == [HOME]       # where it has been
     run(t)
 
 

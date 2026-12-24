@@ -25,9 +25,9 @@ from enum import IntEnum
 
 from . import actions as A
 from .clock import fticks, ticks
-from .tech import (ArmorPlate, Bridge, Capacitor, Drive, Emitter, Family, Fit, Generator, Hold,
+from .tech import (ArmorPlate, AutoRepair, Bridge, Capacitor, Cloak, Drive, Emitter, Family, Fit, Generator, Hold,
                    Launcher, Munition, Radiator, Rcs, Sensor, Shield, StatId, STATS, Tech,
-                   max_level, stack_warp)
+                   level_limit, stack_warp)
 
 ARC = A.WEAPON_ARC   # every weapon's half-angle (dorsal/ventral mounts see wider: A.mount_arc)
 
@@ -117,6 +117,9 @@ class PartId(IntEnum):
     ADVANCED_DRIVE = 24  # these three from blueprints (BLUEPRINTS)
     CORONA_DRIVE = 25
     SOLAR_PULSE = 26
+    CLOAK = 27           # (from a blueprint too)
+    SLIPSTREAM = 28      # (and this)
+    AUTO_REPAIR = 29     # sold only from ring 1 outward (OUTER_PARTS)
 
 
 class ItemId(IntEnum):
@@ -129,6 +132,11 @@ class ItemId(IntEnum):
     HARDPOINT_KIT = 7    # adds a slot to a section (workshop)
     SALVO_ROCKET = 8     # unguided rocket (rocket family)
     HEAVY_TORPEDO = 9    # (torpedo family)
+    TEMPORAL = 10        # the Time-shifters' charge (torpedo family, never sold)
+    HYDROGEN = 11        # gas, by the kilogram: what fusion reactors burn (gas.py)
+    DEUTERIUM = 12
+    HELIUM3 = 13
+    EXOTIC_GAS = 14      # void space's
 
 
 @dataclass(frozen=True)
@@ -156,9 +164,9 @@ PARTS: dict[int, Part] = {p.id: p for p in (
     Part(P_.BRIDGE, "Bridge", "BRDG", Cat.COMMAND, 0, 10, -1.0, ALL, 30,
          "Lose it, lose the ship.", Bridge()),
     Part(P_.FISSION, "Fission reactor", "FISN", Cat.POWER, 900, 20, 12.0, ALL, 30,
-         "Generator: 12 PU/s.", Generator(12.0)),
+         "12 PU/s. Needs no gas.", Generator(12.0)),
     Part(P_.FUSION_REACTOR, "Fusion reactor", "FUSN", Cat.POWER, 1500, 25, 20.0, ALL, 30,
-         "Generator: 20 PU/s.", Generator(20.0)),
+         "20 PU/s. Burns gas.", Generator(20.0, 7.0)),
     Part(P_.ION_DRIVE, "Ion drive", "ION", Cat.ENGINE, 600, 14, -4.0, mask(Section.AFT),
          25, "0.1c sublight, no warp.", Drive(3.0e6, 0.1, 0.0)),
     Part(P_.FUSION_DRIVE, "Fusion drive", "FDRV", Cat.ENGINE, 1200, 18, -8.0,
@@ -174,6 +182,10 @@ PARTS: dict[int, Part] = {p.id: p for p in (
     # a bigger coil than the Warp drive's, and shielding against a star: the heaviest
     Part(P_.CORONA_DRIVE, "Corona drive", "CDRV", Cat.ENGINE, 6800, 26, -14.0,
          mask(Section.AFT), 32, "0.4c sublight, warp 7.", Drive(7.0e6, 0.4, 7.0)),
+    # two coils round one core, to hold a second field inside the first: heavier than
+    # the Corona drive's single one (26 t). Its field takes no other drive's beside it
+    Part(P_.SLIPSTREAM, "Slipstream drive", "SLIP", Cat.ENGINE, 14000, 30, -18.0,
+         mask(Section.AFT), 34, "0.4c, warp 10. Won't stack.", Drive(6.0e6, 0.4, 10.0, alone=True)),
     Part(P_.RCS, "RCS cluster", "RCS", Cat.MANEUVER, 400, 4, -1.0, ALL, 15,
          "Faster turning.", Rcs(6000.0)),
     # energy weapons: (family, arc, fire), then cooldown (ticks), energy, damage,
@@ -226,9 +238,17 @@ PARTS: dict[int, Part] = {p.id: p for p in (
     Part(P_.LIGHT_SHIELD, "Light shield", "LSLD", Cat.SHIELD, 700, 4, -1.5, ALL, 10,
          "15 pt shield, 1.5 PU/s.", Shield(15.0, 2.0, 1.5)),
     Part(P_.SENSOR, "Sensor array", "SENS", Cat.SENSOR, 700, 5, -2.0, ALL, 12,
-         "+1 ls sensor range.", Sensor(C)),
+         "+1 ls sensors, +5% gun range.", Sensor(C)),
     Part(P_.CAPACITOR, "Capacitor bank", "BATT", Cat.UTILITY, 600, 8, 0.0, ALL, 15,
          "+60 PU stored power.", Capacitor(60.0)),
+    # field coils all round the frame and the emitter that drives them: heavier than a
+    # shield emitter (8 t), lighter than a heavy shield (16 t)
+    Part(P_.CLOAK, "Cloaking device", "CLOK", Cat.UTILITY, 9000, 12, -6.0, ALL, 20,
+         "Hides you till you fire. 6 PU", Cloak(1.0, 6.0)),
+    # a rack of repair drones, their spares and the rails to every section: near a
+    # capacitor bank or a shield emitter (8 t). Its power is what it uses while it mends
+    Part(P_.AUTO_REPAIR, "Auto-repair", "REPR", Cat.UTILITY, 6500, 8, -1.0, ALL, 18,
+         "Mends modules. Sold in ring 1+", AutoRepair(1.0)),
 )}
 del P_, L, PL, DS, SL
 
@@ -236,7 +256,21 @@ del P_, L, PL, DS, SL
 # (sim.BOSSES), the pilot's own station unlocks the part for them, a Waypoint
 # for everyone (Sim.redeem_blueprint)
 BLUEPRINT_PAY = 10_000       # cr for sharing one at a Waypoint (and a diplomacy point)
-BLUEPRINTS = frozenset({PartId.ADVANCED_DRIVE, PartId.CORONA_DRIVE, PartId.SOLAR_PULSE})
+BLUEPRINTS = frozenset({PartId.ADVANCED_DRIVE, PartId.CORONA_DRIVE, PartId.SOLAR_PULSE,
+                        PartId.CLOAK, PartId.SLIPSTREAM})
+
+
+# parts only stations this many rings out sell (session.handle_design): bought there, they
+# fly anywhere
+OUTER_PARTS = {PartId.AUTO_REPAIR: 1}
+
+
+def sold_further_out(old: Design | None, new: Design, ring: int) -> int | None:
+    """A part `new` has more of than `old` that no station in `ring` sells."""
+    for part, least in OUTER_PARTS.items():
+        if ring < least and new.count(part) > (old.count(part) if old is not None else 0):
+            return part
+    return None
 
 
 def buildable(part: int, unlocked=()) -> bool:
@@ -259,6 +293,8 @@ MUNITIONS: dict[int, Munition] = {m.item: m for m in (
              40.0, 12000.0, 70.0, 1, A.hit_warhead),
     Munition(ItemId.HEAVY_TORPEDO, Family.TORPEDO, 45.0, 260.0, 32.0, 43.0, 270.0, 15.0, ticks(36),
              ticks(45), 50.0, 14000.0, 110.0, 1, A.hit_warhead),
+    Munition(ItemId.TEMPORAL, Family.TORPEDO, 40.0, 320.0, 40.0, 55.0, 330.0, 20.0, ticks(34),
+             ticks(42), 50.0, 14000.0, 130.0, 1, A.hit_temporal),
     Munition(ItemId.DART, Family.DART, 3.0, 9.0, 120.0, 300.0, 900.0, 180.0, ticks(5), ticks(7),
              15.0, 5000.0, 14.0, 2, A.hit_warhead),
 )}
@@ -339,7 +375,8 @@ class ItemCat(IntEnum):
     MODULES = 2
     AMMUNITION = 3
     UPGRADES = 4
-    SERVICES = 5
+    GAS = 5
+    SERVICES = 6         # (last on the list)
 
 
 @dataclass(frozen=True)
@@ -366,6 +403,9 @@ ITEMS: dict[int, Item] = {i.id: i for i in (
     # bigger still: between a 690 kg anti-ship missile and a 1,676 kg
     # heavyweight (Mk 48-class) torpedo
     Item(ItemId.HEAVY_TORPEDO, "Heavy torpedo", 1200, 950, explosive=True),
+    # a heavy torpedo's motor and guidance round a warhead nobody can explain,
+    # lead-dense: a little more than the heavy torpedo
+    Item(ItemId.TEMPORAL, "Temporal charge", 1400, 2400, explosive=True, stocked=False),
     # a small guided rocket, like a laser-guided 70 mm rocket (about 15 kg)
     Item(ItemId.DART, "Dart", 15, 15, explosive=True),
     # alloy plates, all the same size: 1 m x 0.5 m x 25 mm (12.5 litres).
@@ -379,7 +419,22 @@ ITEMS: dict[int, Item] = {i.id: i for i in (
     # coolant lines for one more slot. About an aircraft weapon pylon (100-300
     # kg) scaled to a ship's 4-25 t modules: 1.2 t (HARDPOINT_T)
     Item(ItemId.HARDPOINT_KIT, "Hardpoint kit", 1200, 2500, cat=ItemCat.UPGRADES),
+    # reactor gas, sold by weight: a unit is a kilogram (the tank or bottle is
+    # the reactor's or the hold's). Only hydrogen is for sale.
+    Item(ItemId.HYDROGEN, "Hydrogen", 1, 2, cat=ItemCat.GAS),
+    Item(ItemId.DEUTERIUM, "Deuterium", 1, 6, stocked=False, cat=ItemCat.GAS),
+    Item(ItemId.HELIUM3, "Helium-3", 1, 12, stocked=False, cat=ItemCat.GAS),
+    Item(ItemId.EXOTIC_GAS, "Exotic gas", 1, 40, stocked=False, cat=ItemCat.GAS),
 )}
+
+
+def amount(item: int, n: int) -> str:
+    """"3 darts", "20 kg of hydrogen"."""
+    it = ITEMS[item]
+    name = it.name.lower()
+    return f"{n} kg of {name}" if it.cat == ItemCat.GAS else f"{n} {name}{'s' if n > 1 else ''}"
+
+
 SELL_RATE = 0.5               # stations buy items back at half price
 
 # ---- alloys -------------------------------------------------------------------
@@ -498,9 +553,9 @@ FRAMES: dict[int, HullFrame] = {f.id: f for f in (
     # the bosses (easter eggs): a corvette-sized champion and a heavy ship
     # (a boss's command is spread through its hull: shooting out the bridge
     # does not end it, only its keel does)
-    HullFrame(FrameId.VEX_CHAMPION, "Vex champion", (4, 3, 2, 2, 2, 2), 60, 110, 150, 0, 8, 4,
+    HullFrame(FrameId.VEX_CHAMPION, "Vex champion", (4, 3, 2, 2, 3, 2), 60, 110, 150, 0, 8, 4,
               80.0, player=False, bridge_fatal=False),
-    HullFrame(FrameId.VEX_CORONA, "Vex corona", (4, 3, 3, 3, 2, 2), 90, 180, 280, 0, 10, 5,
+    HullFrame(FrameId.VEX_CORONA, "Vex corona", (4, 3, 3, 3, 3, 2), 90, 180, 280, 0, 10, 5,
               120.0, player=False, bridge_fatal=False),
     # a player station: a control hub and up to 12 modules round six sections;
     # 2,500 t of prefabricated modules (the founding price) skinned in the
@@ -648,7 +703,7 @@ class Design:
                 s, i, stat, lvl = m
                 if 0 <= s < len(slots) and 0 <= i < len(slots[s]) and slots[s][i] in PARTS \
                         and stat in PARTS[slots[s][i]].tech.upgrades \
-                        and 1 <= lvl <= max_level(stat):
+                        and 1 <= lvl <= level_limit(PARTS[slots[s][i]].tech, stat):
                     mods.append((s, i, stat, lvl))
         return cls(int(d["frame"]), slots, alloys, hull, extra, tuple(sorted(mods)) or None)
 
@@ -676,9 +731,11 @@ class Kept:
         if not (isinstance(raw, list) and len(raw) == 3 and whole(raw[0]) and whole(raw[1])
                 and isinstance(raw[2], list) and raw[0] in PARTS and raw[1] in ALLOYS):
             return None
-        ok = PARTS[raw[0]].tech.upgrades
+        tech = PARTS[raw[0]].tech
+        ok = tech.upgrades
         levels = {m[0]: m[1] for m in raw[2] if isinstance(m, list) and len(m) == 2
-                  and all(whole(v) for v in m) and m[0] in ok and 1 <= m[1] <= max_level(m[0])}
+                  and all(whole(v) for v in m) and m[0] in ok 
+                  and 1 <= m[1] <= level_limit(tech, m[0])}
         k = cls(raw[0], raw[1], tuple(sorted(levels.items())))
         return k if any(k.worth) else None
 
@@ -796,8 +853,8 @@ def _armed(d: Design, level: int) -> Design:
 VEX_CHAMPION_DESIGN = _armed(_d(
     FrameId.VEX_CHAMPION, (P.BEAM_LASER, P.BEAM_LASER, P.TORPEDO_TUBE, P.LIGHT_SHIELD),
     (P.FUSION_DRIVE, P.FUSION_DRIVE, P.BEAM_LASER),  # a tail gun
-    (P.BURST_LASER, P.ARMOR), (P.BURST_LASER, P.ARMOR), (P.BRIDGE, P.RADIATOR),
-    (P.FUSION_REACTOR, P.FISSION)), 3)
+    (P.BURST_LASER, P.ARMOR), (P.BURST_LASER, P.ARMOR), (P.BRIDGE, P.RADIATOR, P.AUTO_REPAIR),
+    (P.FUSION_REACTOR, P.FISSION)), 3).with_level(Section.DORSAL, 2, StatId.REPAIR, 3)
 # the Sun's corona: heavy shields both sides, solar pulses fore, dorsal and
 # aft (most ships fight it from behind), a rocket pod fore, burst lasers on
 # the flanks, all but the pulses upgraded to the top level, a titanium hull
@@ -805,8 +862,25 @@ VEX_CORONA_DESIGN = _armed(dataclasses.replace(
     _d(FrameId.VEX_CORONA, (P.SOLAR_PULSE, P.SOLAR_PULSE, P.ROCKET_POD, P.RADIATOR),
        (P.FUSION_DRIVE, P.FUSION_DRIVE, P.SOLAR_PULSE),  # a tail gun
        (P.HEAVY_SHIELD, P.BURST_LASER, P.RADIATOR), (P.HEAVY_SHIELD, P.BURST_LASER, P.RADIATOR),
-       (P.BRIDGE, P.SOLAR_PULSE), (P.FUSION_REACTOR, P.FUSION_REACTOR)),
-    hull_alloy=Alloy.TITANIUM), 3)
+       (P.BRIDGE, P.SOLAR_PULSE, P.AUTO_REPAIR), (P.FUSION_REACTOR, P.FUSION_REACTOR)),
+    hull_alloy=Alloy.TITANIUM), 3).with_level(Section.DORSAL, 2, StatId.REPAIR, 3)
+# void space's hunters: a raider's frame with a cloak where its armor was, and a bigger
+# reactor to feed it
+SHADE_DESIGN = _d(FrameId.VEX_RAIDER, (P.DISRUPTOR, P.LASER), (P.FUSION_DRIVE, P.RADIATOR),
+                  (P.CLOAK,), (P.RCS,), (P.BRIDGE,), (P.FUSION_REACTOR,)) \
+    .with_level(Section.PORT, 0, StatId.CLOAK, 1)
+# what rides the wake of ships at warp (wake.py): a long gun and a short one
+GHOST_DESIGN = _d(FrameId.VEX_RAIDER, (P.BEAM_LASER, P.LASER), (P.WARP_DRIVE, P.RADIATOR),
+                  (P.ARMOR,), (P.RCS,), (P.BRIDGE,), (P.FUSION_REACTOR,))
+# the Umbra: disruptors fore and aft, one torpedo, a shield, a strong cloak and sensors that
+# may find a pilot's
+UMBRA_DESIGN = _armed(_d(
+    FrameId.VEX_CHAMPION, (P.DISRUPTOR, P.DISRUPTOR, P.TORPEDO_TUBE, P.SHIELD),
+    (P.FUSION_DRIVE, P.FUSION_DRIVE, P.DISRUPTOR),
+    (P.BURST_LASER, P.CLOAK), (P.BURST_LASER, P.SENSOR), (P.BRIDGE, P.RADIATOR, P.AUTO_REPAIR),
+    (P.FUSION_REACTOR, P.FUSION_REACTOR)), 2) \
+    .with_level(Section.DORSAL, 2, StatId.REPAIR, 3) \
+    .with_level(Section.PORT, 1, StatId.CLOAK, 3).with_level(Section.STARBOARD, 1, StatId.RANGE, 3)
 del P
 
 
@@ -838,6 +912,7 @@ class Stats:
     thrust: float = 0.0        # N, all engines
     turn_k: float = 0.0        # RCS turning (deg/s x t)
     warp_drives: list[float] = field(default_factory=list)   # each warp engine's factor
+    lone_drives: list[float] = field(default_factory=list)   # ... of those that don't stack
 
 
 def derive(d: Design) -> Stats:
@@ -858,7 +933,7 @@ def derive(d: Design) -> Stats:
             st.rockets += t.mag
         if p.is_weapon:
             st.weapons += 1
-    st.warp = stack_warp(st.warp_drives)
+    st.warp = stack_warp(st.warp_drives, st.lone_drives)
     st.mass = round(mass)
     m = max(1, st.mass)
     st.accel = st.thrust / (m * 1000.0)
@@ -866,11 +941,13 @@ def derive(d: Design) -> Stats:
     return st
 
 
-def refit_charge(old: Design | None, new: Design) -> int:
+def refit_charge(old: Design | None, new: Design, price=None) -> int:
     """Credits to pay for turning `old` into `new` (negative = refund).
-    A new pilot (no old design) pays the full price."""
+    A new pilot (no old design) pays the full price. `price`: part -> what
+    it costs this pilot (advanced.part_price); refunds go by the list price."""
+    price = price or (lambda pid: PARTS[pid].cost)
     if old is None:
-        return derive(new).price
+        return FRAMES[new.frame].cost + sum(price(pid) for pid in new.part_ids())
     charge = 0.0
     if old.frame != new.frame:
         charge += FRAMES[new.frame].cost - FRAMES[old.frame].cost * REFUND_RATE
@@ -882,8 +959,7 @@ def refit_charge(old: Design | None, new: Design) -> int:
         want[pid] = want.get(pid, 0) + 1
     for pid in set(have) | set(want):
         diff = want.get(pid, 0) - have.get(pid, 0)
-        cost = PARTS[pid].cost
-        charge += diff * cost if diff > 0 else diff * cost * REFUND_RATE
+        charge += diff * price(pid) if diff > 0 else diff * PARTS[pid].cost * REFUND_RATE
     return int(round(charge))
 
 

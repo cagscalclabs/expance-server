@@ -147,7 +147,7 @@ def chat_site(clock=None):
         text = CH.clean(text)
         if text:
             posted.append((text, ip))
-        return text
+        return (200, {"ok": True, "text": text}) if text else (400, {"ok": False})
     s = W.Site(W.SiteInfo(), None, lambda: {}, clock=clock or Clock(),
                chat_post=post, chat_feed=lambda after, history=False: json.dumps(
                    {"after": after, "history": history}).encode())
@@ -174,20 +174,6 @@ def test_web_post_needs_the_page_header():
     s, posted = chat_site()
     assert chat_post(s, "spam", header=False).status == 403
     assert posted == []
-
-
-def test_web_post_rate_limits_per_address_and_in_total():
-    clock = Clock()
-    s, posted = chat_site(clock)
-    assert chat_post(s, "one").status == 200
-    assert chat_post(s, "two").status == 429              # within 3 s
-    assert chat_post(s, "elsewhere", ip="5.6.7.8").status == 200
-    clock.t += 4
-    assert chat_post(s, "three").status == 200
-    for i in range(W.CHAT_ALL[0]):                        # many addresses at once
-        chat_post(s, "x", ip=f"10.0.{i // 250}.{i % 250}")
-    r = chat_post(s, "late", ip="9.9.9.9")
-    assert r.status == 429 and "busy" in json.loads(r.body)["error"]
 
 
 def test_web_post_refuses_empty_and_unprintable():

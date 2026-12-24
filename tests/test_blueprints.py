@@ -22,7 +22,8 @@ from expance_server.store import POINTS, PilotStore, SharedBook
 from tests.test_bosses import WARDEN, body, boss
 from tests.test_sim import pilot, run, texts
 
-DRIVES = {Pt.ADVANCED_DRIVE: (4.0, 5.75), Pt.CORONA_DRIVE: (7.0, 8.75)}
+DRIVES = {Pt.ADVANCED_DRIVE: (4.0, 5.75), Pt.CORONA_DRIVE: (7.0, 8.75),
+          Pt.SLIPSTREAM: (10.0, 11.75)}
 
 
 @pytest.fixture
@@ -48,7 +49,7 @@ def corona(sim, pid, s, ls=160.0, off=3000.0):
 
 
 def kill(sim, key, pid, s):
-    b = next(b for b in S.BOSSES if b.key == key)
+    b = next(b for b in (*S.BOSSES, S.SHADE_BOSS) if b.key == key)
     sim._destroy(sim.spawn_boss(b, s.sx, s.sy, V.add(s.pos, (3000.0, 0.0, 0.0))), pid)
 
 
@@ -68,14 +69,33 @@ def test_the_new_drives_start_and_upgrade_as_asked(part):
 
 def test_blueprint_parts_have_a_realistic_mass():
     m = {p: SH.PARTS[p].mass for p in SH.PARTS}
-    assert m[Pt.FUSION_DRIVE] < m[Pt.ADVANCED_DRIVE] < m[Pt.WARP_DRIVE] < m[Pt.CORONA_DRIVE] <= 30
+    assert m[Pt.FUSION_DRIVE] < m[Pt.ADVANCED_DRIVE] < m[Pt.WARP_DRIVE] < m[Pt.CORONA_DRIVE] \
+        < m[Pt.SLIPSTREAM] == 30
     assert m[Pt.BEAM_LASER] < m[Pt.SOLAR_PULSE] <= 16
 
 
-def test_three_of_the_fastest_drives_stay_on_the_map(sol):
+def test_a_slipstream_drive_does_not_stack(sol):
+    sim, pid, s = sol
+
+    def warp(*aft):
+        rows = list(map(list, WARDEN.slots))
+        rows[SH.Section.AFT] = [*aft, 0, 0, 0][:3]
+        d = dataclasses.replace(WARDEN, slots=tuple(map(tuple, rows)),
+                                mods=tuple((1, i, int(SH.StatId.WARP), 3) for i in range(len(aft))))
+        ship = sim._make_ship(9000, S.PLAYER, "t", s.sx, s.sy, V.ZERO, d)
+        assert sim.warp_rating(ship) == pytest.approx(SH.derive(d).warp)
+        return SH.derive(d).warp
+    slip, corona = Pt.SLIPSTREAM, Pt.CORONA_DRIVE
+    for aft in ((slip,), (slip, slip, slip), (slip, corona), (corona, slip, Pt.FUSION_DRIVE)):
+        assert warp(*aft) == pytest.approx(11.75)
+    assert warp(slip, corona, corona) == pytest.approx(14.0)   # (the two others' own stack)
+
+
+@pytest.mark.parametrize("drive", [Pt.CORONA_DRIVE, Pt.SLIPSTREAM])
+def test_three_of_the_fastest_drives_stay_on_the_map(sol, drive):
     sim, pid, s = sol
     rows = list(map(list, WARDEN.slots))
-    rows[SH.Section.AFT] = [Pt.CORONA_DRIVE] * 3
+    rows[SH.Section.AFT] = [drive] * 3
     rows[SH.Section.VENTRAL] = [Pt.FUSION_REACTOR] * 2
     d = dataclasses.replace(WARDEN, slots=tuple(map(tuple, rows)),
                             mods=tuple((1, i, int(SH.StatId.WARP), 3) for i in range(3)))
@@ -332,7 +352,7 @@ def test_every_blueprint_can_be_won_and_handed_in_both_ways(sol, monkeypatch, pa
     sim, pid, s = sol
     st, name = sim.players[pid], SH.PARTS[part].name
     other = sim.add_player("Bee")
-    boss = next(b.key for b in S.BOSSES if part in b.drops)
+    boss = next(b.key for b in (*S.BOSSES, S.SHADE_BOSS) if part in b.drops)
 
     def sold(p):
         return part in {x.id for m in SS.parts_msgs(sim.builds(p)) for x in m.parts}
@@ -453,7 +473,7 @@ def test_blueprints_go_down_with_the_ship(sol):
 def test_the_catalog_grows_with_the_blueprints():
     def ids(unlocked):
         return {p.id for m in SS.parts_msgs(unlocked) for p in m.parts}
-    assert not ids(()) & SH.BLUEPRINTS and len(ids(())) == len(SH.PARTS) - 3
+    assert not ids(()) & SH.BLUEPRINTS and len(ids(())) == len(SH.PARTS) - len(SH.BLUEPRINTS)
     assert ids({Pt.CORONA_DRIVE}) & SH.BLUEPRINTS == {Pt.CORONA_DRIVE}
     assert ids(SH.BLUEPRINTS) == set(SH.PARTS)
 

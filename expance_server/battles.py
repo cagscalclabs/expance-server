@@ -10,9 +10,9 @@ Three parts, all in this module except the compositor:
   ship within BATTLE_FIELD of the action), the bolts, the rockets and the
   new explosions are written each tick to a temporary file (gzip, one JSON
   line a tick). BATTLE_QUIET ticks without action end the battle, unless
-  it is a standoff: a ship in it still hostile to a pilot in it and within
-  STANDOFF_RANGE (circling, lining up, missing), which ends it only after
-  STANDOFF_QUIET ticks without action, or when it breaks up. Fights
+  a pilot in it is still engaged (Sim.engaged: a hostile within sensor
+  range, circling, lining up, missing), which goes on until it breaks up.
+  At BATTLE_MAX_TICKS a recording closes, the fight over or not. Fights
   against a practice drone are not recorded, and nor are scraps too short
   or without a single hit. A battle over is only *offered*: its pilots are
   told they can press [sto->] (ACTION 11) within OFFER_TICKS to have it
@@ -61,8 +61,6 @@ log = logging.getLogger("expance.battles")
 
 FORMAT = 3                    # recording format (battlefilm.FORMATS); 3 adds the rounds' targets
 BATTLE_QUIET = ticks(10)      # without a shot or a hit: the battle is over
-STANDOFF_RANGE = 15_000.0     # m: a hostile this close to a pilot in the battle keeps it on ...
-STANDOFF_QUIET = ticks(60)    # ... for up to this long without a shot or a hit
 BATTLE_TAIL = ticks(3)        # kept after the last action (the wreck burning out)
 BATTLE_MIN_TICKS = ticks(3)   # shorter scraps are not filmed
 BATTLE_MAX_TICKS = ticks(300)  # 5 min: then the recording closes; more fighting starts a new one
@@ -79,6 +77,7 @@ OFFER_TICKS = ticks(30)       # for a pilot to ask for the film of a battle just
 FILM_NOW = "Filming it: watch for it on the World Map page."
 FILM_NIGHTLY = "Film queued: on the World Map after tonight's restart."
 OFFER_TEXT = "Battle over: press [sto] within 30 s to film it."
+OFFER_ON_TEXT = "Still fighting: [sto] within 30 s films the last 5 min."
 MAX_PENDING = 16              # recordings waiting for the compositor (more: the newest are dropped)
 NIGHTLY_PENDING = 40          # ... on a server that makes its films in the nightly restart
 DEFAULT_QUOTA = 4 << 30       # bytes of finished films kept
@@ -218,33 +217,12 @@ class Recorder:
                        SpatialIndex(e for e in sim.effects if e.age == 0))
         for b in list(self.battles):
             quiet = sim.ticks - b.last
-            if (quiet >= STANDOFF_QUIET or sim.ticks - b.start >= BATTLE_MAX_TICKS
-                    or (quiet >= BATTLE_QUIET and not self._standoff(b, sim))):
-                self._finish(b, sim)
+            on = quiet < BATTLE_QUIET or any(sim.engaged(i) for i in b.participants
+                                             if i in sim.players)
+            if not on or sim.ticks - b.start >= BATTLE_MAX_TICKS:
+                self._finish(b, sim, on)
             else:
                 self._frame(b, sim, indexes)
-
-    @staticmethod
-    def _standoff(b: Battle, sim) -> bool:
-        """Is the battle still on, quiet as it is: a ship hostile to a pilot
-        in it (a Vex that has chosen to fight them, or a player who shot at
-        them lately; in the battle or not: shots that missed name nobody)
-        within STANDOFF_RANGE of them, both in space?"""
-        from .protocol import ContactKind
-        pilots = [s for i in b.participants if (s := sim.ships.get(i)) is not None
-                  and s.is_player and s.in_space and s.docked is None]
-        if not pilots:
-            return False
-        for o in sim.ships.values():
-            if not o.in_space or o.docked is not None or o.practice \
-                    or o.kind == ContactKind.STARBASE:
-                continue
-            for p in pilots:
-                if (o is not p and sim.near(p, o.sx, o.sy)
-                        and sim.dist(p, o) <= STANDOFF_RANGE
-                        and sim.disposition(p, o) == ContactKind.HOSTILE):
-                    return True
-        return False
 
     def _filmable(self, sim, ids) -> bool:
         """Action by or at a pilot, and not practice."""
@@ -258,6 +236,8 @@ class Recorder:
         # the battle one of these ships is already in, wherever the shot is
         # (reinforcements open fire from far off; a chase drifts), else the
         # nearest within BATTLE_JOIN
+        if any(i and (s := sim.ships.get(i)) is not None and s.warp for i in ids):
+            return                           # at warp (a Ghost's chase): no place to film it from
         best, bd, shared = None, BATTLE_JOIN, False
         who = {i for i in ids if i}
         for b in self.battles:
@@ -392,8 +372,8 @@ class Recorder:
             nearby_bolts, nearby_rockets, nearby_effects = (
                 index.query(b.anchor, BATTLE_FIELD, centre=centre) for index in indexes[1:])
         for s in nearby_ships:
-            if s.docked is not None or s.kind == STARBASE or not sim.near(b.anchor, s.sx, s.sy):
-                continue                     # (player stations: not filmed)
+            if s.docked is not None or s.cloaked or s.kind == STARBASE or not sim.near(b.anchor, s.sx, s.sy):
+                continue                     # (player stations: not filmed; cloaked: not to be seen)
             r = sim.rel_to(b.anchor, s.sx, s.sy, s.pos)
             d = V.dist(r, b.centre)
             part = s.id in b.participants
@@ -464,7 +444,8 @@ class Recorder:
         b.fh.write(json.dumps(line, separators=(",", ":")) + "\n")
         b.ticks += 1
 
-    def _finish(self, b: Battle, sim) -> None:
+    def _finish(self, b: Battle, sim, on: bool = False) -> None:
+        """The recording closes. `on`: the fight is not over, only the film full."""
         self.battles.remove(b)
         length = b.last - b.start
         names = sorted(set(b.players.values()))
@@ -483,7 +464,7 @@ class Recorder:
         log.info("battle %s: over after %.1f s (%s; %d Vex, %d kills): offered for filming",
                  b.id, seconds(length), ", ".join(names), len(b.foes), b.kills)
         self.offers.append(Offer(b.id, held, set(b.players), sim.ticks + OFFER_TICKS))
-        self.notices.extend((pid, OFFER_TEXT) for pid in sorted(b.players))
+        self.notices.extend((pid, OFFER_ON_TEXT if on else OFFER_TEXT) for pid in sorted(b.players))
 
     # ---- the pilots' choice
     def take_notices(self) -> list[tuple[int, str]]:

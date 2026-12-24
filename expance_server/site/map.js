@@ -4,7 +4,7 @@
 //   local:  to scale, centred on a selected ship (or the home station),
 //           with every ship and body around it.
 // Chat (server/chat.py): pilots' lines from /chat.json as bubbles at their
-// markers on the system chart, and the comms box posting to /chat as WEB.
+// markers on the system chart, and the comms box posting to /chat as WEB or a /handle.
 // No libraries; SVG built with DOM calls (the site's CSP allows no inline style).
 (() => {
   'use strict';
@@ -410,7 +410,7 @@
   }
 
   // ------------------------------------------------------------------ chat
-  const CHAT_FEED = '/chat.json', CHAT_POLL = 3000, CHAT_MAX = 64;
+  const CHAT_FEED = '/chat.json', CHAT_POLL = 3000, CHAT_MAX = 128;
   const bubbles = new Map();                 // pilot name -> { el, until }
   let pilotPts = new Map(), chatLast = -1, chatTimer = 0, sentTimer = 0;
   // a bubble sits over its pilot's marker (two minutes late, like the marker);
@@ -507,6 +507,9 @@
     if (t !== input.value) input.value = t;
     counted();
   });
+  const callMe = name => { $('chat-prompt').textContent = `${name}>`; };
+  fetch(`${CHAT_FEED}?me=1`, { cache: 'no-store' }).then(r => r.ok ? r.json() : {})
+    .then(j => { if (j.as) callMe(j.as); }).catch(() => {});
   $('chat-form').addEventListener('submit', async e => {
     e.preventDefault();
     const text = tidy(input.value).trim();
@@ -516,10 +519,11 @@
       const r = await fetch('/chat', { method: 'POST', headers: { 'X-Expance-Chat': '1' },
                                        body: new URLSearchParams({ text }) });
       const j = await r.json().catch(() => ({}));
-      if (r.ok && j.ok) { say('Sent to every pilot:', false, j.text); input.value = ''; counted(); }
+      if (j.as) callMe(j.as);
+      if (r.ok && j.ok) { say(j.note || 'Sent to every pilot:', false, j.text); input.value = ''; counted(); }
       else say(j.error || "Couldn't send that. Try again.", true);
     } catch { say("Can't reach the server.", true); }
-    setTimeout(() => { send.disabled = input.disabled; }, 1500);
+    setTimeout(() => { send.disabled = input.disabled; }, 340);       // (3 a second at most)
   });
 
   // --------------------------------------------------------------- driving

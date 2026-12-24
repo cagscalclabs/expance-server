@@ -17,6 +17,7 @@ import math
 from typing import TYPE_CHECKING
 
 from . import physics as PH
+from . import wake as WK
 from . import vec as V
 from .clock import TICK, fticks
 
@@ -60,10 +61,12 @@ def in_arc(sim: Sim, s: Ship, section: int, arc: float, o: Ship | None,
            reach: float = math.inf) -> bool:
     """Is o inside a weapon's arc (`arc` as the tech gives it; the mount
     widens it, mount_arc) and within `reach`? Its silhouette counts."""
+    from .cloak import sees
     from .protocol import ContactKind
     # a station's turrets turn all round; a ship's mounts see their arc
     arc = 180.0 if s.kind == ContactKind.STARBASE else mount_arc(section, arc)
-    if o is None or not o.in_space or not sim.near(s, o.sx, o.sy):
+    if o is None or not o.in_space or not sim.near(s, o.sx, o.sy) or not sees(s, o) \
+            or not WK.reaches(s, o):
         return False
     d, ang = off_axis(sim, s, section, o)
     if d > reach:
@@ -71,36 +74,46 @@ def in_arc(sim: Sim, s: Ship, section: int, arc: float, o: Ship | None,
     return ang <= arc + math.degrees(math.atan2(o.radius, max(d, 1.0)))
 
 
-def round_of(w: Weapon):
+def round_of(w: Weapon, gain: float = 1.0):
     """The round a launcher fires, as fast as its upgrades make it (None:
-    not loaded with any)."""
+    not loaded with any). `gain`: its ship's sensors' (Ship.reach_gain)."""
     from .ships import MUNITIONS
+    from .tech import aimed
     mun = MUNITIONS.get(w.munition)
-    return mun.faster(w.tech.speed) if mun is not None else None
+    if mun is None:
+        return None
+    mun = mun.faster(w.tech.speed)
+    return aimed(mun, gain) if gain != 1.0 and mun.guided else mun
 
 
-def weapon_reach(w: Weapon) -> float:
+def weapon_reach(w: Weapon, gain: float = 1.0) -> float:
     """How far a weapon can hit: an emitter's range, a round's lock range
     (unguided rounds: their flight)."""
     if w.tech.energy_weapon:
-        return w.tech.range
-    mun = round_of(w)
+        return w.tech.range * gain
+    mun = round_of(w, gain)
     if mun is None:
         return 0.0
     return mun.lock_range if mun.guided else mun.max_speed * mun.ttl * TICK
 
 
+def sharpened(s: Ship, e):
+    """Emitter e as s fires it: reaching as far as its sensors help it aim."""
+    from .tech import aimed
+    return e if s.reach_gain == 1.0 else aimed(e, s.reach_gain)
+
+
 def can_engage(sim: Sim, s: Ship, w: Weapon, o: Ship | None) -> bool:
     """Weapon w could put a shot or a round on o now (arc and reach)."""
     return o is not None and sim._hostile_to(s, o) and in_arc(
-        sim, s, w.section, w.tech.arc, o, weapon_reach(w))
+        sim, s, w.section, w.tech.arc, o, weapon_reach(w, s.reach_gain))
 
 
 def has_target(sim: Sim, s: Ship, w: Weapon) -> bool:
     """Would a shot from w now be aimed at anything? The trigger ([2nd])
     holds the fire of a mount with nothing in its arc."""
     if w.tech.energy_weapon:
-        return aim_at(sim, s, w.section, w.tech) is not None
+        return aim_at(sim, s, w.section, sharpened(s, w.tech)) is not None
     return any(can_engage(sim, s, w, o) for o in _hostiles(sim, s))
 
 
@@ -120,8 +133,10 @@ def aim_at(sim: Sim, s: Ship, section: int, e) -> Ship | None:
 
 
 def _hostiles(sim: Sim, s: Ship):
+    from .cloak import sees
     for o in sim.ships.values():
-        if o is not s and o.in_space and sim._hostile_to(s, o) and sim.near(s, o.sx, o.sy):
+        if o is not s and o.in_space and sim._hostile_to(s, o) and sim.near(s, o.sx, o.sy) \
+                and sees(s, o) and WK.reaches(s, o):
             yield o
 
 
@@ -141,14 +156,14 @@ def fire_emitter(sim: Sim, s: Ship, w: Weapon, salvo: bool = False) -> bool:
     """One shot from an energy weapon: a charge from the capacitor, heat
     into its section, a bolt from its mount. False if it cannot fire now."""
     e = w.tech
-    if not sim._weapon_ready(s, w) or s.warp or s.capacitor < e.energy:
+    if not sim._weapon_ready(s, w) or WK.silent(sim, s) or s.capacitor < e.energy:
         return False
     m = s.hull.modules[w.module_index]
     s.capacitor -= e.energy
     _shot_cooldown(sim, s, w, e.cooldown, salvo)
     s.hull.add_heat(m.section, e.heat)
     s.last_fire = sim.ticks
-    emit_bolt(sim, s, w.section, e, name=sim.part_name(w.part))
+    emit_bolt(sim, s, w.section, sharpened(s, e), name=sim.part_name(w.part))
     sim._fight_shot(s, w.part)
     return True
 
@@ -163,7 +178,7 @@ def emit_bolt(sim: Sim, s: Ship, section: int, e, name: str = "laser") -> None:
     team = FX.TEAM_PLAYER if s.is_player else FX.TEAM_VEX
     bolt = Bolt(sim._alloc_id(), s.id, team, s.sx, s.sy, muzzle, mount_axis(s.frame, section),
                 0, V.ZERO, 0.0, spec=e, name=name, ref=sim.ref_of(s),
-                section=section, reach=e.range)
+                section=section, reach=e.range, wake=WK.field_of(sim, s))
     st = sim.players.get(s.id) if s.is_player else None
     if st is not None:
         st.combat["shots"] += 1
@@ -179,8 +194,9 @@ def emit_bolt(sim: Sim, s: Ship, section: int, e, name: str = "laser") -> None:
             bolt.amount *= e.gain(sim, s)
         # the bolt first moves next tick, the target once before that
         # (bolts step before ships): lead from where it will be then
-        start = V.add(V.sub(rel, V.sub(muzzle, s.pos)), V.mul(best.vel, sim.dt))
-        bolt.dir = sim._lead_dir(start, best.vel, e.speed)
+        vel = best.seen_vel if bolt.wake else best.vel
+        start = V.add(V.sub(rel, V.sub(muzzle, s.pos)), V.mul(vel, sim.dt))
+        bolt.dir = sim._lead_dir(start, vel, e.speed)
         bolt.reach = max(1.0, V.length(start))
     sim.bolts[bolt.id] = bolt
 
@@ -239,8 +255,8 @@ def hit_solar(sim: Sim, target: Ship, from_world: V.Vec, tech, amount: float, at
 
 def fire_launcher(sim: Sim, s: Ship, w: Weapon, salvo: bool = False) -> bool:
     """One round from a launcher's magazine. False if it cannot fire now."""
-    mun = round_of(w)
-    if mun is None or not sim._weapon_ready(s, w) or s.warp or w.mag <= 0:
+    mun = round_of(w, s.reach_gain)
+    if mun is None or not sim._weapon_ready(s, w) or WK.silent(sim, s) or w.mag <= 0:
         return False
     w.mag -= 1
     _shot_cooldown(sim, s, w, w.tech.cooldown, salvo)
@@ -271,10 +287,12 @@ def launch_round(sim: Sim, s: Ship, section: int, arc: float, mun, name: str = "
             target = best[1] if best else 0
     axis = mount_axis(s.frame, section)
     pos = V.add(sim._muzzle(s, section), V.mul(axis, s.radius * 0.5 + 4))
-    vel = V.add(s.vel, V.mul(axis, mun.launch_speed))
-    r = Rocket(sim._alloc_id(), s.id, s.kind, s.sx, s.sy, pos, vel, s.vel, target,
+    wake = WK.field_of(sim, s)
+    base = s.seen_vel if wake else s.vel
+    vel = V.add(base, V.mul(axis, mun.launch_speed))
+    r = Rocket(sim._alloc_id(), s.id, s.kind, s.sx, s.sy, pos, vel, base, target,
                fuel=mun.burn, ttl=mun.ttl, trail=[(s.sx, s.sy, pos)], spec=mun, name=name,
-               ref=sim.ref_of(s))
+               ref=sim.ref_of(s), wake=wake)
     sim.rockets[r.id] = r
     return r
 
@@ -287,9 +305,16 @@ def hit_warhead(sim: Sim, target: Ship, from_world: V.Vec, mun, amount: float, a
                                                  explosive=mun.explosive * amount), attacker, name)
 
 
+def hit_temporal(sim: Sim, target: Ship, from_world: V.Vec, mun, amount: float, attacker: int,
+                 name: str):
+    """A temporal charge: a warhead, and time may slip (temporal.py)."""
+    from .temporal import hit
+    return hit(sim, target, from_world, mun, amount, attacker, name)
+
+
 __all__ = ["ASSIST_DEG", "SALVO_TICKS", "SECTION_AXES", "VERTICAL_ARC", "WEAPON_ARC",
            "can_engage", "emit_bolt",
            "fire_emitter", "fire_launcher", "hit_disruptor", "hit_laser", "hit_plasma",
-           "hit_solar", "star_gain", "STAR_GAIN_MAX", "STAR_GAIN_MIN",
+           "hit_solar", "hit_temporal", "star_gain", "STAR_GAIN_MAX", "STAR_GAIN_MIN",
            "hit_warhead", "in_arc", "launch_round", "mount_arc", "mount_axis", "off_axis", "round_of",
            "weapon_reach"]

@@ -3,11 +3,12 @@
 A pilot's line (CHAT 0x1A) goes to everyone on the server as CHAT 0x9C
 under their callsign, and to the website's chat feed (GET /chat.json), where
 the World Map page shows it as a bubble beside the pilot's marker. A
-website visitor's line (POST /chat) goes to every pilot as WEB.
+website visitor's line (POST /chat, webchat.py) goes to every pilot as WEB, or
+under the handle the visitor gave their address.
 
 Everything is cleaned to what a calculator can show (printable ASCII,
 MAX_CHAT characters, single spaces) and rate limited: per pilot here, per
-network address and in total on the website (web.py). Every line is logged
+network address and in total on the website (webchat.py). Every line is logged
 (the server log is where an operator reviews chat).
 
 The website only ever sees pilots' lines, never where they are: a bubble
@@ -31,11 +32,11 @@ HISTORY_AGE = 6 * 3600.0  # s a line stays in it (and it starts empty with the s
 WEB_NAME = "WEB"
 
 
-def clean(text: str) -> str:
+def clean(text: str, most: int = P.MAX_CHAT) -> str:
     """Printable ASCII only, runs of spaces made one, trimmed and capped
-    at MAX_CHAT. Empty if nothing is left."""
+    at `most`. Empty if nothing is left."""
     kept = "".join(ch if " " <= ch <= "~" else " " for ch in text)
-    return " ".join(kept.split())[:P.MAX_CHAT].rstrip()
+    return " ".join(kept.split())[:most].rstrip()
 
 
 class Bucket:

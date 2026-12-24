@@ -123,16 +123,23 @@ def test_a_proof_needs_the_key(provider, tmp_path):
 
 def test_a_proof_is_bound_to_the_callsign(provider, tmp_path):
     tok = first_sign_in(provider, tmp_path)
-    provider.accounts.append("user-A")
+    provider.accounts += ["user-A", "user-A"]
+    key = account_key("user-A")
 
     async def t(server, port):
         # Kai's proof sent as Zed's: wrong, so the code
         _, _, m = await prove(port, tok, name="Zed", proof_name="Kai")
         assert isinstance(m, P.Login)
-        # a right proof for Zed still follows the callsign rules (Kai's account)
+        # a right proof for Zed, on Kai's account, does not change the callsign:
+        # that takes the code
+        c, _, m = await prove(port, tok, name="Zed")
+        assert isinstance(m, P.Login) and server.store.callsign(key) == "Kai"
+        await leave(c)
+        # and somebody else's is refused at once
+        server.store.claim(account_key("user-B"), "Zed")
         c, _, m = await prove(port, tok, name="Zed")
         assert isinstance(m, P.Reject) and m.reason == P.RejectReason.NAME_OWNED
-        assert "Kai" in m.text
+        assert "plays as Kai" in m.text
         assert await c.closed()
     serve(provider, tmp_path, t)
 

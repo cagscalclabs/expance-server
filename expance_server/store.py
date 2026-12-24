@@ -23,6 +23,7 @@ import os
 import tempfile
 from pathlib import Path
 
+from .protocol import GALAXY_SIZE
 from .ships import BLUEPRINTS, ITEMS, KEPT_MAX, START_CREDITS, Kept, Design, DesignError, validate
 
 log = logging.getLogger("expance.store")
@@ -135,6 +136,17 @@ class PilotStore:
         raw = raw if isinstance(raw, dict) else {}
         return {k: v if isinstance(v := raw.get(k), int) and v > 0 else 0 for k in POINTS}
 
+    def advanced(self, name: str) -> dict[str, int]:
+        """Advanced Defense / Combat ranks unlocked (advanced.py)."""
+        from .advanced import clean
+        return clean(self._record(name).get("advanced"))
+
+    def charted(self, name: str) -> set[tuple[int, int]]:
+        """The sectors the pilot has been in (sensors.py)."""
+        raw = self._record(name).get("charted")
+        return {(c[0], c[1]) for c in raw if isinstance(c, list) and len(c) == 2
+                and all(type(v) is int and 0 <= v < GALAXY_SIZE for v in c)} if isinstance(raw, list) else set()
+
     def kept(self, name: str) -> tuple[Kept, ...]:
         """Alloys and upgrades of the pilot's modules that are off the ship."""
         raw = self._record(name).get("kept")
@@ -150,7 +162,7 @@ class PilotStore:
             cargo: dict[int, int] | None = None, missions: int | None = None,
             stored: dict[str, dict[int, int]] | None = None, unlocked=None,
             blueprints=None, points: dict[str, int] | None = None, feats=None,
-            ship: dict | None | bool = False, kept=None) -> None:
+            ship: dict | None | bool = False, kept=None, advanced=None, charted=None) -> None:
         """Save what is given, in one write. `ship`: as put_ship() (False:
         leave it as it is)."""
         rec = dict(self._record(name))
@@ -162,6 +174,10 @@ class PilotStore:
             rec["points"] = {k: int(points.get(k, 0)) for k in POINTS}
         if feats is not None:
             rec["feats"] = sorted(feats)
+        if advanced is not None:
+            rec["advanced"] = {k: int(v) for k, v in sorted(advanced.items())}
+        if charted is not None:
+            rec["charted"] = sorted([sx, sy] for sx, sy in charted)
         if kept is not None:
             rec["kept"] = [k.to_json() for k in kept]
         for field, parts in (("unlocked", unlocked), ("blueprints", blueprints)):
@@ -276,6 +292,16 @@ class SharedBook:
         if feat not in lst:
             lst.append(feat)
             self._save()
+
+    def rename(self, old: str, new: str) -> None:
+        """A pilot has a new callsign (GameServer.rename)."""
+        low = old.lower()
+        self.parts = {p: new if who.lower() == low else who for p, who in self.parts.items()}
+        owed = self.owed.pop(low, None)
+        self.owed.pop(new.lower(), None)             # (for whoever had it before)
+        if owed:
+            self.owed[new.lower()] = owed
+        self._save()
 
     def take_owed(self, name: str) -> list[str]:
         lst = self.owed.pop(name.lower(), [])

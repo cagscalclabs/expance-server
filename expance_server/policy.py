@@ -18,8 +18,8 @@ when it changes on disk, so the operator CLI works on a running server:
     python -m expance_server.policy list
     python -m expance_server.policy clear NAME
 
-Callsigns are not authenticated yet, so a strike follows the name, not the
-person; account login will tighten this.
+A strike is on a callsign. On a server with sign-in that is one account's, and
+its strikes come along when it changes its callsign (rename).
 """
 from __future__ import annotations
 
@@ -119,6 +119,20 @@ class AssetPolicy:
             rec["notes"] = list(rec.get("notes", [])) + [
                 f"{time.strftime('%Y-%m-%d')} suspended: {note[:MAX_NOTE]}"]
         self.data[name.lower()] = rec
+        self.save()
+
+    def rename(self, old: str, new: str) -> None:
+        """A pilot has a new callsign: their strikes come along (and join any
+        already on it), so that a new name does not shed them."""
+        a, b = self.record(old), self.record(new)
+        if not a:
+            return
+        self.data[new.lower()] = {
+            "strikes": self.strikes(old) + self.strikes(new),
+            "suspended": bool(a.get("suspended") or b.get("suspended")),
+            "notes": [*b.get("notes", []), *a.get("notes", []),
+                      f"{time.strftime('%Y-%m-%d')} callsign changed: {old} to {new}"]}
+        del self.data[old.lower()]
         self.save()
 
     def clear(self, name: str) -> bool:

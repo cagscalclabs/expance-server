@@ -12,7 +12,7 @@ from html import escape
 from . import ships as SH
 from .clock import seconds
 from .ships import ALLOYS, FRAMES, ITEMS, MUNITIONS, PARTS, SECTION_NAMES, TEMPLATES, ItemCat
-from .tech import (EFFICIENCY_RANGE, STATS, ArmorPlate, Bridge, Capacitor, Drive, Emitter, Family, Generator, Hold,
+from .tech import (AIM_MAX, EFFICIENCY_RANGE, STATS, ArmorPlate, AutoRepair, Bridge, Capacitor, Drive, Emitter, Family, Generator, Hold,
                    Launcher, Radiator, Rcs, Sensor, Shield, StatId, upgrade_cost)
 
 DAMAGE_KIND = {Family.LASER: "Thermal", Family.PLASMA: "Thermal 70 % + explosive 30 %, heats the section",
@@ -70,7 +70,11 @@ def effect(p: SH.Part) -> str:
     if isinstance(t, Shield):
         return f"{num(t.pool)}-point shield, recharges {num(t.recharge)}/s."
     if isinstance(t, Sensor):
-        return "+1 light-second contact range, +1 long-range scan radius."
+        return (f"+1 light-second contact range, +1 long-range scan radius; weapons reach {num(100 * t.aim)}% further "
+                f"(+2% per Range level, {num(100 * AIM_MAX)}% at most from all arrays).")
+    if isinstance(t, AutoRepair):
+        return (f"Mends the ship's damaged modules, one at a time, {num(t.rate)} point a second for 1 PU a point; "
+                "sold only at stations in ring 1 and beyond.")
     if isinstance(t, Capacitor):
         return f"Stores {num(t.charge)} PU more."
     if isinstance(t, Emitter):
@@ -199,7 +203,7 @@ def alloys() -> str:
 
 CAT_NAMES = {ItemCat.MATERIALS: "Ship materials", ItemCat.MODULES: "Ship modules",
              ItemCat.AMMUNITION: "Ammunition", ItemCat.UPGRADES: "Upgrades",
-             ItemCat.SERVICES: "Services"}
+             ItemCat.SERVICES: "Services", ItemCat.GAS: "Gas (kg)"}
 
 
 def items() -> str:
@@ -235,7 +239,9 @@ def upgrades() -> str:
                                + (f" and range +{num(EFFICIENCY_RANGE * 100)} % (Efficiency)"
                                   if s == StatId.EFFICIENCY else ""))
             else:
-                effects.append(f"{spec.name} +{num(spec.step * 100)} %")
+                effects.append(f"{spec.name} +{num(spec.step * 100)} %"
+                               + (" out of a kilogram of gas, +20 % out of the background radiation"
+                                  if s == StatId.ECONOMY else ""))
         rows.append([escape(", ".join(names)), escape("; ".join(effects))])
     return _table(["Parts", "Each level (up to 3)"], rows, wrap=(0, 1))
 

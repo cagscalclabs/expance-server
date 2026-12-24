@@ -660,7 +660,8 @@ def test_autopilot_uses_warp_on_long_trips(world):
     assert warped and s.course is None and not s.warp
 
 
-def test_course_to_neighbour_sector(world):
+def test_course_to_neighbour_sector(world, monkeypatch):
+    monkeypatch.setattr("expance_server.wake.CHANCE", 0.0)     # (no Ghost on the way: test_wake.py)
     clear_vex(world)
     pid, s = pilot(world, RACER)
     s.docked = None
@@ -1202,22 +1203,26 @@ def test_garrison_respawns_when_no_one_near(world):
 
 def test_longscan_radius_depends_on_sensors(world):
     pid, s = pilot(world)
+    near = {(x, y) for x in range(HOME[0] - 3, HOME[0] + 4) for y in range(HOME[1] - 3, HOME[1] + 4)}
+    st = world.players[pid]
+
+    def reach(k):          # what it knows beyond the radius comes after all within it
+        got = [max(abs(e.sx - s.sx), abs(e.sy - s.sy)) for e in world.drain(pid)[0].entries]
+        n = (2 * k + 1) ** 2
+        assert len(got) == len(near) and max(got[:n]) == k and min(got[n:]) == k + 1
+    assert world.request_scan(pid)
+    assert [(e.sx, e.sy) for e in world.drain(pid)[0].entries] == [HOME]    # nowhere else yet
+    s.scan_cd, st.charted = 0, set(near)
     assert world.request_scan(pid)
     assert not world.request_scan(pid)           # cooldown
     ls = world.drain(pid)[0]
-    assert isinstance(ls, P.LongScan) and len(ls.entries) == 25     # r = 2
+    assert isinstance(ls, P.LongScan) and len(ls.entries) == P.MAX_SCAN
     home = next(e for e in ls.entries if (e.sx, e.sy) == HOME)
     assert home.stations >= 1 and home.hostiles >= 1    # (one per post until reinforced)
     s.scan_cd = 0
     world.set_power(pid, System.SENSORS, 2)
     world.request_scan(pid)
-    assert len(world.drain(pid)[0].entries) == 9
-    s.sx, s.sy, s.scan_cd = 0, 0, 0
-    world.request_scan(pid)
-    assert len(world.drain(pid)[0].entries) == 4
-    pid2, _ = pilot(world, COURIER, name="B")
-    world.request_scan(pid2)
-    assert len(world.drain(pid2)[0].entries) == P.MAX_SCAN          # r = 3
+    reach(1)
 
 
 def test_mission_orders_name_a_body(world):

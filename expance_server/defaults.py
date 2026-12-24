@@ -13,6 +13,7 @@ equirectangular RGB maps that raster.sphere_rgba wraps onto a lit sphere.
 from __future__ import annotations
 
 import colorsys
+import dataclasses
 import math
 import random
 from dataclasses import dataclass
@@ -316,6 +317,12 @@ def star(seed: int) -> SphereLook:
     col = col + (255 - col) * 0.35                           # hot, near white
     return SphereLook(f"star:{seed}", _rgb8(col),
                       glow=0.35, self_lit=True)
+
+
+@lru_cache(maxsize=16)
+def bare_star(seed: int) -> SphereLook:
+    """A star without its own corona (which fades to black): for a view it lights up (glow.py)."""
+    return dataclasses.replace(star(seed), name=f"bare star:{seed}", glow=0.0)
 
 
 ROCK_VARIANTS = 4

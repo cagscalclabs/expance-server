@@ -38,6 +38,7 @@ expance_server/
                 blueprints shared with everyone (shared.json)
   stations.py   player stations: founding, building, pool, modules, members, turrets (stations.json)
   panel.py      station screens (PANEL): Buy / Sell / Store / Refit / Station tabs, founding
+  commands.py   chat commands (/msg, and the admins' /kick, /ban, /grant ...); bans.json
   policy.py     takedown strikes / repeat-infringer records + operator CLI
   web.py        website on HTTP: serves site/ (home, world map, pilot's guide, legal) and
                 the contact form
@@ -189,16 +190,16 @@ docker compose exec server python -m expance_server.policy clear ACE   # after a
 
 One strike hides that callsign's ship from everyone else, effective within a
 second. Three strikes, or `suspend`, refuse the callsign's pack outright
-(repeat infringer). Callsigns are not authenticated yet, so a strike follows the
-name.
+(repeat infringer). A strike is on the callsign, and follows its account when
+that changes it.
 
 ## Battle films
 
 A fight is filmed when one of its pilots asks for it: the server records
 every fight (who was where, every bolt, rocket and explosion, ten times a
 second) to a temporary file in `{data-dir}/battles/rec/`. When it is over
-(10 s without a shot or a hit, with no hostile left within 15 km of its
-pilots; 60 s if one is) its pilots are told "Battle over: press [sto]
+(10 s without a shot or a hit, with no hostile left in its pilots' sensor
+range; or after 5 minutes, and the next film starts) its pilots are told "Battle over: press [sto]
 within 30 s to film it." If one of them presses [sto->] (ACTION 11) in
 time, it is queued for the nightly restart (below), or, on a server without
 one, composed at once by a background thread, into a third-person video for the
@@ -231,6 +232,32 @@ stops are deleted too.
   854x480 when there is none (the log says which); gpu refuses to fall back.
   Films need `--data-dir`. In Docker the GPU is passed in with
   `compose.gpu.yaml`, as for sprites.
+
+## A map that grows
+
+The alpha world starts as one sector, Home, and grows by up to 9 rings of
+sectors around it (3 × 3 with one, 19 × 19 with nine). `--growth DAYS,DAYS`
+(`EXPANCE_GROWTH`, default `7,30`) is the map's age in days at each ring; past
+the last number one more opens every 30 days:
+
+| Ring | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 |
+|---|---|---|---|---|---|---|---|---|---|
+| Map age, days | 7 | 30 | 60 | 90 | 120 | 150 | 180 | 210 | 240 |
+
+The age counts from the first start that wrote `world.json` in the data
+directory (`born`, unix time). `off` turns the schedule off; an admin can open
+the next ring early with `/expand` either way. A ring opens only as the server
+starts, so the nightly restart does it. Rings don't close again.
+
+What a ring holds is dealt out at random when it opens, and then stays: a
+Waypoint in one of every four sectors in a row, one sector of **void space**
+(SHIPS.md, "Void space"), and of the rest about 40 % with nothing in them (a third
+of those have a lone gas cloud) and 60 % with a random mix of star or black hole, planets, asteroid fields and
+nebula. Inside the sectors only void space has enemies so far; between them, at
+warp, there are Ghosts. Enemies get stronger with each ring, and toward a sector's
+centre (SHIPS.md, "How strong an enemy is"). A few borders have a stray planet,
+comet, asteroid or black hole by them. Pilots see none of it on their charts until
+they have been there.
 
 ## Nightly restart
 
@@ -282,15 +309,87 @@ Pilots press [ln] to chat; a line goes to everyone on the server under
 their callsign. The World Map page shows pilots' lines as bubbles beside
 their markers (the map's two-minute delay applies to the markers, so a
 bubble never gives away where a pilot is now), and has a box for visitors
-to send a line to every pilot as `WEB`.
+to send a line to every pilot, as `WEB` or under a handle.
 
-- Lines are printable ASCII, at most 64 characters. A pilot may send one
-  every 2 s (after a burst of 3); the website takes one every 3 s and 20 in
-  10 minutes from each address, and 40 a minute in total.
+- Lines are printable ASCII, at most 64 characters, 128 from the website (a
+  calculator gets a long one as two or three lines). A pilot may send one
+  every 2 s (after a burst of 3); the website takes 3 a second from each
+  address, and 12 a second in total.
+- **Handles**: a visitor who types `/handle NAME` in the box is NAME from then
+  on, at that network address (IPv6: its /64). `/handle` tells it, `/handle off`
+  drops it. Pilots' callsigns and handles in use are refused; one not used for
+  90 days is free again. They are kept in `web_handles.json`.
+- **Spam**: within a minute, 30 lines, 10 tries over the limit or the same line
+  6 times in a row block the address from web chat (not from the game): for an
+  hour, then a day, then 7 days each time. `/bans` lists the blocks, and
+  `/webchat unblock WHO` (a handle or address) ends one.
+- Both need visitors' addresses. Behind a proxy that is not trusted (below) all
+  visitors look like one: they share one limit, and there are no handles or
+  blocks. The log warns about it.
 - Every line is logged at INFO: `chat CALLSIGN: text`, and
-  `chat WEB (web ADDRESS): text` for the website's.
+  `chat WEB (web ADDRESS): text`, or the handle, for the website's.
 - `--web-chat on|off` (`EXPANCE_WEB_CHAT`, default on): off closes the
   website's box (pilots' lines still show on the map).
+
+## Callsigns
+
+With sign-in on, the first account to use a callsign owns it. To change theirs,
+a pilot connects under the new one and signs in with the code again (a saved
+sign-in is not enough). It must not belong to another account. Everything filed
+under the old callsign moves to the new one: stations and memberships, shared
+blueprints, waiting news, takedown strikes, bans. Everyone online is told, and
+the old callsign is free for anyone.
+
+## Chat commands
+
+A chat line that starts with `/` is a command. It never reaches the chat, and
+its answer goes only to whoever typed it. NAME is a callsign or an account id,
+and the pilot need not be online unless it says so. TIME is `30m` (or just
+`30`), `2h`, `7d` or `1w`; without one it is for good.
+
+| Everyone | |
+|---|---|
+| `/help [COMMAND]` | The commands you may use |
+| `/id` | Your account id |
+| `/who` | Who is online |
+| `/msg NAME TEXT` | A private message to a pilot who is online |
+
+| Admins | |
+|---|---|
+| `/id NAME` | That pilot's account id |
+| `/say TEXT` | Announce something to every pilot and on the World Map page, as `SERVER` |
+| `/kick NAME [TIME]` | Disconnect them and, with a TIME, keep them out that long |
+| `/ban NAME [TIME]` | Ban the account, whatever callsign it uses |
+| `/ip-ban NAME [TIME]` | Ban the address they play from (IPv6: its /64), in the game and in web chat |
+| `/mute NAME [TIME]`, `/unmute NAME` | No chat and no `/msg` |
+| `/pardon NAME` | End their kick, ban and IP ban |
+| `/bans` | Everyone kicked, banned or muted now |
+| `/grant NAME credits N` | Credits. N may be negative, to take back a mistake |
+| `/grant NAME points diplomacy\|combat\|stealth N` | Points, likewise |
+| `/grant NAME material steel\|titanium\|durasteel N` | Plates into the hold: they must be flying or docked, with room |
+| `/grant NAME tech ID` | Unlock a blueprint in their shipyard, by number or name (24 Advanced drive, 25 Corona drive, 26 Solar pulse, 27 Cloaking device, 28 Slipstream drive) |
+| `/webchat on\|off` | Open or close the website's chat box, until the next restart |
+| `/webchat unblock WHO` | Let a web visitor blocked for spam chat again: their handle or address, as `/bans` shows it |
+| `/expand`, `/expand cancel` | One more ring of sectors at the next start, or not after all |
+| `/restart [MINUTES]`, `/restart cancel` | Warn the pilots, save and start again (default: 1 minute; no films are made) |
+
+- **Admins** are listed by account id in `--admins` (`EXPANCE_ADMINS`),
+  separated by commas: type `/id` in the game for yours. This needs sign-in;
+  without it anyone can use any callsign, so nobody is an admin. Admins
+  can't be kicked, banned or muted.
+- Bans, kicks and mutes are kept in `bans.json` in the data directory.
+- An IP ban reaches everybody behind that address (a household, a school), so
+  prefer `/ban`. It is refused for a private address (that is a proxy or
+  Docker's gateway, not the pilot) and for one an admin is playing from. The
+  server remembers addresses only until it restarts, so it works on pilots
+  who have been on since then. An IP ban does not close the website or its
+  contact form.
+- Behind a proxy the website sees only the proxy's address. Have the proxy set
+  `X-Real-IP` and name it in `--trusted-proxies` (`EXPANCE_TRUSTED_PROXIES`):
+  its address or network, or `private` for any private address. The website's
+  rate limits then count per visitor too.
+- Admin commands are logged with who gave them. For a private message the log
+  says who wrote to whom, not what.
 
 ## Combat report
 
@@ -341,6 +440,6 @@ python3 -m venv .venv && .venv/bin/pip install pytest
   after it, before DESIGN). A model with an out-of-range edge gets ASSET_RESULT
   ok=0; one over the size limits is malformed and closes the connection.
 - EVENT docked `a` is the station's index in the current SECTOR body list.
-- LONGSCAN covers a (2r+1)² block around the ship (clipped at the galaxy
-  edge, own sector included); r = 1, 2 with sensors at ≥ 50 %, 3 with a sensor
+- LONGSCAN lists the sectors the pilot has entered (`sensors.py`), first those
+  in a (2r+1)² block around the ship (own sector included), then the nearest others; r = 1, 2 with sensors at ≥ 50 %, 3 with a sensor
   array; 1 s cooldown.

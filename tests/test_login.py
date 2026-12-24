@@ -225,20 +225,49 @@ def test_another_account_cannot_take_a_bound_callsign(provider):
     run(provider, t)
 
 
-def test_an_account_keeps_its_callsign(provider):
-    provider.accounts = ["user-A", "user-A"]
+def test_a_new_sign_in_changes_the_callsign(provider, tmp_path):
+    provider.accounts = ["user-A", "user-B", "user-A", "user-A"]
 
     async def t(server, port):
         a, _ = await sign_in(port, "Kai")
         await welcomed(a)
         a.send(P.Bye())
         assert await a.closed()
-        b, _ = await sign_in(port, "Other")
-        r = await b.recv(timeout=5)
+        b, _ = await sign_in(port, "Bee")
+        await welcomed(b)
+        key, was = account_key("user-A"), server.store.credits(account_key("user-A"))
+        st = server.stations.found("Home", "Kai", 1, 1, (0, 0, 0))
+        st2 = server.stations.found("Hive", "Bee", 1, 1, (9, 0, 0))
+        st2.members.append("kai")
+        server.stations.notify("Kai", "Home was attacked")
+        server.sim.shared.share(24, "Kai")
+        server.sim.shared.owe("Kai", "corona")
+        server.policy.strike("Kai", "notice 1")
+
+        server.store.claim("acct:user-Z", "Zed")
+        c, _ = await sign_in(port, "zed")                # another's, online or not: refused
+        r = await c.recv(timeout=5)
         assert isinstance(r, P.Reject) and r.reason == P.RejectReason.NAME_OWNED
         assert "plays as Kai" in r.text
-        assert server.store.callsign_owner("Other") is None
-    run(provider, t)
+        c = await Client.connect(port)
+        c.send(P.Hello(P.PROTO_MAJOR, P.PROTO_MINOR, "bee"))
+        r = await c.recv(timeout=5)
+        assert isinstance(r, P.Reject) and r.reason == P.RejectReason.NAME_IN_USE
+        assert server.store.callsign(key) == "Kai" and st.owner == "Kai"
+
+        d, _ = await sign_in(port, "Nova")
+        await welcomed(d)
+        told, _ = await b.until(lambda m: isinstance(m, P.Msg) and "is now" in m.text)
+        assert told.text == "Kai is now Nova."
+        assert server.store.callsign(key) == "Nova" and server.store.credits(key) == was
+        assert server.store.callsign_owner("Kai") is None     # free again
+        assert st.owner == "Nova" and st2.members == ["Nova"] and st2.owner == "Bee"
+        assert server.stations.take_notices("nova") == ["Home was attacked"]
+        assert server.sim.shared.parts == {24: "Nova"}
+        assert server.sim.shared.owed == {"nova": ["corona"]}
+        assert server.policy.strikes("Nova") == 1 and server.policy.strikes("Kai") == 0
+        assert "Nova" in (tmp_path / "stations.json").read_text()
+    run(provider, t, data_dir=str(tmp_path))
 
 
 def test_one_account_cannot_play_twice(provider):

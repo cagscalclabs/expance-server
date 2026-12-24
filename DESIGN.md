@@ -172,7 +172,7 @@ and luminosity, densities).
 - **Engines have ratings.** For example, a fusion drive does **0.3c
   sublight, warp 2**. An ion drive does 0.1c and has no warp; a warp drive
   does 0.2c and warp 3. No drive sold to everyone is rated above warp 4; the
-  Vex blueprints go further.
+  ones from blueprints go further.
 - **Sublight**: [+]/[−] step the set speed up a ladder: 10, 25, 50, 100 m/s …
   1, 10, 100, 1000 km/s … up to the engine rating × engine power level.
   Flight assist pushes the velocity toward set speed × nose. The approach is
@@ -254,7 +254,8 @@ capacitor per shot. A capacitor buffers the difference.
   in another), with that body yellow in the list, until the patrol is done
   (STATUS `patrol_*`, `Sim._patrol_status`);
 - the sensor power level, and [2nd] for a LONGSCAN. Its radius is 1 sector,
-  2 with sensors at ≥ 50 % power, and 3 with a sensor array fitted.
+  2 with sensors at ≥ 50 % power, and 3 with a sensor array fitted. It only
+  shows sectors the pilot has entered (sensors.py), those in range first.
 
 Contact range is 50 km (bridge sensors) plus 1 ls per sensor array, scaled by
 the sensor power level. Stations in your sector are always listed.
@@ -333,7 +334,9 @@ SHIPS.md.
 - Each player's combat (shots, shots with a target in reach, hits each way,
   kills, deaths) is logged when they leave.
 - **Fights** (`fights.py`): from a pilot's first shot fired or taken until
-  10 s pass without either. At the end the pilot gets a summary ("Fight
+  10 s pass without either and no hostile is left within the pilot's sensor
+  range (`Sim.engaged`; not a drone, not while docked): turning away to
+  reposition does not end it. At the end the pilot gets a summary ("Fight
   over, 42s: 31 shots, 12 hits (38%), dealt 240, took 85, 1 kill.") and
   the log a `fight ...` line: design, shots and hits per weapon, damage
   each way, opponents, outcome. `tools/combat_report.py` totals those
@@ -392,6 +395,8 @@ their total (setting it shares a total out by the facets' pools).
   400 on average; EVENT credits, reason 1) and its **salvage** goes straight
   into the hold: usually 2–6 steel plates (85 %), rarely 1–2 durasteel
   plates (8 %). What does not fit in the hold is left behind.
+- Bounties, bosses' included, and patrol pay grow by **25 % per ring**
+  outward (`sim.py ring_pay`).
 - Completing patrol orders pays for what was destroyed: **1,500 cr × each
   Vex's level** (at least 1,000 cr), and reloads the launchers' magazines.
 - **[y=] docked** opens the station's tabs ([←]/[→] cycle them; up/down a
@@ -413,8 +418,8 @@ their total (setting it shares a total out by the facets' pools).
   part from the plates in the hold ([enter]), rebuild it in a better alloy
   ([+]/[−] pick it, [2nd] builds; SHIPS.md, Alloys). Hardpoint kits are
   fitted from the shipyard instead: in a docked refit, [alpha] picks the
-  section to add a slot to (it also takes plates of the frame's alloy; the
-  order joins this queue).
+  section to add a slot to (it also takes plates of the frame's alloy). The
+  order joins this queue, but only the shipyard shows it and its time left.
   Orders queue (up to 6) and run one at a time in the background: the pilot
   can close the screen and fly on, and the console says when each one
   starts, pauses and finishes. [stat] on a part opens its **stats**: hit
@@ -472,15 +477,25 @@ One key, [y=] (ACTION 9), and the pilot decides; nothing docks by itself.
 - Nothing in range: [y=] opens the **station screen for empty space**:
   found a station here, or deliver steel to yours (below).
 
+## Light
+
+Space near something that shines is lit (`glow.py`, VIEW's glow block): the
+whole view takes on its colour, more the closer it is, and rings brighten toward
+it. A star's glow starts at 0.3 × Earth's sunlight and is full at 150 × (about
+41 ls from the Sun); a black hole's starts 30 of its discs away; a nebula tints
+the space in and round it. Faint stars are lost in the light. A new kind of
+source (a pulsar, a gamma-ray burst) is one entry in `glow.SOURCES`.
+
 ## Missions (patrol)
 
 - After launch a player gets **patrol orders**: destroy *N* Vex (N = min(3,
   the Vex at the post now; an unwoken post counts one)) at a garrisoned
   body, for example "Destroy 2 Vex at Moon, sector 128,128, for about
   1,200 cr. Set course on the map."
-- **Bosses and blueprints**: the Champion (Pluto) and the Corona (the Sun)
-  drop blueprints for parts no shipyard sells (Advanced drive; Corona drive
-  and Solar pulse). At their own station the pilot unlocks the part for
+- **Bosses and blueprints**: the Champion (Pluto), the Corona (the Sun) and
+  the Umbra (void space) drop blueprints for parts no shipyard sells (Advanced
+  drive; Corona drive and Solar pulse; Cloaking device and, from ring 2
+  outward, Slipstream drive). At their own station the pilot unlocks the part for
   themself alone; at a Waypoint they share it with every pilot, for 10,000 cr
   and a diplomacy point. Either way the part is still to be bought. Losing the
   ship first loses the blueprint (SHIPS.md, Vex bosses).
@@ -496,7 +511,8 @@ One key, [y=] (ACTION 9), and the pilot decides; nothing docks by itself.
   (so the outer planets open up after a few), never the one just flown.
   Patrols flown are saved with the pilot.
 - **Pay follows the fight**: 1,500 cr × the level of each Vex destroyed
-  there (a Moon raider is level 0.4, a Neptune one 2.7), at least 1,000 cr.
+  there (a Moon raider is level 0.4, a Neptune one 2.7), at least 1,000 cr,
+  and 25 % more for each ring out.
 - Only kills from that garrison count. Training drones never count.
 
 ## Player stations
@@ -667,9 +683,11 @@ sections), bolts, rockets and new explosions to a temporary gzip file
 each bolt and rocket names its target). Ten seconds without a shot or a
 hit ends the battle, unless a ship hostile to one of its pilots (a Vex that
 has chosen to fight them, or a player who shot at them in the last minute)
-is still within 15 km of them, both in space: a standoff (circling, lining
-up, missing) ends after 60 s without action, or once the hostile is gone,
-docked or out of range. The film keeps 3 s after the last action. Battles over 5 minutes are cut into separate films.
+is still within their sensor range, both in space (`Sim.engaged`): a standoff
+(circling, lining up, missing) lasts until the hostile is gone, docked or out
+of range. The film keeps 3 s after the last action. A film is 5 minutes at
+most: a battle that goes on closes one there ("Still fighting: [sto] within
+30 s films the last 5 min.") and starts the next.
 Not filmed: fights with a practice drone, and battles under 3 s or with no
 hit at all. A battle over is held for 30 s (`{id}.held.gz`) and its pilots
 get a system message: "Battle over: press [sto] within 30 s to film it."

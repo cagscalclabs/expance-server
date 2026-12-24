@@ -18,7 +18,7 @@ from . import clock
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 25
+PROTO_MINOR = 26
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = clock.TICK_RATE   # ticks (and VIEWs) a second
@@ -136,6 +136,7 @@ class RejectReason(IntEnum):
     LOGIN_FAILED = 5         # sign-in denied, expired, or the login service failed
     RESTARTING = 7           # the nightly restart: try again in a few minutes
     NAME_OWNED = 6           # the callsign is another account's (or the account has another)
+    REMOVED = 8              # kicked or banned by an admin (commands.py)
 
 
 class Controls(IntFlag):
@@ -165,6 +166,7 @@ class Action(IntEnum):
     MODE_ATK_Z80 = 12    # combat modes (kept; used while engaged)
     MODE_ATK_EZ80 = 13
     MODE_DEFENSE = 14
+    CLOAK = 15           # the cloaking device on / off (1.26)
 
 
 class System(IntEnum):
@@ -231,8 +233,13 @@ class StatusFlags2(IntFlag):
     ENGAGED = 0x04       # locked and following (X,T,θ,n)
     MODE = 0x18          # combat mode, bits 3-4 (>> MODE_SHIFT): 0 ATK Z80, 1 ATK eZ80, 2 DEFENSE
     COLLIDE = 0x20       # on course into a planet, moon or star, too fast to stop short (1.23)
+    CLOAKED = 0x40       # hidden by the cloaking device (1.26)
+    CLOAK_WAIT = 0x80    # switched on, but shown until the guns are cold
 
 
+HULL_ERR = 255           # CONTACTS `hull`, STATUS `target_hull`: the reading fails (1.26)
+SCAN_ERR = 255           # LONGSCAN `vex`: the same
+COST_POINTS = 1 << 31    # PART upgrade `cost`: the rest is stealth points, not credits (1.26)
 MODE_SHIFT = 3           # StatusFlags2.MODE's low bit
 
 
@@ -698,7 +705,8 @@ class Target(Message):
 class SystemsOp(Message):
     """SYSTEMS_OP (0x19): the ship's workshop. op 0 query, 1 repair the
     part at (section, slot) (section 0xFF: the hull), 2 rebuild it in
-    `alloy`, 3 stop the current job, 7 fit a hardpoint kit in `section`:
+    `alloy`, 3 stop the current job, 7 fit a hardpoint kit in `section`,
+    8 stop the first hardpoint:
     answered with SYSTEMS. op 4 the part's stats, 5 upgrade its stat
     `alloy` (a tech.StatId), 6 load its launcher with item `alloy`:
     answered with PART."""
@@ -1061,6 +1069,7 @@ class Status(Message):
     patrol_done: int = 0    # Vex destroyed so far
     patrol_need: int = 0    # of how many
     shield_sections: tuple = (255,) * NSECT  # charge of the facet covering each (255: no shield) (1.24)
+    gas: int = 255          # % of the tank, 0x80 collecting; 255: no reactor that burns gas (1.26)
 
     def write(self, w):
         if len(self.sections) != NSECT or len(self.shield_sections) != NSECT \
@@ -1084,6 +1093,7 @@ class Status(Message):
         w.u8(self.patrol_done).u8(self.patrol_need)
         for v in self.shield_sections:
             w.u8(v)
+        w.u8(self.gas)
 
     @classmethod
     def read(cls, r):
@@ -1103,6 +1113,7 @@ class Status(Message):
         m.patrol_sx, m.patrol_sy, m.patrol_body = r.u8(), r.u8(), r.u8()
         m.patrol_done, m.patrol_need = r.u8(), r.u8()
         m.shield_sections = tuple(r.u8() for _ in range(NSECT))
+        m.gas = r.u8()
         return m
 
 
@@ -1238,6 +1249,36 @@ def slide_runs(slides: list[int]) -> list[tuple[int, int]]:
     return [(n, s) for n, s in runs]
 
 
+GLOW_RINGS = 9
+GLOW_WEIGHTS = (234, 191, 152, 116, 84, 56, 33, 15, 3)      # /256 of the way from the ambient colour to the core's,
+#                                                the innermost ring first
+GLOW_COLORS = (33, 61, 75, 89, 117, 131, 145, 173, 187, 201)  # the client's own palette entries for it (the ambient
+#                                                 one, then the rings): no sprite uses them
+GLOW_R_MAX = 800
+GLOW_SIZE = 14
+VIEW_GLOW = 0x08
+
+
+@dataclass(frozen=True)
+class Glow:
+    """The light that fills space in a VIEW (flag VIEW_GLOW, 1.26): `ambient`
+    everywhere, and GLOW_RINGS rings from r0 out to r round (x, y), toward `core`
+    (r 0: none)."""
+    x: int
+    y: int
+    r0: int
+    r: int
+    core: tuple[int, int, int]
+    ambient: tuple[int, int, int]
+
+    def weight(self, d: float) -> float:
+        """How far from the ambient colour to the core's it is, d px from (x, y)."""
+        if d >= self.r:
+            return 0.0
+        i = int((d - self.r0) * GLOW_RINGS / max(1, self.r - self.r0))
+        return GLOW_WEIGHTS[max(0, min(GLOW_RINGS - 1, i))] / 256
+
+
 @dataclass
 class View(Message):
     """`slide` (1.25): runs of (count, share) from the first primitive on: how
@@ -1252,15 +1293,19 @@ class View(Message):
     in_seq: int = 0         # the newest INPUT seq the server had applied
     in_age: int = 0         # ms that INPUT had been in effect at this view's time
     slide: list[tuple[int, int]] = field(default_factory=list)
+    glow: Glow | None = None
 
     def write(self, w):
         if len(self.prims) > MAX_PRIMS:
             raise ValueError("VIEW: too many primitives")
         if len(self.slide) > MAX_SLIDES or sum(n for n, _ in self.slide) > len(self.prims):
             raise ValueError("VIEW: slides past the primitives")
-        w.u16(self.tick).u8(self.flags).u8(self.turn)
+        g = self.glow
+        w.u16(self.tick).u8(self.flags & ~VIEW_GLOW | (VIEW_GLOW if g else 0)).u8(self.turn)
         w.u8(self.in_seq & 0xFF).u16(max(0, min(0xFFFF, self.in_age)))
         w.u8(len(self.slide)).u8(len(self.prims))
+        if g:
+            w.raw(struct.pack("<hhHH6B", g.x, g.y, g.r0, g.r, *g.core, *g.ambient))
         for n, share in self.slide:
             w.u8(n).i8(share)
         for p in self.prims:
@@ -1275,6 +1320,12 @@ class View(Message):
             raise ProtocolError("VIEW: too many primitives")
         if ns > MAX_SLIDES:
             raise ProtocolError("VIEW: too many slides")
+        glow = None
+        if flags & VIEW_GLOW:
+            x, y, r0, r1, *rgb = struct.unpack("<hhHH6B", r.raw(GLOW_SIZE))
+            if r1 > GLOW_R_MAX or r0 > r1 or max(abs(x), abs(y)) > 2 * GLOW_R_MAX:
+                raise ProtocolError("VIEW: bad glow")
+            glow = Glow(x, y, r0, r1, tuple(rgb[:3]), tuple(rgb[3:]))
         slide = [(r.u8(), r.i8()) for _ in range(ns)]
         if sum(k for k, _ in slide) > n:
             raise ProtocolError("VIEW: slides past the primitives")
@@ -1291,7 +1342,7 @@ class View(Message):
             elif args[0] >= NUM_COLORS:
                 raise ProtocolError("VIEW: bad colour")
             prims.append(Prim(op, tuple(args)))
-        return cls(tick, flags, prims, turn, in_seq, in_age, slide)
+        return cls(tick, flags, prims, turn, in_seq, in_age, slide, glow)
 
 
 @dataclass(frozen=True)
@@ -1345,6 +1396,8 @@ class Power(Message):
     cap: int = 0
     cap_max: int = 0
     systems: list[SystemPower] = field(default_factory=list)
+    gas: int = 0xFFFF           # kg aboard, hold included; 0xFFFF: no reactor that burns it (1.26)
+    gas_minutes: int = 0xFFFF   # it lasts, at the present draw; 0xFFFF: none is burning
 
     def write(self, w):
         if len(self.systems) > MAX_SYSTEMS:
@@ -1353,6 +1406,7 @@ class Power(Message):
         w.u8(len(self.systems))
         for s in self.systems:
             w.u8(int(s.system)).u8(s.level).u16(s.draw).u8(s.supplied)
+        w.u16(self.gas).u16(self.gas_minutes)
 
     @classmethod
     def read(cls, r):
@@ -1361,6 +1415,7 @@ class Power(Message):
         if n > MAX_SYSTEMS:
             raise ProtocolError("POWER: too many systems")
         m.systems = [SystemPower(r.u8(), r.u8(), r.u16(), r.u8()) for _ in range(n)]
+        m.gas, m.gas_minutes = r.u16(), r.u16()
         return m
 
 
@@ -1825,10 +1880,14 @@ class Systems(Message):
     hull_plates: int = 0                 # plates (of the new alloy) a frame rebuild takes
     hull_build_s: int = 0                # seconds a frame rebuild takes from here, now
     # (1.13) the job queue and hardpoints, after hull_build_s
-    queued: int = 0                      # jobs waiting after the current one
+    queued: int = 0                      # jobs waiting after the current one (no hardpoints)
     kits: int = 0                        # hardpoint kits in the hold
     slot_plates: int = 0                 # plates of the frame's alloy a hardpoint takes
     slot_mask: int = 0                   # bit n: section n can take another slot
+    # (1.26) the hardpoints ordered, after slot_mask: `job` and `queued` are the rest
+    slot_jobs: int = 0                   # how many
+    slot_section: int = 0                # the first one's section ...
+    slot_left: int = 0                   # ... and s until it is done
 
     def write(self, w):
         w.u8(self.flags)
@@ -1838,6 +1897,7 @@ class Systems(Message):
         w.u16(self.job_left).u8(self.hull)
         w.u8(self.hull_alloy).u16(self.hull_plates).u16(self.hull_build_s)
         w.u8(self.queued).u16(self.kits).u16(self.slot_plates).u8(self.slot_mask)
+        w.u8(self.slot_jobs).u8(self.slot_section).u16(self.slot_left)
         rows = self.rows[:MAX_SYSTEM_ROWS]
         w.u8(len(rows))
         for x in rows:
@@ -1851,6 +1911,7 @@ class Systems(Message):
                 r.u16(), r.u8())
         m.hull_alloy, m.hull_plates, m.hull_build_s = r.u8(), r.u16(), r.u16()
         m.queued, m.kits, m.slot_plates, m.slot_mask = r.u8(), r.u16(), r.u16(), r.u8()
+        m.slot_jobs, m.slot_section, m.slot_left = r.u8(), r.u8(), r.u16()
         n = r.u8()
         if n > MAX_SYSTEM_ROWS:
             raise ProtocolError("SYSTEMS: too many rows")

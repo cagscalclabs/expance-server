@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.25
+# ExpanCE wire protocol, version 1.26
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -39,6 +39,7 @@ here and lands in both repos together.
 | 1.23 | The patrol mission on the sensors: STATUS `patrol_sx`, `patrol_sy`, `patrol_body`, `patrol_done`, `patrol_need` after `grav_flat`; collision warnings: STATUS `flags2` 0x20 |
 | 1.24 | Blueprints: the PARTS catalog lists only what the pilot can have built, and is sent again when a blueprint is unlocked or shared; up to 32 parts (ids 24 Advanced drive, 25 Corona drive, 26 Solar pulse); shield charge by section: STATUS `shield` after `patrol_need` |
 | 1.25 | Turning and what is near the ship: VIEW `slide` runs say how far each primitive moves when the client pans for the pilot's own turn; they replace `own_at` / `own_n` |
+| 1.26 | The cloaking device: ACTION 15, STATUS `flags2` 0x40 / 0x80, part 27; part 28, the Slipstream drive; readings that fail in void space (255 in CONTACTS `hull`, STATUS `target_hull` and LONGSCAN `hostiles`); PART upgrades go past level 3, and `cost` may be stealth points. SYSTEMS tells hardpoints (`slot_jobs`, `slot_section`, `slot_left`; SYSTEMS_OP 8) from the other jobs. Reactor gas: STATUS `gas`, POWER `gas` and `gas_minutes`, items 11–14. LONGSCAN lists only the sectors the pilot has been in; weapons fire in warp at a ship in the same warp field. The light of what shines nearby: VIEW flag 0x08 and its glow block, ten palette entries kept for it; part 29, the Auto-repair module, stat 19 (repair rate) |
 
 ## Transport
 
@@ -98,10 +99,10 @@ Trailing bytes after a known message's fields are ignored.
 | 0x13 | ACTION | `u8 action` (below), one-shot |
 | 0x14 | VIEW_ACK | `u16 tick`: the number of the newest VIEW the client has consumed |
 | 0x15 | POWER_SET | `u8 system`, `u8 level` (0–10, ×10 %) |
-| 0x16 | COURSE | `u8 sx`, `u8 sy`, `u8 body` (index into that sector's SECTOR list, 0xFF = the sector centre) |
+| 0x16 | COURSE | `u8 sx`, `u8 sy`, `u8 body` (index into that sector's SECTOR list, 0xFF = the sector centre). A body of a sector the pilot has never entered is refused; its centre is not |
 | 0x17 | TRADE | `u8 item`, `i16 count`: buy (> 0) or sell (< 0) at the station the ship is docked at; 0 asks for the MARKET. Answered with MARKET (legacy since 1.21: clients use PANEL_OP) |
 | 0x18 | TARGET | `u16 id` (a CONTACTS ship id, 0 = clear the lock), `u8 flags` (`0x01` also set an intercept course, `0x02` follow it; other bits 0) |
-| 0x19 | SYSTEMS_OP | `u8 op` (0 query, 1 repair, 2 rebuild, 3 stop the current job, 4 part stats, 5 upgrade a stat, 6 load a munition, 7 fit a hardpoint), `u8 section` (0–5, 0xFF = the hull), `u8 slot`, `u8 alloy` (op 2: 0 steel, 1 titanium, 2 durasteel; op 5: the stat; op 6: the MARKET item; else 0). Ops 0–3 and 7 are answered with SYSTEMS, ops 4–6 with PART (below) |
+| 0x19 | SYSTEMS_OP | `u8 op` (0 query, 1 repair, 2 rebuild, 3 stop the current job, 4 part stats, 5 upgrade a stat, 6 load a munition, 7 fit a hardpoint, 8 stop the first hardpoint (1.26)), `u8 section` (0–5, 0xFF = the hull), `u8 slot`, `u8 alloy` (op 2: 0 steel, 1 titanium, 2 durasteel; op 5: the stat; op 6: the MARKET item; else 0). Ops 0–3, 7 and 8 are answered with SYSTEMS, ops 4–6 with PART (below) |
 | 0x1A | CHAT | `str text` (1–64 chars): a chat line for everyone on the server (below) |
 | 0x1B | PANEL_OP | `u8 panel`, `u8 tab`, `u8 row` (absolute index in the list), `u8 key`, `str text` (≤ 16 chars, key 8 only; else ""): a key on a PANEL screen. Answered with PANEL (below) |
 | 0x20 | DESIGN | `u8 mode` (0 check, 1 commission), `design` (below) |
@@ -144,6 +145,15 @@ ACTION codes:
 | 12 | combat mode ATK Z80 (below) |
 | 13 | combat mode ATK eZ80 |
 | 14 | combat mode DEFENSE |
+| 15 | cloaking device on / off (1.26, below) |
+
+**Cloak** (ACTION 15). A ship with a working cloaking device is hidden: no
+other pilot's VIEW draws it, and CONTACTS lists it only for a ship whose
+sensors have found it. Those are tried against its cloak every 8 s, and what
+they find they keep until the next try. A lock on a ship that is lost to the
+sensors is dropped (a MESSAGE). Firing drops the cloak; it is back 6 s after the
+last shot. It needs 25 % of the device's hit points and power, and does not
+work in warp or docked. STATUS `flags2` says how it stands.
 
 **Battle films** (where the server makes them): when a battle a pilot
 fought in is over, each of its pilots gets a system MESSAGE, "Battle over:
@@ -158,7 +168,8 @@ Unknown codes are ignored. The sublight ladder is 0, 10, 25, 50, 100, 150,
 0.02c, 0.05c, 0.1c, 0.15c, … in 0.05c steps; the top step is the engine's
 current maximum. Warp is refused without a working warp-capable engine, in
 a weapons lock (firing in the last second) or while docked. No weapon fires
-in warp.
+in warp, except at a ship in the same warp field: a Ghost riding the ship's
+wake, and only from a mount that bears on it.
 
 **Firing arcs.** A weapon fires out of its section's mount: fore along the
 nose, aft behind, port to the left, starboard to the right, dorsal up and
@@ -264,10 +275,15 @@ dropped. A pilot may send 3 lines at once, then one every 2 s; a line
 over that is dropped with a system MESSAGE. Every line goes to every
 player past WELCOME as CHAT (0x9C), the sender's own line included
 (flag 0x02), so the sender's log shows what was sent. `from` is the
-pilot's callsign. Lines typed on the website's World Map page come as
-`from` WEB with flag 0x01. The website shows pilots' lines as bubbles at
+pilot's callsign. Lines typed on the website's World Map page come with
+flag 0x01, `from` WEB or the handle the visitor chose; one longer than 64
+characters comes as several CHATs. The website shows pilots' lines as bubbles at
 their markers on its map (which runs two minutes behind the game). The
 server logs every line.
+
+A line that starts with `/` is a command: it is not sent on, and the server
+answers its sender with system MESSAGEs. A private message (`/msg`) reaches
+its one recipient as a CHAT whose text starts with `[PM] `.
 
 ### design
 
@@ -376,7 +392,7 @@ ASSET_MANIFEST replaces the earlier one; an asset is kept until replaced.
 | 0x92 | STATUS        | own ship (below), on change (≤ 5/s) and at least 1/s |
 | 0x93 | EVENT         | `u8 kind`, `u16 a`, `u16 b` (below) |
 | 0x94 | MESSAGE       | `u8 channel`, `str text` (0 = system, 1 = mission, 2 = hail, 3 = alert: a contact turned hostile, a round homing on you within 4 km) |
-| 0x95 | LONGSCAN      | `u8 count` (≤ 49), then `count` × `{u8 sx, u8 sy, u8 hostiles, u8 stations, u8 stars}` |
+| 0x95 | LONGSCAN      | `u8 count` (≤ 49), then `count` × `{u8 sx, u8 sy, u8 hostiles, u8 stations, u8 stars}`; `hostiles` 255 = the reading fails (void space). Only sectors the pilot has entered are listed: those in scan range first, then the nearest of the rest |
 | 0x96 | VIEW          | draw list for the viewport, 16 per second (below) |
 | 0x97 | CONTACTS      | sensor contacts, 2/s (below) |
 | 0x98 | POWER         | power state, 2/s while launched (below) |
@@ -407,11 +423,11 @@ a system MESSAGE. WELCOME `tick_rate` is the rate when the pilot joined.
 The server sends PALETTE right after WELCOME, before any sprite.
 REJECT reasons: 1 bad version, 2 bad name, 3 server full, 4 name in use,
 5 sign-in failed (denied, expired, too many in progress, or the login service
-failed), 6 the callsign belongs to another account, or this account plays as
-another callsign (the text names it). Reason 7: the
+failed), 6 the callsign belongs to another account. Reason 7: the
 server's nightly restart, sent to everyone in the game when it begins and to
-whoever connects until it is over (a few minutes); a client that does not know
-it shows the text.
+whoever connects until it is over (a few minutes). Reason 8: an admin has
+kicked or banned the pilot, or banned their address; also sent mid-game. A
+client that does not know a reason shows the text.
 
 ### LOGIN
 
@@ -424,8 +440,9 @@ usual; if they deny it, the code expires after `expires` seconds, or the
 callsign is bound to another account, it sends REJECT (5 or 6) and closes.
 
 The first account to sign in with a callsign owns it: later sign-ins with
-that callsign from other accounts, or with another callsign from that
-account, are refused (REJECT 6). Pilot records (design, credits, cargo)
+that callsign from other accounts are refused (REJECT 6). An account that
+signs in with the code under another callsign, one that nobody owns, changes
+to it, and its old one is free again. Pilot records (design, credits, cargo)
 belong to the account. A server without accounts (development) sends
 WELCOME straight away and callsigns are not authenticated (and ignores
 HELLO's tokens).
@@ -450,7 +467,10 @@ client keeps what it has). Meanwhile the client may only send PING and BYE,
 and must answer within the handshake timeout.
 
 The server sends LOGIN instead (the code, as above) when HELLO names no
-ID, an ID it does not know, or one that expired, and after a wrong proof.
+ID, an ID it does not know, or one that expired, and after a wrong proof. It
+also does after a right proof for another callsign than the account's: a
+saved sign-in cannot change the callsign, a new one with the code does (if
+the callsign is another account's, REJECT 6 comes at once).
 A wrong proof does not cancel the saved sign-in (anyone can see the ID, so
 it must not let them sign its owner out). A proof is good for its nonce
 only, so a recorded login cannot be replayed, and for its callsign only.
@@ -528,12 +548,13 @@ nweapons × { u8 part_id, u8 section, u8 state, u8 ammo, u8 ready, u16 reserve }
                     // reserve: rounds of its ammo in the cargo hold, 0xFFFF = n/a
 u16   target_id     // 0 = no target
 u32   target_range  // m
-u8    target_hull   // 0..100
+u8    target_hull   // 0..100, 255 = the reading fails (void space, 1.26)
 u32   credits
 u8    flags2        // 0x01 power failure (everything down, below), 0x02 a fire-at-will
                     // volley is under way, 0x04 engaged (ACTION 2), bits 3-4 the
                     // combat mode (0 ATK Z80, 1 ATK eZ80, 2 DEFENSE), 0x20 on
-                    // course into a planet, moon or star (1.23: Collision, below)
+                    // course into a planet, moon or star (1.23: Collision, below),
+                    // 0x40 cloaked, 0x80 cloak on but shown until the guns are cold (1.26)
 u8    grav          // the pull on the ship as a % of what its drive can hold
                     // against (1.22): 0 = no meaningful gravity (also in warp,
                     // docked or in orbit), 255 = 255 % or more (or no drive)
@@ -546,6 +567,8 @@ u8    patrol_done   // Vex destroyed for it so far
 u8    patrol_need   // of how many
 6 × u8 shield       // per section (1.24): 0..100 % charge of the shield facet that
                     // covers it, 255 = no shield emitter fitted
+u8    gas           // (1.26) 0..100 % of the reactor tank, + 0x80 while collecting;
+                    // 255 = no reactor that burns gas
 ```
 
 **Shield sections** (1.24). Each section with a working emitter is a facet,
@@ -614,13 +637,15 @@ viewport. Coordinates may lie outside the viewport.
 
 ```
 u16 tick            // view number: counts the server's view slots (16/s)
-u8  flags           // 0x01 third-person, 0x02 target on screen, 0x04 in warp
+u8  flags           // 0x01 third-person, 0x02 target on screen, 0x04 in warp,
+                    // 0x08 a glow block follows (1.26)
 u8  turn            // deg/s the pilot's own steering turns the ship at now;
                     // 0 = not steering (docked, orbit, autopilot, destroyed)
 u8  in_seq          // seq of the newest INPUT the server had when it drew this
 u16 in_age          // ms that INPUT's controls had turned the ship by this view
 u8  nslides         // at most 24
 u8  count           // at most 120; the frame stays within 1024 bytes
+[glow]              // 14 bytes, only with flag 0x08 (1.26, below)
 nslides × { u8 n, i8 share }    // the next n primitives slide share / 32 (1.25)
 count × { u8 op, fields }
 ```
@@ -649,6 +674,26 @@ ship, which stays put; negative: behind the ship, the other way; −64..64).
 Primitives past the last run move the whole pan (32). The `n` add up to at
 most `count`. There are none while `turn` is 0.
 
+**Glow** (1.26). Near something that gives off light (a star, a black hole's
+disc, a nebula) space itself is lit. With flag 0x08 the view has this block:
+
+```
+i16 x, i16 y        // the source's centre on the screen (may lie outside it)
+u16 r0, u16 r       // where the rings start and end, px; r = 0: no rings,
+                    // else r0 <= r <= 800; |x|, |y| <= 1600
+u8  core[3]         // r, g, b at the source
+u8  ambient[3]      // r, g, b of space everywhere else
+```
+
+The client paints the view's background with it instead of colour 0: `ambient`,
+and 9 rings round (x, y). Ring i (0 the innermost) ends at
+`r0 + (r - r0) × (i + 1) / 9` and has the colour `ambient + (core - ambient) ×
+w[i] / 256`, w = 234, 191, 152, 116, 84, 56, 33, 15, 3. The rings pan like the
+stars, the whole way. The ten colours go in palette entries **33** (ambient) and
+**61, 75, 89, 117, 131, 145, 173, 187, 201** (rings, innermost first). The
+server uses these entries in no sprite, so a client can change them at any time
+and repaint only when the rings move.
+
 | op | name    | fields |
 |----|---------|--------|
 | 1  | LINE    | `u8 color, i16 x0, i16 y0, i16 x1, i16 y1` |
@@ -671,7 +716,7 @@ Colours are palette indices: 0 space, 1 white, 2 dim, 3 grey, 4 yellow,
 | index | colour |
 |---|---|
 | 0–19 | (0,0,10), (255,255,255), (70,74,96), (150,156,176), (255,224,72), (255,140,24), (240,48,48), (72,224,104), (96,208,255), (48,96,220), (150,72,220), (12,20,48), (110,16,24), (24,96,48), (140,96,56), (230,96,200), (16,36,88), (24,96,128), (150,200,255), (60,24,96) |
-| 20–255 | the **art palette**, set by PALETTE |
+| 20–255 | the **art palette**, set by PALETTE; 33, 61, 75, 89, 117, 131, 145, 173, 187 and 201 are the glow's (VIEW) and in no sprite |
 
 Sprite pixels use the art palette. The server sends its default art
 palette after WELCOME (16 ramps of 14 shades plus 12 greys), or the
@@ -760,7 +805,8 @@ up, on a square-root range scale (63 = 12 km and beyond). `range` is in
 metres. `bearing` is the chart direction from the ship to the contact (same
 convention as headings). Ships are listed out to 20 times the current sensor
 range (their drives show from afar; at least 30 km); rockets out to the
-sensor range; stations in the sector are always listed.
+sensor range; stations in the sector are always listed. `hull` is 0..100; 255
+means the reading fails (void space, 1.26): show ERR for it and the range.
 
 A Vex that notices a ship (within 60 km, not in warp) closes in to look at
 it, then either turns hostile (an alert MESSAGE on channel 3 tells the pilot)
@@ -778,6 +824,9 @@ u8  n               // systems, at most 8
 n × { u8 system, u8 level, u16 draw, u8 supplied }
                     // level 0..10; draw = tenths of PU/s requested now;
                     // supplied 0..100 = % of that request being met
+u16 gas             // (1.26) kg of reactor gas aboard, hold included; 0xFFFF = no
+                    // reactor that burns it
+u16 gas_minutes     // how long it lasts at the present draw; 0xFFFF = none is burning
 ```
 
 Generators produce power (PU/s, falling with damage; an overheated generator
@@ -997,18 +1046,21 @@ pilot is not destroyed. Killed by anything else, they are, as usual.
 ```
 u8  flags           // 0x01 in a fight, 0x02 near a station (or docked), 0x04 docked
 u16 steel, titanium, durasteel   // plates in the hold
-u8  job             // the current job: 0 none, 1 repair, 2 rebuild, 3 upgrade
-                    // (job_alloy: the stat), 4 hardpoint (job_slot: the new slot)
+u8  job             // the current job, hardpoints aside: 0 none, 1 repair,
+                    // 2 rebuild, 3 upgrade (job_alloy: the stat)
 u8  job_section, job_slot, job_alloy   // what it works on (section 0xFF: the hull)
-u16 job_left        // s, estimate
+u16 job_left        // s until it is done, estimate
 u8  hull            // 0..100 %: section structure and keel together
 u8  hull_alloy      // the frame's alloy (0 steel, 1 titanium, 2 durasteel)
 u16 hull_plates     // plates of the new alloy a frame rebuild takes
 u16 hull_build_s    // s a frame rebuild would take from here
-u8  queued          // jobs waiting behind the current one
+u8  queued          // jobs waiting behind it, hardpoints aside
 u16 kits            // hardpoint kits in the hold
 u16 slot_plates     // plates of the frame's alloy a hardpoint takes
 u8  slot_mask       // bit n: section n can take another slot
+u8  slot_jobs       // hardpoints ordered (1.26, with the two below)
+u8  slot_section    // where the first of them goes
+u16 slot_left       // s until it is done, estimate
 u8  count           // <= 24
 count × { u8 section, u8 slot, u8 part, u8 alloy, u8 health, u8 plates,
           u16 build_s }
@@ -1036,11 +1088,14 @@ same; a new frame is steel.
 The ship works through a **queue** of up to 6 jobs, one at a time, in the
 background: the pilot flies on and may leave the screen, and finishing,
 pausing and the next job starting are reported on MESSAGE channel 0. An
-order joins the end of the queue (the same job twice is refused); `job`
-describes the one under way and `queued` counts the rest. A job that has to
+order joins the end of the queue (the same job twice is refused). `job`
+and `queued` leave the hardpoints out: a client shows those (`slot_jobs`,
+`slot_section`, `slot_left`) in its shipyard. Both times count the work that
+goes first. A job that has to
 wait for a dock or a station (below) lets the first one that does not go
-ahead of it. Op 3 stops the current job, giving back what it took, and the
-next one starts. A refit empties the queue the same way. The queue outlives
+ahead of it. Op 3 stops the current job, op 8 the first hardpoint,
+giving back what it took, and the next one starts. A refit empties the queue the
+same way, except for hardpoints if the frame stays. The queue outlives
 the session: docked, the work goes on while the pilot is signed off (the
 TEMPLATES design at the next sign-in has the finished work in it), and
 elsewhere it waits.
@@ -1092,20 +1147,23 @@ n × { str label (≤12), str value (≤16) }       // stat lines, to show as th
 u8  m               // <= 4
 m × { u8 stat, str name (≤12), u8 level, u8 max_level, u32 cost, u16 seconds }
                     // upgradable stats; cost and seconds of the next level
-                    // (0 and 0 at the top), seconds at the station rate
+                    // (0 and 0 at the top), seconds at the station rate;
+                    // cost bit 31 set: the rest is stealth points, not credits
 u8  munition        // the MARKET item a launcher is loaded with, 0 = not a launcher
 u8  k               // <= 4
 k × { u8 item, str name (≤16), u16 have }      // the rounds it can fire, and the hold's
 str text            // result of op 5 or 6, or "" (≤ 60 chars)
 ```
 
-Upgradable stats (each +1 level up to 3; per level): 1 damage (+10 %), 2 fire
+Upgradable stats (each +1 level up to `max_level`: 3, and up to 7 with the
+pilot's Advanced training; per level): 1 damage (+10 %), 2 fire
 rate (−10 % cooldown), 3 efficiency (−10 % energy a shot, +25 % range), 4 volley (+1 shot
 at will) for energy weapons; 5 magazine (+1 round), 6 reload (−15 % time),
 16 round speed (+15 %, homing turn rate too) for launchers; 7 shield pool (+15 %), 8 recharge (+15 %) for shields; 9
 thrust (+10 %) for engines; 10 output (+10 %) for generators; 11 cooling
 (+15 %) for radiators; 12 range (+15 %) for sensors; 13 capacity (+20 %)
-for capacitors and cargo holds; 14 turning (+10 %) for RCS. A level costs
+for capacitors and cargo holds; 14 turning (+10 %) for RCS; 17 cloak
+(harder to find, 1 stealth point a level) for the cloaking device. Any other level costs
 35 % of the part's price times the level (at least 50 credits). Upgrades
 are part of the design and stay with the part through refits; those of a
 part that comes off go into the next of its kind the pilot fits.

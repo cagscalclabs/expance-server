@@ -13,8 +13,10 @@ import urllib.parse
 from . import __version__
 from . import nightly as N
 from . import web as W
+from .commands import RESTART_TEXT, parse_admins
 from .battles import DEFAULT_QUOTA, FILM_BACKENDS
 from .galaxy import WORLDS
+from .growth import parse_schedule, size
 from .oidc import AUTH_METHODS, DEFAULT_SCOPE, OidcClient
 from .protocol import DEFAULT_PORT, MAX_STR, is_valid_text
 from .raster import BACKENDS
@@ -80,6 +82,15 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
                         "battle films asked for that day are rendered (without this "
                         "they are rendered as they are asked for). Default off; the Docker "
                         "image: daily")
+    p.add_argument("--growth", default=dflt("GROWTH", "7,30"),
+                   help="alpha world: the map's age in days when each ring of sectors opens round "
+                        "the solar system; past the last, one more ring every 30 days "
+                        "(default 7,30: then 60, 90, 120 ...). off: only an admin's /expand "
+                        "opens one")
+    p.add_argument("--admins", default=dflt("ADMINS", ""),
+                   help="account ids of the pilots who may use the admin chat commands, "
+                        "separated by commas (type /id in the game's chat for yours). Needs "
+                        "sign-in; default: nobody")
     w = p.add_argument_group("website (game info, content & IP policy, contact form)")
     w.add_argument("--http-port", type=int, default=8080,
                    help="HTTP port for the website (default 8080; compose maps 80 to it)")
@@ -87,6 +98,11 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
     w.add_argument("--web-chat", choices=("on", "off"), default=dflt("WEB_CHAT", "on"),
                    help="let World Map visitors post to the game's chat as WEB (default on; "
                         "pilots' lines still show on the map when off)")
+    w.add_argument("--trusted-proxies", default=dflt("TRUSTED_PROXIES", ""),
+                   help="who may name the visitor's address in an X-Real-IP header: the "
+                        "addresses or networks (a.b.c.d/n) of the proxies in front of the "
+                        "website, separated by commas, or 'private' for any private address. "
+                        "Default: nobody, so behind a proxy all visitors look like one")
     w.add_argument("--gallery-url", default=dflt("GALLERY_URL", W.GALLERY_URL),
                    help="imgs.json listing the home page's gallery images (they must be on "
                         f"{W.MEDIA}); empty: keep the page's built-in image")
@@ -152,6 +168,15 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
         args.nightly = N.parse_at(args.nightly_at)
     except ValueError as e:
         p.error(f"--nightly-at (or EXPANCE_NIGHTLY_AT): {e}")
+    try:
+        args.growth_days = parse_schedule(args.growth)
+    except ValueError as e:
+        p.error(f"--growth (or EXPANCE_GROWTH): {e}")
+    args.admin_keys = parse_admins(args.admins)
+    try:
+        args.proxies = W.parse_proxies(args.trusted_proxies)
+    except ValueError as e:
+        p.error(f"--trusted-proxies (or EXPANCE_TRUSTED_PROXIES): {e}")
     if not 0 <= args.game_port <= 65535:
         p.error("--game-port must be 0-65535")
     if args.gallery_url and not args.gallery_url.startswith(W.MEDIA + "/"):
@@ -167,7 +192,7 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
 
 async def amain(args: argparse.Namespace) -> bool:
     """Serve until told to stop. True if the server is to start again (the
-    nightly restart)."""
+    nightly restart, or an admin's /restart)."""
     log = logging.getLogger("expance")
     if getattr(args, "render_auto", False):
         mem, cpus = memory_limit(), cpu_limit()
@@ -182,17 +207,27 @@ async def amain(args: argparse.Namespace) -> bool:
                         raster=args.raster, battle_films=args.battle_films,
                         battle_quota=args.battle_films_quota_mb << 20,
                         web_chat=args.web_chat == "on" and not args.no_http,
-                        nightly_films=args.nightly is not None,
+                        nightly_films=args.nightly is not None, admins=args.admin_keys, growth=args.growth_days,
                         start=time.time())      # the planets where they are today
     port = await server.start(args.host, args.port)
     log.info("ExpanCE server %s listening on %s:%d (%s world, seed %d, max %d players%s)",
              __version__, args.host, port, args.world, args.seed, args.max_players,
              ", stock art only" if args.stock_only else "")
+    if args.world == "alpha":
+        at = server.growth.due_at()
+        log.info("the map is %s sectors; next ring: %s", size(server.growth.rings),
+                 time.strftime("%Y-%m-%d", time.localtime(at)) if at else "when an admin asks")
     if args.oidc is not None:
         log.info("sign-in required: %s (client %s)", args.oidc.issuer, args.oidc.client_id)
     else:
         log.warning("sign-in is OFF (no EXPANCE_OIDC_ISSUER): anyone can play as any "
                     "callsign. Use this only for local development.")
+    if args.admin_keys:
+        if args.oidc is not None:
+            log.info("%d admin account%s", len(args.admin_keys),
+                     "" if len(args.admin_keys) == 1 else "s")
+        else:
+            log.warning("--admins is ignored: it needs sign-in")
     web = map_task = gallery_task = None
     if not args.no_http:
         info = W.SiteInfo(operator=args.site_operator, contact_email=args.contact_email,
@@ -207,9 +242,11 @@ async def amain(args: argparse.Namespace) -> bool:
             gallery_task = asyncio.create_task(gallery.run())
         web = W.WebServer(W.Site(info, args.data_dir, server.web_status,
                                  world_map=feed.body, films=server.film_library,
-                                 chat_post=server.post_web_chat if server.web_chat else None,
+                                 chat_post=server.web_talk.post,
+                                 chat_name=server.web_talk.name,
                                  chat_feed=server.chat_json,
-                                 gallery=(lambda: gallery.images) if gallery else None))
+                                 gallery=(lambda: gallery.images) if gallery else None),
+                          args.proxies)
         hport = await web.start(args.host, args.http_port)
         log.info("website on %s:%d (world map %d s behind the game)", args.host, hport,
                  MAP_DELAY)
@@ -222,21 +259,24 @@ async def amain(args: argparse.Namespace) -> bool:
             pass
     stopped = asyncio.create_task(stop.wait())
     again = False
-    if args.nightly is not None:
-        due = asyncio.create_task(N.wait(server, args.nightly))
-        await asyncio.wait({stopped, due}, return_when=asyncio.FIRST_COMPLETED)
-        if due.done() and not stop.is_set():
+    asked = asyncio.create_task(server.restart_asked.wait())       # an admin's /restart
+    due = asyncio.create_task(N.wait(server, args.nightly)) if args.nightly is not None else None
+    await asyncio.wait({stopped, asked} | ({due} if due else set()),
+                       return_when=asyncio.FIRST_COMPLETED)
+    if not stop.is_set():
+        if due is not None and due.done():
             due.result()
             work = asyncio.create_task(N.work(server))
-            await asyncio.wait({stopped, work}, return_when=asyncio.FIRST_COMPLETED)
-            again = not stop.is_set()
-            if not again and server.films is not None:       # told to stop meanwhile
-                await loop.run_in_executor(None, server.films.close)
-            await work
-        due.cancel()
-    else:
-        await stopped
-    stopped.cancel()
+        else:
+            work = asyncio.create_task(N.work(server, 0, RESTART_TEXT))
+        await asyncio.wait({stopped, work}, return_when=asyncio.FIRST_COMPLETED)
+        again = not stop.is_set()
+        if not again and server.films is not None:       # told to stop meanwhile
+            await loop.run_in_executor(None, server.films.close)
+        await work
+    for task in (stopped, asked, due):
+        if task is not None:
+            task.cancel()
     log.info("restarting" if again else "shutting down")
     if map_task is not None:
         map_task.cancel()

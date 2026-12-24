@@ -24,8 +24,10 @@ MESSAGE channel 0, wherever the pilot is.
   (ships.slot_plates); docked or near a station.
 
 Jobs queue (QUEUE_MAX); only the first progresses. One that has to wait
-for a dock or a station steps aside for the first that doesn't. Stopping a
-job ends the first one (what it took comes back) and starts the next. Nothing
+for a dock or a station steps aside for the first that doesn't. The pilot
+sees hardpoints in the shipyard and the rest on the Systems screen, so
+SYSTEMS tells them apart and each has its own stop (OP_STOP, OP_STOP_SLOT):
+it ends the first of its kind (what it took comes back). Nothing
 progresses during a fight (Fight in fights.py); docked, the station repairs
 everything itself, so repairs end there.
 """
@@ -42,7 +44,9 @@ from .protocol import Channel
 from .ships import (ALLOYS, ARMOR_PER_PLATE, FRAMES, ITEMS, MAX_SLOTS, MUNITIONS, NSECT, PARTS,
                     REPAIR_SHARE, SECTION_NAMES, ItemId, PartId, build_plates, hull_plates,
                     munitions_for, resist, slot_plates)
-from .tech import STATS, Launcher, max_level, upgrade_cost, upgrade_seconds
+from . import advanced as AD
+from .tech import (ADVANCED_RANKS, LEVELS_PER_RANK, POINT_STATS, STATS, Launcher, max_level,
+                   upgrade_seconds)
 
 if TYPE_CHECKING:                                   # pragma: no cover
     from .sim import PlayerState, Ship, Sim
@@ -63,7 +67,7 @@ QUEUE_MAX = 6
 HULL = 0xFF                   # SYSTEMS section: the hull row
 REPAIR, BUILD, UPGRADE, HARDPOINT = 1, 2, 3, 4      # Job.kind (SYSTEMS `job`)
 OP_QUERY, OP_REPAIR, OP_BUILD, OP_STOP = 0, 1, 2, 3
-OP_PART, OP_UPGRADE, OP_LOAD, OP_HARDPOINT = 4, 5, 6, 7
+OP_PART, OP_UPGRADE, OP_LOAD, OP_HARDPOINT, OP_STOP_SLOT = 4, 5, 6, 7, 8
 F_FIGHT, F_STATION, F_DOCKED = 0x01, 0x02, 0x04
 
 
@@ -203,6 +207,9 @@ def _refund(sim: Sim, s: Ship, st: PlayerState, job: Job) -> None:
             item = ALLOYS[job.metal].item         # (the hull may be another by now)
             s.cargo[item] = s.cargo.get(item, 0) + job.plates
         sim._cargo_changed(s)
+    elif job.kind == UPGRADE and job.paid and job.alloy in POINT_STATS:
+        st.points[POINT_STATS[job.alloy]] += job.paid
+        st.record_dirty = True
     elif job.kind == UPGRADE and job.paid:
         st.credits += job.paid
         st.credits_dirty = True
@@ -248,11 +255,13 @@ def start(sim: Sim, s: Ship, st: PlayerState, op: int, section: int, slot: int,
     """A SYSTEMS_OP from the pilot. Returns the line for SYSTEMS `text`."""
     if op == OP_QUERY:
         return ""
-    if op == OP_STOP:
-        if not st.jobs:
+    if op in (OP_STOP, OP_STOP_SLOT):
+        job = next(iter(_of_kind(st, op == OP_STOP_SLOT)), None)
+        if job is None:
             return "No job under way."
-        what = _what(s, st.jobs[0])
-        stop(sim, s, st)
+        what = _what(s, job)
+        st.jobs.remove(job)
+        _refund(sim, s, st, job)
         return f"Stopped work on {what}."[:60]
     if st.fight is not None:
         return "Not during a fight."
@@ -450,7 +459,8 @@ def _load_job(raw) -> Job:
     if (job.kind not in (REPAIR, BUILD, UPGRADE, HARDPOINT) or job.alloy not in known
             or job.metal not in ALLOYS
             or not (job.section < NSECT or job.section == HULL and job.kind in (REPAIR, BUILD))
-            or job.kind == UPGRADE and not 1 <= job.level <= max_level(job.alloy)):
+            or job.kind == UPGRADE and not 1 <= job.level <= max_level(
+                job.alloy, extra=ADVANCED_RANKS * LEVELS_PER_RANK)):
         raise ValueError("no such work")
     return job
 
@@ -513,6 +523,17 @@ def _left(sim: Sim, s: Ship, job: Job) -> float:
     return (job.need - job.done) / speed
 
 
+def _of_kind(st: PlayerState, slots: bool) -> list[Job]:
+    """The queue's hardpoints, or everything else, in order."""
+    return [j for j in st.jobs if (j.kind == HARDPOINT) == slots]
+
+
+def _wait(sim: Sim, s: Ship, st: PlayerState, job: Job) -> int:
+    """s until this job is done, with those that go before it."""
+    ahead = [j for j in st.jobs[:st.jobs.index(job)] if not _waits(sim, s, j)]
+    return min(0xFFFF, round(sum(_left(sim, s, j) for j in (*ahead, job))))
+
+
 def systems_msg(sim: Sim, pid: int, text: str = "") -> P.Systems:
     s = sim.ships.get(pid)
     st = sim.players.get(pid)
@@ -537,22 +558,25 @@ def systems_msg(sim: Sim, pid: int, text: str = "") -> P.Systems:
         rows.append(P.SystemRow(int(sec), slot, p.id, s.design.alloy(sec, slot),
                                 max(0, min(100, round(health * 100))), build_plates(p.id),
                                 min(0xFFFF, round(p.mass * BUILD_S_PER_TONNE / speed))))
-    job = st.job
+    work, slots = _of_kind(st, False), _of_kind(st, True)
+    job = work[0] if work else None
     pending = [sum(1 for j in st.jobs if j.kind == HARDPOINT and j.section == k)
                for k in range(NSECT)]
     mask = sum(1 << k for k in range(NSECT)
                if len(s.design.slots[k]) + pending[k] < MAX_SLOTS)
     return P.Systems(flags, plates, job.kind if job else 0, job.section if job else 0,
                      job.slot if job else 0, job.alloy if job else 0,
-                     min(0xFFFF, round(_left(sim, s, job))) if job else 0,
+                     _wait(sim, s, st, job) if job else 0,
                      round(100 * have / full) if full else 0,
                      rows, text, hull_alloy=s.design.hull_alloy,
                      hull_plates=min(0xFFFF, hull_plates(s.design.frame)),
                      hull_build_s=min(0xFFFF, round(_tonnes(s, HULL, 0) * BUILD_S_PER_TONNE
                                                     / speed)),
-                     queued=max(0, len(st.jobs) - 1),
+                     queued=max(0, len(work) - 1),
                      kits=min(0xFFFF, s.cargo.get(ItemId.HARDPOINT_KIT, 0)),
-                     slot_plates=min(0xFFFF, slot_plates(s.design.frame)), slot_mask=mask)
+                     slot_plates=min(0xFFFF, slot_plates(s.design.frame)), slot_mask=mask,
+                     slot_jobs=len(slots), slot_section=slots[0].section if slots else 0,
+                     slot_left=_wait(sim, s, st, slots[0]) if slots else 0)
 
 
 # ---- a part's stats (PART) -------------------------------------------------------
@@ -569,10 +593,13 @@ def _upgrade(sim: Sim, s: Ship, st: PlayerState, section: int, slot: int, stat: 
     queued = sum(1 for j in st.jobs if j.kind == UPGRADE and (j.section, j.slot, j.alloy)
                  == (section, slot, stat))
     level = s.design.level(section, slot, stat) + queued + 1
-    if level > max_level(stat):
+    if level > AD.top(st, part.id, stat):
         return "Already at the top level."
-    cost = upgrade_cost(part.cost, level)
-    if st.credits < cost:
+    points = POINT_STATS.get(stat)
+    cost = 1 if points else AD.upgrade_price(st, part.id, level)
+    if points and st.points[points] < cost:
+        return f"Needs a {points} point."
+    if not points and st.credits < cost:
         return f"Needs {cost} credits."
     job = Job(UPGRADE, section, slot, stat, need=upgrade_seconds(part.mass, level),
               level=level, paid=cost)
@@ -580,9 +607,14 @@ def _upgrade(sim: Sim, s: Ship, st: PlayerState, section: int, slot: int, stat: 
         return f"The queue is full ({QUEUE_MAX} jobs)."
     job.announce = bool(st.jobs)
     st.jobs.append(job)
-    st.credits -= cost
-    st.credits_dirty = True
-    return _queued(st, f"Upgrading {STATS[stat].name.lower()} to level {level}: {cost} cr.")
+    if points:
+        st.points[points] -= cost
+        st.record_dirty = True
+    else:
+        st.credits -= cost
+        st.credits_dirty = True
+    return _queued(st, f"Upgrading {STATS[stat].name.lower()} to level {level}: {cost} "
+                       + (f"{points} point." if points else "cr."))
 
 
 def _load(sim: Sim, s: Ship, section: int, slot: int, item: int) -> str:
@@ -635,10 +667,11 @@ def part_msg(sim: Sim, pid: int, op: int, section: int, slot: int, arg: int) -> 
         queued = sum(1 for j in st.jobs if j.kind == UPGRADE and (j.section, j.slot, j.alloy)
                      == (section, slot, stat))
         lvl = s.design.level(section, slot, stat) + queued
-        top = max_level(stat)
+        top = AD.top(st, part.id, stat)
         nxt = lvl + 1
         ups.append(P.PartUpgrade(stat, STATS[stat].name, lvl, top,
-                                 upgrade_cost(part.cost, nxt) if nxt <= top else 0,
+                                 (P.COST_POINTS | 1 if stat in POINT_STATS else
+                                  AD.upgrade_price(st, part.id, nxt)) if nxt <= top else 0,
                                  min(0xFFFF, round(upgrade_seconds(part.mass, nxt)
                                                    / STATION_SPEEDUP)) if nxt <= top else 0))
     munition, muns = 0, []
@@ -646,7 +679,8 @@ def part_msg(sim: Sim, pid: int, op: int, section: int, slot: int, arg: int) -> 
     if w is not None and isinstance(w.tech, Launcher):
         munition = w.munition
         muns = [P.PartMunition(i, ITEMS[i].name, min(0xFFFF, s.cargo.get(i, 0)))
-                for i in munitions_for(w.tech.family)]
+                for i in munitions_for(w.tech.family)
+                if ITEMS[i].stocked or s.cargo.get(i) or i == w.munition]
         lines += MUNITIONS[w.munition].faster(tech.speed).lines()
     return P.PartInfo(section, slot, part.id, alloy, max(0, min(100, round(health * 100))),
                       min(0xFFFF, hp), min(0xFFFF, max_hp),

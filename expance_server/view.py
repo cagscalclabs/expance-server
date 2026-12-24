@@ -41,7 +41,7 @@ CHASE_BACK = 75.0               # m behind the ship
 CHASE_UP = 20.0                 # m above
 CHASE_AIM = 250.0               # camera looks at this point ahead of the ship
 AIM_DIST = 1000.0               # m, crosshair projection distance in 3rd person
-BYTE_BUDGET = P.MAX_FRAME - 1 - 9 - 2 * P.MAX_SLIDES  # frame less type byte, VIEW header, slides
+BYTE_BUDGET = P.MAX_FRAME - 1 - 9 - P.GLOW_SIZE - 2 * P.MAX_SLIDES  # frame less type byte, VIEW header, glow, slides
 STAR_COUNT = 480
 STARFIELD_SEED = 0xE5CE
 STAR_DISTANCE = 1.0e7       # m, for projecting star directions
@@ -825,6 +825,9 @@ _STATION_U = V.norm(V.cross(_STATION_N, (0.0, 0.0, 1.0)))
 _STATION_W = V.cross(_STATION_N, _STATION_U)
 
 
+STAR_LOST = {Color.WHITE: 150.0, Color.GREY: 80.0, Color.DIM: 32.0}   # background light that hides one
+
+
 class Starfield:
     """Fixed background stars (directions only) for one sector."""
 
@@ -841,7 +844,9 @@ class Starfield:
             self.stars.append(((r * math.cos(a), r * math.sin(a), z), col, size))
         self.dirs = np.array([d for d, _, _ in self.stars], np.float64)
 
-    def draw(self, dl: DrawList, cam: Camera) -> None:
+    def draw(self, dl: DrawList, cam: Camera, light=None) -> None:
+        """`light`: (x, y) -> how bright the background is there (glow.light_at):
+        the stars dimmer than that are lost in it."""
         # directions are unit vectors: push them out to "infinity" so the
         # near-plane test does not cull them; all stars projected at once
         c = (self.dirs @ cam.matrix().T) * STAR_DISTANCE
@@ -854,6 +859,8 @@ class Starfield:
         xs, ys = x[idx].tolist(), y[idx].tolist()
         for i, sx, sy in zip(idx, xs, ys):
             _, col, size = self.stars[i]
+            if light is not None and light(sx, sy) > STAR_LOST[col]:
+                continue
             if not dl.dot(sx, sy, col, size) and dl.full:
                 break
 

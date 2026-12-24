@@ -1,5 +1,6 @@
 """Fights: one pilot's engagement, from the first shot fired or taken until
-FIGHT_QUIET ticks pass without either. When it ends the pilot gets a short
+FIGHT_QUIET ticks pass without either and nothing hostile to the pilot is
+left in sensor range (Sim.engaged). When it ends the pilot gets a short
 summary and the server log a detailed line (``fight ...``) for tuning
 weapons and the Vex: ``tools/combat_report.py`` reads those lines."""
 
@@ -9,7 +10,7 @@ from dataclasses import dataclass, field
 
 from .clock import ticks
 
-FIGHT_QUIET = ticks(10)      # 10 s without a shot or a hit: the fight is over
+FIGHT_QUIET = ticks(10)      # 10 s without a shot or a hit: the fight may be over
 
 
 @dataclass
@@ -25,6 +26,7 @@ class Fight:
     hits_taken: int = 0
     kills: int = 0
     deaths: int = 0
+    reverts: int = 0                 # upgrade levels lost to temporal charges (temporal.py)
     foes: dict[str, int] = field(default_factory=dict)        # "Vex", "player", ... -> hits
 
     def shot(self, weapon: str, tick: int) -> None:

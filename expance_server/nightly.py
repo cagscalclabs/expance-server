@@ -68,20 +68,23 @@ async def wait(server: GameServer, at: tuple[int, int], clock=time.time,
         await sleep(min(LOOK_EVERY, to_go, *([to_go - left[0] * 60] if left else [])))
 
 
-async def work(server: GameServer, window: float = FILM_WINDOW) -> None:
-    """Close the game and render the films waiting. Never raises (but for its
-    own cancellation): the server must come back whatever happens."""
+async def work(server: GameServer, window: float = FILM_WINDOW, text: str = CLOSED_TEXT) -> None:
+    """Close the game (the pilots are told `text`) and render the films
+    waiting, for at most `window` seconds (0: none; an admin's /restart). Never
+    raises (but for its own cancellation): the server must come back whatever
+    happens."""
     loop = asyncio.get_running_loop()
     t0 = time.monotonic()
-    log.info("nightly restart: closing the game (%d players)", server.player_count())
+    what = "nightly restart" if window else "restart"
+    log.info("%s: closing the game (%d players)", what, server.player_count())
     try:
-        await server.close_game(CLOSED_TEXT)
+        await server.close_game(text)
     except Exception:
-        log.exception("nightly restart: closing the game failed")
-    if server.films is not None:
+        log.exception("%s: closing the game failed", what)
+    if window and server.films is not None:
         try:
             made, waiting = await loop.run_in_executor(None, server.films.render_queue, window)
             log.info("nightly films: %d made, %d left for next time", made, waiting)
         except Exception:
             log.exception("nightly films failed")
-    log.info("nightly restart: done in %.0f s, starting again", time.monotonic() - t0)
+    log.info("%s: done in %.0f s, starting again", what, time.monotonic() - t0)

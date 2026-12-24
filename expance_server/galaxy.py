@@ -35,6 +35,11 @@ SECTOR_LS = 2 * SECTOR_HALF_LS
 SECTOR_HALF = SECTOR_HALF_LS * LS  # metres
 SECTOR_M = SECTOR_LS * LS
 HOME = (GALAXY_SIZE // 2, GALAXY_SIZE // 2)   # starting sector, has a station
+MAX_RINGS = 9                      # rings of sectors that can open round HOME in the alpha world
+VOID = "void"                      # SectorInfo.env: void space (void.py), one sector in each ring
+EMPTY, CLOUD, WAYPOINT = "empty", "cloud", "waypoint"   # (ring_plan)
+EMPTY_PERCENT = 40                 # of a ring's sectors that are neither void nor a Waypoint's
+CLOUD_PERCENT = 33                 # ... and of those with nothing in them, a lone gas cloud after all
 BLOCK = 4                          # every 4x4 block of sectors has >= 1 station
 STATION_RADIUS = 1000.0            # m
 HIGH_ORBIT = 3.0                   # station / garrison distance, planet radii
@@ -43,6 +48,35 @@ HEAT_CLEAR = 1.05                  # x the hot radius: where warp drops out by a
 FRAME_RADII = 1.5 * 3.0            # a body carries along what is within this many of its radii, at least
 BLACK_HOLE_PERCENT = 2             # of generated stars (never home)
 BLACK_HOLE_MASS = (5, 30)          # solar masses
+# how strong what the server flies is, by place (danger()): each ring out from
+# the home sector is a step, and beyond it so is the way in to a sector's centre
+RING_LEVEL, CENTRE_LEVEL = 0.5, 0.5     # hull: x (1 + a ring's) x (1 + the centre's)
+RING_MIGHT, CENTRE_MIGHT = 0.15, 0.10   # damage dealt: 1 + a ring's + the centre's
+# the space between two sectors: this close to the border they share
+BORDER = 1000.0 * LS
+STRAY_PERCENT = 20                 # of borders with a stray body adrift by them (_strays)
+STRAY_KINDS = (("Rogue planet", 35), ("Comet", 30), ("Asteroid", 25), ("Black hole", 10))
+STRAY_ALONG = 3000                 # ls: this near the middle of the border (where pilots cross)
+STRAY_OFF = (350, 800)             # ls from it (further than the widest well of STRAY_HOLE_MASS)
+STRAY_HOLE_MASS = (3, 10)          # solar masses
+
+
+def ring_of(sx: int, sy: int) -> int:
+    """How many sectors out from the home sector (sx, sy) is."""
+    return max(abs(sx - HOME[0]), abs(sy - HOME[1]))
+
+
+def danger(sx: int, sy: int, pos: tuple[float, float, float]) -> tuple[float, float]:
+    """(level, might) of a hostile at `pos` in sector (sx, sy): its hull and
+    what it hits with, times the plain ship's. The home sector has its own
+    order (VEX_POSTS: easy round Earth, harder outward): (1, 1)."""
+    ring = min(ring_of(sx, sy), MAX_RINGS)
+    if ring == 0:
+        return 1.0, 1.0
+    r = min(1.0, math.hypot(pos[0], pos[1]) / SECTOR_HALF)
+    centre = 1.0 - math.sqrt(r)          # (most of what there is lies in the inner third)
+    return ((1.0 + RING_LEVEL * ring) * (1.0 + CENTRE_LEVEL * centre),
+            1.0 + RING_MIGHT * ring + CENTRE_MIGHT * centre)
 
 
 def mix32(*vals: int) -> int:
@@ -123,6 +157,7 @@ class Garrison:
     pos: Vec                       # m
     count: int
     level: float = 1.0             # Vex strength here: hull x level (see Sim.spawn_vex)
+    might: float = 1.0             # ... and the damage they do
 
 
 @dataclass(frozen=True)
@@ -132,6 +167,7 @@ class SectorInfo:
     seed16: int
     bodies: tuple[SBody, ...]
     garrisons: tuple[Garrison, ...]
+    env: str = ""                  # what kind of space it is ("": ordinary)
 
     def stations(self) -> list[tuple[int, SBody]]:
         """(index into ``bodies``, body) for each Waypoint station."""
@@ -254,12 +290,16 @@ def block_station(seed: int, sx: int, sy: int) -> tuple[int, int]:
     return bx + (h & 3), by + ((h >> 2) & 3)
 
 
-def generate_sector(seed: int, sx: int, sy: int, dt: float = 0.0) -> SectorInfo:
-    """Sector (sx, sy) dt seconds after ALPHA_EPOCH."""
+def generate_sector(seed: int, sx: int, sy: int, dt: float = 0.0,
+                    waypoint: bool | None = None) -> SectorInfo:
+    """Sector (sx, sy) dt seconds after ALPHA_EPOCH. `waypoint`: whether it has
+    one (None: as the 256 x 256 galaxy deals them out)."""
     rng = Rng(mix32(seed, sx, sy, 0xE1))
     seed16 = mix32(seed, sx, sy, 0x5EED) & 0xFFFF
     home = (sx, sy) == HOME
     has_station = home or (sx, sy) == block_station(seed, sx, sy) or rng.chance(10)
+    if waypoint is not None:
+        has_station = waypoint
     bodies: list[SBody] = []
 
     if home or rng.chance(60):
@@ -322,7 +362,7 @@ def generate_sector(seed: int, sx: int, sy: int, dt: float = 0.0) -> SectorInfo:
         if all(_dist(site, s) >= GARRISON_MIN_LS * LS for s in stations):
             cands.append((i, site))
     garrisons: list[Garrison] = []
-    ring = max(abs(sx - HOME[0]), abs(sy - HOME[1]))
+    ring = ring_of(sx, sy)
     if home:
         idx = bodies.index(planets[1])
         garrisons.append(Garrison(idx, planets[1].orbit, 2))
@@ -339,7 +379,10 @@ def generate_sector(seed: int, sx: int, sy: int, dt: float = 0.0) -> SectorInfo:
     hole = None if home or h % 100 >= BLACK_HOLE_PERCENT else \
         PH.M_SUN * (BLACK_HOLE_MASS[0] + (h >> 8) % (BLACK_HOLE_MASS[1] - BLACK_HOLE_MASS[0] + 1))
     bodies = _animate(bodies, host, near, dt, hole)
-    garrisons = [dataclasses.replace(g, pos=bodies[g.body].arrival) for g in garrisons]
+    for k, g in enumerate(garrisons):
+        at = bodies[g.body].arrival
+        level, might = danger(sx, sy, at)
+        garrisons[k] = dataclasses.replace(g, pos=at, level=level, might=might)
     return SectorInfo(sx, sy, seed16, tuple(bodies), tuple(garrisons))
 
 
@@ -641,6 +684,97 @@ def generate_alpha(start: float = ALPHA_EPOCH_UNIX) -> SectorInfo:
     return SectorInfo(sx, sy, mix32(0xA1FA, sx, sy) & 0xFFFF, tuple(bodies), garrisons)
 
 
+# ---- the sectors round the solar system (they open ring by ring: growth.py)
+
+
+def ring_cells(ring: int) -> list[tuple[int, int]]:
+    """The 8 x `ring` sectors of a ring, in order round it."""
+    x, y = HOME[0] - ring, HOME[1] - ring
+    out = []
+    for dx, dy in ((1, 0), (0, 1), (-1, 0), (0, -1)):
+        for _ in range(2 * ring):
+            out.append((x, y))
+            x, y = x + dx, y + dy
+    return out
+
+
+@functools.lru_cache(maxsize=64)
+def ring_plan(seed: int, ring: int) -> dict[tuple[int, int], str]:
+    """What each sector of a ring is: WAYPOINT in one of every four in a row
+    (so there is always one near), VOID in one, nothing in
+    EMPTY_PERCENT of the rest (EMPTY, or CLOUD: a gas cloud and no more), and "" (whatever is generated) in the others."""
+    rng, cells = Rng(mix32(seed, ring, 0x9147)), ring_cells(ring)
+    plan = {cells[i + rng.randint(0, 3)]: WAYPOINT for i in range(0, len(cells), 4)}
+    rest = [c for c in cells if c not in plan]
+    plan[rest.pop(rng.randint(0, len(rest) - 1))] = VOID
+    for c in rest:
+        plan[c] = "" if not rng.chance(EMPTY_PERCENT) else CLOUD if rng.chance(CLOUD_PERCENT) else EMPTY
+    return plan
+
+
+def void_sector(seed: int, ring: int) -> tuple[int, int]:
+    """The sector of this ring that is void space."""
+    return next(c for c, kind in ring_plan(seed, ring).items() if kind == VOID)
+
+
+def generate_outer(seed: int, sx: int, sy: int, dt: float = 0.0) -> SectorInfo:
+    """A sector beyond the solar system, of a ring with this seed: as
+    ring_plan has it, and the Vex stay home."""
+    kind = ring_plan(seed, ring_of(sx, sy))[(sx, sy)]
+    if kind == VOID:
+        return generate_void(seed, sx, sy)
+    if kind in (EMPTY, CLOUD):
+        return SectorInfo(sx, sy, mix32(seed, sx, sy, 0x5EED) & 0xFFFF,
+                          (_cloud(Rng(mix32(seed, sx, sy, 0xC10D))),) if kind == CLOUD else (), ())
+    return dataclasses.replace(generate_sector(seed, sx, sy, dt, kind == WAYPOINT), garrisons=())
+
+
+def _cloud(rng: Rng) -> SBody:
+    return SBody(BodyKind.NEBULA, (rng.randint(-15000, 15000) * LS, rng.randint(-15000, 15000) * LS,
+                                   rng.randint(-1000, 1000) * LS),
+                 rng.randint(90_000_000, 600_000_000) * 1000.0)
+
+
+def generate_void(seed: int, sx: int, sy: int) -> SectorInfo:
+    """Void space: no star, no Waypoint; a few dead worlds adrift, a rock
+    field and a dark cloud."""
+    rng = Rng(mix32(seed, sx, sy, 0x701E))
+    bodies: list[SBody] = []
+    for _ in range(12):
+        p = dataclasses.replace(_planet(rng, rng.randint(300, 6000), rng.unit() * math.tau,
+                                        rng.randint(1500, 20000)), look="barren")
+        if all(_dist(p.pos, q.pos) > 100 * LS for q in bodies):
+            bodies.append(p)
+        if len(bodies) == 3:
+            break
+    bodies.append(SBody(BodyKind.ASTEROIDS, _orbit_pos(rng.randint(500, 5000),
+                                                      rng.unit() * math.tau, 0.0),
+                        rng.randint(100_000, 600_000) * 1000.0))
+    bodies.append(SBody(BodyKind.NEBULA, (rng.randint(-9000, 9000) * LS, rng.randint(-9000, 9000) * LS,
+                                          rng.randint(-1000, 1000) * LS),
+                        rng.randint(300_000_000, 900_000_000) * 1000.0))
+    return SectorInfo(sx, sy, mix32(seed, sx, sy, 0x5EED) & 0xFFFF,
+                      tuple(_animate(bodies, None, None, 0.0)), (), VOID)
+
+
+def _stray(rng: Rng, pos: Vec) -> SBody:
+    """A body that belongs to no star, at rest: a world thrown out of its
+    system, a comet (no tail: nothing warms it), an asteroid, a black hole."""
+    roll, name = rng.randint(1, sum(n for _, n in STRAY_KINDS)), ""
+    for name, n in STRAY_KINDS:
+        roll -= n
+        if roll <= 0:
+            break
+    if name == "Black hole":
+        m = PH.M_SUN * rng.randint(*STRAY_HOLE_MASS)
+        return SBody(BodyKind.BLACK_HOLE, pos, PH.schwarzschild(m), name=name, mass=m)
+    lo, hi, look = {"Rogue planet": (2000, 30000, ""), "Comet": (3, 30, "ice"),
+                    "Asteroid": (20, 300, "barren")}[name]
+    r = rng.randint(lo, hi) * 1000.0
+    return SBody(BodyKind.PLANET, pos, r, _high_orbit(rng, pos, r), name, look,
+                 mass=PH.planet_mass(r))
+
+
 def _toward(frm: Vec, to: Vec, d: float) -> Vec:
     """The point d metres from `frm` toward `to`."""
     v = (to[0] - frm[0], to[1] - frm[1], to[2] - frm[2])
@@ -650,16 +784,20 @@ def _toward(frm: Vec, to: Vec, d: float) -> Vec:
 
 class Galaxy:
     """world "galaxy": 256 x 256 generated sectors; "alpha": the one HOME
-    sector with Earth at its centre (a small world for testing combat)."""
+    sector, the solar system, and `rings` of sectors around it."""
 
     def __init__(self, seed: int, world: str = "galaxy",
-                 start: float = ALPHA_EPOCH_UNIX) -> None:
+                 start: float = ALPHA_EPOCH_UNIX, rings: int = 0,
+                 seeds: tuple[int, ...] = ()) -> None:
         """`start`: the unix time the server starts (where the bodies are
-        then); by default the alpha release."""
+        then); by default the alpha release. `seeds`: each ring's own
+        (growth.py), `seed` for those without."""
         if world not in WORLDS:
             raise ValueError(f"unknown world {world!r}")
         self.seed = seed & MASK32
         self.world = world
+        self.rings = max(0, min(MAX_RINGS, rings))      # (the alpha world's)
+        self.seeds = tuple(seeds)
         self.start = float(start)
         self.sectors: dict[tuple[int, int], SectorInfo] = {}
 
@@ -669,8 +807,12 @@ class Galaxy:
 
     def valid(self, sx: int, sy: int) -> bool:
         if self.single:
-            return (sx, sy) == HOME
+            return ring_of(sx, sy) <= self.rings
         return 0 <= sx < GALAXY_SIZE and 0 <= sy < GALAXY_SIZE
+
+    def ring_seed(self, sx: int, sy: int) -> int:
+        ring = ring_of(sx, sy)
+        return self.seeds[ring - 1] if ring <= len(self.seeds) else self.seed
 
     def sector(self, sx: int, sy: int) -> SectorInfo:
         key = (sx, sy)
@@ -679,9 +821,31 @@ class Galaxy:
             if not self.valid(sx, sy):
                 raise KeyError(key)
             info = self.sectors[key] = (
-                generate_alpha(self.start) if self.single
+                generate_alpha(self.start) if self.single and key == HOME
+                else generate_outer(self.ring_seed(sx, sy), sx, sy, self.start - ALPHA_EPOCH_UNIX) if self.single
                 else generate_sector(self.seed, sx, sy, self.start - ALPHA_EPOCH_UNIX))
+            if self.single and (extra := self._strays(sx, sy)):
+                info = self.sectors[key] = dataclasses.replace(info, bodies=info.bodies + extra)
         return info
+
+    def _strays(self, sx: int, sy: int) -> tuple[SBody, ...]:
+        """The bodies adrift in the space between this sector and its
+        neighbours, on this side of the border. Each border has its own
+        roll, the same from either side."""
+        out = []
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
+            if not self.valid(sx + dx, sy + dy):
+                continue                       # (the edge of the map: nothing beyond it yet)
+            low = min((sx, sy), (sx + dx, sy + dy))
+            rng = Rng(mix32(self.seed, *low, abs(dx), 0x57AF))
+            if not rng.chance(STRAY_PERCENT) or rng.chance(50) != ((sx, sy) == low):
+                continue
+            along = rng.randint(-STRAY_ALONG, STRAY_ALONG) * LS
+            edge = SECTOR_HALF - rng.randint(*STRAY_OFF) * LS
+            pos = (dx * edge + abs(dy) * along, dy * edge + abs(dx) * along,
+                   rng.randint(-100, 100) * LS)
+            out.append(_stray(rng, pos))
+        return tuple(out[:MAX_BODIES - len(self.sectors[(sx, sy)].bodies)])
 
     def nearest_station(self, sx: int, sy: int) -> tuple[SectorInfo, int, SBody]:
         """Nearest sector with a station (Euclidean in sectors, ties by sy, sx).

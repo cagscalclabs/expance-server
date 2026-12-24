@@ -743,3 +743,30 @@ def test_its_people_hear_of_an_attack_now_or_when_they_next_launch(world, clock)
     assert any("Kestrel was attacked" in m.text for m in world.drain(dee)
                if isinstance(m, P.Msg) and m.channel == P.Channel.ALERT)
     assert "dee" not in world.book.notices
+
+
+def test_menu_texts_fit_the_calculators_screen(world, clock):
+    """8 px a character, from x 4: 39 to a line."""
+    def fits(p):
+        for text in (p.info, *p.detail.split("|"), *p.keys.split("|")):
+            assert len(text) <= 39, text
+        assert len(p.title) + len(p.corner) <= 38, (p.title, p.corner)
+    pid, s = pilot(world, design=WARDEN, credits=12_345_678)
+    st = world.players[pid]
+    st.blueprints = {PartId.CORONA_DRIVE, PartId.SOLAR_PULSE}
+    s.cargo.update({i.id: 1 for i in SH.ITEMS.values()})
+
+    def walk(tabs):
+        open_station(world, pid)
+        for tab in range(tabs):
+            p = key(world, pid, PanelId.STATION, PanelKey.TAB, tab=tab)
+            for row in range(p.total):
+                fits(key(world, pid, PanelId.STATION, PanelKey.SELECT, row, tab=tab))
+    world._dock(s, next(iter(world.galaxy.sector(s.sx, s.sy).stations()))[0])
+    walk(4)
+    out_in_space(world, s)
+    stn = found(world, pid, s, "Kestrelhaven")
+    finish(world, clock, pid, s, stn)
+    dock_at(world, pid, s, stn)
+    stn.credits, stn.members = 1_500_000, ["Bartholomew1"]
+    walk(3)

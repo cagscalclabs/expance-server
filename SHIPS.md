@@ -67,13 +67,14 @@ draws.
 | Part | Price | Mass | Power | Where | Module HP | Effect |
 |---|---|---|---|---|---|---|
 | Bridge | 0 | 10 t | −1 | any | 30 | command + life support; lose it, lose the ship |
-| Fission reactor | 900 | 20 t | +12 | any | 30 | generator |
-| Fusion reactor | 1,500 | 25 t | +20 | any | 30 | generator |
+| Fission reactor | 900 | 20 t | +12 | any | 30 | generator; needs no gas |
+| Fusion reactor | 1,500 | 25 t | +20 | any | 30 | generator; burns gas (see *Reactor gas*) |
 | Ion drive | 600 | 14 t | −4 | aft | 25 | 3.0 MN; **0.1c sublight, no warp** |
 | Fusion drive | 1,200 | 18 t | −8 | aft | 25 | 4.5 MN; **0.3c sublight, warp 2** |
 | Warp drive | 2,600 | 22 t | −12 | aft | 25 | 3.5 MN; **0.2c sublight, warp 3** (4.75 fully upgraded) |
 | Advanced drive | 3,400 + blueprint | 20 t | −10 | aft | 28 | 5.5 MN; **0.35c sublight, warp 4** (5.75 fully upgraded) |
 | Corona drive | 6,800 + blueprint | 26 t | −14 | aft | 32 | 7.0 MN; **0.4c sublight, warp 7** (8.75 fully upgraded) |
+| Slipstream drive | 14,000 + blueprint | 30 t | −18 | aft | 34 | 6.0 MN; **0.4c sublight, warp 10** (11.75 fully upgraded); doesn't stack |
 | RCS cluster | 400 | 4 t | −1 | any | 15 | turn rate |
 | Pulse laser | 1,400 | 6 t | −0.5 | any (1 aft) | 20 | thermal beam; 4 PU from the capacitor per shot |
 | Burst laser | 1,100 | 5 t | −0.4 | any (1 aft) | 18 | rapid light thermal bolts; 1.5 PU per shot |
@@ -90,16 +91,22 @@ draws.
 | Shield emitter | 1,800 | 8 t | −3 | any | 15 | 40-point shield that absorbs damage first |
 | Heavy shield | 4,200 | 16 t | −7 | any | 20 | 100-point shield, faster recharge |
 | Light shield | 700 | 4 t | −1.5 | any | 10 | 15-point shield; **station module**, not in the shipyard (see below) |
-| Sensor array | 700 | 5 t | −2 | any | 12 | +1 ls contact range, +1 LONGSCAN radius |
+| Sensor array | 700 | 5 t | −2 | any | 12 | +1 ls contact range, +1 LONGSCAN radius; weapons reach 5 % further (below) |
 | Capacitor bank | 600 | 8 t | 0 | any | 15 | +60 PU stored power |
+| Cloaking device | 9,000 + blueprint | 12 t | −6 | any | 20 | hides the ship (see *Cloaking*) |
+| Auto-repair | 6,500 | 8 t | −1 | any | 18 | mends damaged modules in flight (see *Auto-repair*); **sold only from ring 1 outward** |
 
 **Blueprint parts** (`ships.py BLUEPRINTS`) are in no shipyard until a
 blueprint a boss drops is handed in (below). No other drive is rated above warp
 4. Their masses: the Advanced drive (20 t) is a bigger fusion chamber and a
 compact Vex warp coil, between the Fusion drive's 18 t and the Warp drive's 22
 (an older, bulkier coil); the Corona drive (26 t) has a larger coil
-than the Warp drive's and shielding against a star; the Solar pulse (13 t) is
-a beam laser's optics (11 t) and a light collector.
+than the Warp drive's and shielding against a star; the Slipstream drive
+(30 t) has two coils round one core; the Solar pulse (13 t) is
+a beam laser's optics (11 t) and a light collector; the Cloaking device (12 t)
+is a field generator between a shield emitter (8 t) and a heavy shield (16 t).
+The Auto-repair (8 t) is a bench of manipulators and spare stock, as heavy as
+a shield emitter.
 
 Derived performance:
 
@@ -107,7 +114,8 @@ Derived performance:
 - sublight rating = best working engine's rating (× 0.5 if that engine is
   below half HP) × engine power level
 - warp rating = the best working warp-capable engine's factor + 0.6 × each
-  other one's (`tech.stack_warp`; two warp-2 engines: 2 + 0.6 × 2 = 3.2),
+  other one's (`tech.stack_warp`; two warp-2 engines: 2 + 0.6 × 2 = 3.2; a Slipstream drive neither adds to
+  another drive nor gains from one, and the higher of the two counts),
   each factor × 0.5 if that engine is below half HP, × engine power level
 - turn = min(120, 25 + 6000 × RCS / mass) °/s (25 °/s with no working RCS),
   scaled by the RCS power level
@@ -217,6 +225,11 @@ every part, frame and item has one.
 | Dart | 15 kg | 15 cr | 7 cr | Dart rack | a laser-guided 70 mm rocket (about 15 kg) |
 | Salvo rocket | 30 kg | 20 cr | 10 cr | Rocket pod | between a 15 kg unguided 70 mm rocket and a 48 kg unguided 127 mm rocket; no seeker |
 | Heavy torpedo | 1,200 kg | 950 cr | 475 cr | Torpedo tube | between a 690 kg anti-ship missile and a 1.7 t heavyweight torpedo |
+| Temporal charge | 1,400 kg | not sold | — | Torpedo tube | a heavy torpedo (1,200 kg) and the device that does the rest; below a 1.7 t heavyweight torpedo |
+| Hydrogen | 1 kg | 2 cr | 1 cr | Fusion reactor | gas by weight: a unit is a kilogram |
+| Deuterium | 1 kg | not sold | 3 cr | Fusion reactor | likewise |
+| Helium-3 | 1 kg | not sold | 6 cr | Fusion reactor | likewise |
+| Exotic gas | 1 kg | not sold | 20 cr | Fusion reactor | likewise |
 | Hardpoint kit | 1,200 kg | 2,500 cr | 1,250 cr | SYSTEMS op 7 | a prefabricated mount bay: frame ring, rails, power and data trunking (a fighter's weapons bay and racks are about a tonne) |
 | Steel plate | 98 kg | 25 cr | 12 cr | repairs, rebuilds | 1 m × 0.5 m × 25 mm of structural steel (7,850 kg/m³) |
 | Titanium plate | 55 kg | 150 cr | 75 cr | repairs, rebuilds | the same plate in Ti-6Al-4V (4,430 kg/m³) |
@@ -280,6 +293,33 @@ it. A system's effect is its level (engines: sublight speed and warp factor;
 shields: recharge rate; sensors: contact range and LONGSCAN radius; weapons:
 rate of fire; cooling: radiator capacity; RCS: turn rate above the 25 °/s
 base).
+
+### Reactor gas
+
+Fusion reactors burn gas (`gas.py`); fission reactors need none and carry
+what they can of the load first. Each fusion reactor brings a 100 kg tank, full
+of hydrogen on a new ship. Use goes with the power really made, so a ship at
+rest burns a quarter of what it does at top warp.
+
+| Gas | 1 kg at full output (20 PU/s) | Where | Collecting 1 kg |
+|---|---|---|---|
+| Hydrogen | 5 min | the L4 and L5 clouds by the Moon; sold at stations | 5 s |
+| Deuterium | 8 min | nebulae | 10 s |
+| Helium-3 | 12 min | gas giants, up to 3.5 radii (high orbit is at 3) | 15 s |
+| Exotic gas | 25 min | the dark cloud in void space | 20 s |
+
+- **Collecting is automatic**, for any ship out of warp in a cloud or by a gas
+  giant: the tank first, then the hold. All gas can be sold.
+- A full tank of hydrogen lasts 8 hours at full output, 10 for a Lancer at
+  warp 2. The poorest gas burns first, and the hold tops the tank up.
+- **Out of gas**, a reactor's capacitor feeds off the background radiation:
+  7 PU/s, or 11.2 with Efficiency 3. Not enough for everything: the pilot has
+  to cut systems. With all but the engines and life support off, the stock
+  ships hold warp 1 to 1.4 (1.7 to 2.1 with Efficiency 3).
+- Docked ships, ships of pilots who are signed off, practice fights, player
+  stations and the server's own ships burn nothing.
+- The pilot is warned at 25 % and 10 % of a tank, when it is empty, and when a
+  course set needs more gas than there is aboard.
 
 **Power failure.** When demand outruns the generators and the capacitor
 together, the ship goes dead in the water (STATUS `flags2` 0x01): every
@@ -428,10 +468,13 @@ the usual prices.
 | Shields | pool +15 %, recharge +15 % |
 | Engines | thrust +10 %; max warp +0.25 / +0.5 / +1 at levels 1 / 2 / 3 (+1.75 in all; warp-capable engines only) |
 | Generators | output +10 % |
+| Fusion reactor (ships) | also Efficiency: +10 % out of a kilogram of gas, +20 % out of the background radiation |
 | Radiator | cooling +15 % |
-| Sensor array | range +15 % |
+| Sensor array | range +15 %, and 2 % more weapon reach |
+| Auto-repair | repair rate +0.5 / +0.5 / +1 point a second (1.5, 2, 3) |
 | Capacitor bank, cargo hold | capacity +20 % |
 | RCS cluster | turning +10 % |
+| Cloaking device | cloak strength; paid in **stealth points**, 1 a level |
 
 Bridge and armor plates have none (armor improves with its alloy).
 
@@ -443,11 +486,70 @@ each (a station generator at level 10: output × 2); "less" stats
 Station upgrades are paid from the station's pool at the same cost per
 level and need no station time.
 
+### Advanced training
+
+Points buy a pilot higher caps and lower prices, on the station's Refit tab at
+any station far enough out (`advanced.py`):
+
+| | Paid in | Rank I, from ring 3 | Rank II, from ring 6 (needs I) |
+|---|---|---|---|
+| Advanced Defense | diplomacy | 2 points | 4 points |
+| Advanced Combat | combat | 2 points | 4 points |
+
+Each rank adds **2 levels** to the caps above (4 in all: ships 7, player
+stations 14) and takes **15 %** off. Defense: every shield's stats, and the
+price of shields and their upgrades. Combat: every weapon's stats, and the
+price of rounds and weapon upgrades (not of the weapons). A "less" stat gets
+only the levels that still change it (reload stops at 5 on a ship).
+
+### Cloaking
+
+ACTION 15 ([alpha] on the tactical map) turns the cloaking device on or off
+(`cloak.py`). A cloaked ship is never **seen**: not in a view, a battle film or
+on the website's map. It may still be **found**: every 8 s each ship in range
+tries its sensors against the cloak. If they win, that ship alone has it on its
+sensors (to lock, follow and shoot at, still not to see) until the next try.
+
+- One plain sensor array never finds a cloak; upgraded arrays do sometimes,
+  two fully upgraded ones mostly (at most 90 %). Each cloak level helps.
+- Firing drops the cloak; it is back 6 s after the last shot.
+- It needs 25 % of the device's hit points and power, and does not work in
+  warp or docked.
+- The blueprint comes from the Umbra (below).
+
+### Auto-repair
+
+`repair.py`. It mends damaged modules one at a time, the worst off first and
+then until that one is whole: 1 point a second, 1.5, 2 and 3 with its three
+upgrades. Each point takes 1 PU from the capacitor, and it leaves the last 10 %
+of the charge alone. It works in a fight, and brings a knocked-out module back
+("Auto-repair: beam laser back online."), but not itself; it stops docked and
+in a power failure. Several add up. Hull and armor stay the workshop's. A
+shipyard in the home sector refuses it; a ship that has one keeps it anywhere.
+All three bosses carry one at level 3.
+
+### Sensors and aim
+
+A working sensor array lets a ship's weapons reach further: 5 %, and 2 % more
+for each of its Range levels (11 % at level 3), times its health and the sensor
+power level; several add up to 15 % at most (`tech.py AIM_MAX`). It
+stretches the full-damage and the maximum distance of energy weapons and the
+lock range of launchers. Bosses' own guns get none of it.
+
+### Temporal charges
+
+A torpedo for enemies still to come (`temporal.py`); nobody carries one yet.
+40 kinetic + 320 explosive, always. If it damaged modules, 25 % chance that one
+of the ship's upgrades goes back a level, for good (at most 3 a fight, never in
+practice). 3 % chance that the ship turns up 5 to 20 km away. Their bases, under
+attack, have a 25 % chance every 10 s to get 10 % of their hull back.
+
 ### Hardpoints
 
 A **hardpoint kit** (2,500 cr, 1.2 t, MARKET "Upgrades") fitted in the
 workshop (SYSTEMS op 7, docked or near a station, 60 s there; the client
-orders it from the refit shipyard, [alpha] and a section) adds one slot
+orders it from the refit shipyard, [alpha] and a section, and shows the time
+left there, not on Systems; [alpha] [del] stops it) adds one slot
 to a section, up to 4. It also takes plates of the frame's alloy: 25 % of
 a frame rebuild's, at least 2 (a Skiff 8, a Corvette 18). Each hardpoint
 adds 1.2 t to the frame. The new slot is empty until a refit fills it; the
@@ -456,7 +558,8 @@ hardpoints stay with the frame through refits (`Design.extra`).
 ### The workshop queue
 
 Repairs, rebuilds, upgrades and hardpoints queue (6 jobs) and run one at a
-time in the background; each start, pause and finish is a console message.
+time in the background (a refit ends them, except for hardpoints on the same
+frame); each start, pause and finish is a console message.
 A job that has to wait for a dock (upgrade) or a station (hardpoint) lets
 the first one that doesn't go ahead. A repair's plate, once taken, stays
 credited to that part: switching jobs never loses it.
@@ -538,8 +641,62 @@ bigger and recoloured:
 
 | Boss | Where | Frame | Guns | Defence | Toughness | Bounty |
 |---|---|---|---|---|---|---|
-| Vex Champion | Pluto's high orbit (wakes as a pilot nears it) | Vex champion, 36 m, gold | 2 beam lasers and a torpedo tube with **one torpedo** (no spares) fore, a burst laser each side, a beam laser aft; lasers upgraded 3 levels, firing every 2.8 s | light shield, armour 1 plate each side; bridge not fatal | hull and heat × 4 | 6,000 cr + steel/titanium/durasteel plates + **Advanced drive** blueprint |
-| Vex Corona | in orbit around the Sun, out of sight of the first pilot within 183 ls (the autopilot stops at 166; Mercury, at 193, is left alone) | Vex corona, 60 m, white-hot | 2 **solar pulses** and a rocket pod (7 rounds, no spares) fore, a solar pulse dorsal and one aft, a burst laser each side | 2 heavy shields (port and starboard facets), titanium hull; bridge not fatal | hull and heat × 5 | 20,000 cr + titanium/durasteel plates + **Corona drive** and **Solar pulse** blueprints |
+| Vex Champion | Pluto's high orbit (wakes as a pilot nears it) | Vex champion, 36 m, gold | 2 beam lasers and a torpedo tube with **one torpedo** (no spares) fore, a burst laser each side, a beam laser aft; lasers upgraded 3 levels, firing every 2.8 s | light shield, armour 1 plate each side, a level-3 auto-repair; bridge not fatal | hull and heat × 4 | 5,000 cr + steel/titanium/durasteel plates + **Advanced drive** blueprint |
+| Vex Corona | in orbit around the Sun, out of sight of the first pilot within 183 ls (the autopilot stops at 166; Mercury, at 193, is left alone) | Vex corona, 60 m, white-hot | 2 **solar pulses** and a rocket pod (7 rounds, no spares) fore, a solar pulse dorsal and one aft, a burst laser each side | 2 heavy shields (port and starboard facets), titanium hull, a level-3 auto-repair; bridge not fatal | hull and heat × 5 | 20,000 cr + titanium/durasteel plates + **Corona drive** and **Solar pulse** blueprints |
+
+**Void space** (`void.py`): one sector in each ring, without a star or a
+Waypoint, where a third of all sensor readings fail (ERR). A pilot who stays
+out of warp there is hunted by cloaked **Shades** (a raider's hull with a
+disruptor and a pulse laser), in waves of 1–2, 2–3, 3–4 and 4–5, then by the
+**Umbra** (a champion's hull, 3 disruptors, 2 burst lasers, one torpedo, a
+shield, a level-3 auto-repair, hull and heat × 4) with 5 more. They show only while they fire. The
+Umbra pays 12,000 cr (and 25 % more per ring, below), plates, the **Cloaking device** blueprint, from ring 2
+outward the **Slipstream drive** blueprint too (`void.DROP_RING`), and, once in
+each void sector, 5 stealth points. Then the sector is quiet for 30 min; left
+empty for 5 min, it starts over.
+
+**Ghosts** (`wake.py`) live in the space between two sectors, within 1,000 ls of
+the border. A ship that crosses it at warp, however fast, has a 25 % chance of
+picking one up, which comes 1–6 s later unless the ship has left warp. It slips into the ship's wake and stays there, 1.5–2.4 km behind however the
+ship turns, swaying from side to side, and fires at the stern in bursts of
+6 s, 5 s apart (a raider's hull with a beam laser, a pulse laser and a warp
+drive). The two share a warp field, so weapons work between them, but only what
+bears aft reaches it. It is locked as it arrives, so an aft weapon only has to be
+selected and fired. The hull is 2 × its place's level (below); the bounty
+follows. It keeps up to warp 12 in ring 1 and 0.5 more for each ring out (16 in
+ring 9). No single drive beats that, nor three stock ones (10.45 at most); a
+corvette with two or three upgraded Corona drives (14, 19.25) can.
+
+- Leave warp yourself and it loses you. Warp on within 90 s and it is back in
+  6 s, as damaged as it was.
+- Shot out of warp (drive or power gone), you have it alongside, and it fights
+  on like a raider.
+- Break its drive, or outrun it, and it falls behind (no bounty).
+
+**How strong an enemy is** depends on where it is (`galaxy.danger`). At Home the
+Vex go from 0.4 at the Moon to 3.0 at Pluto (`VEX_POSTS`). In every other sector
+it is the other way round, hardest at the centre, and each ring is a step up:
+
+| | Hull, bounty and salvage | Damage dealt |
+|---|---|---|
+| ring *r*, at the sector's edge | 1 + 0.5 *r* | 1 + 0.15 *r* |
+| at its centre | × 1.5 | + 0.10 |
+
+Every bounty (bosses too) and every patrol also pays 25 % more for each ring out
+(`sim.py RING_PAY`): × 1.25 in ring 1, × 1.5 in ring 2, × 3.25 in ring 9.
+Ring 1 is 1.5–2.25, ring 2 2.0–3.0, ring 3 2.5–3.75. The Umbra's × 4 is at
+ring 1's edge and grows in the same proportion.
+
+**Adrift between sectors** (`Galaxy._strays`): one border in five has a rogue
+planet (35 %), comet (30 %), asteroid (25 %) or black hole of 3–10 solar masses
+(10 %) near its middle, 350–800 ls from the border. They have the gravity their
+mass gives them, so they can pull a ship out of warp.
+
+**Sensors** (`sensors.py`) know nothing of a sector until the pilot has entered
+it; from then on it is on their charts for good. On entering one whose hostiles
+are more than 1.5 × the ship's tech level the pilot is warned. A tech level is
+sqrt(damage per second × damage it can take) against a plain Vex raider's (a
+Skiff Patrol is 1.0, a Corvette Warden 1.5), times how many come at once.
 
 **Blueprints** go to the pilot who destroys the boss (`Boss.drops`), unless one
 is aboard already or shared with everyone. They take no hold space, are saved

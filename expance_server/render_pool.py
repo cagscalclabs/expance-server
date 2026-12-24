@@ -122,6 +122,8 @@ class WorldConfig:
     pvp: bool
     raster: str = "numpy"                        # raster.BACKENDS
     start: float = ALPHA_EPOCH_UNIX              # the galaxy's start (where the bodies are)
+    rings: int = 0                               # how far the alpha world reaches
+    ring_seeds: tuple[int, ...] = ()
 
 
 @dataclass
@@ -306,7 +308,7 @@ def worker_main(conn, cfg: WorldConfig) -> None:
     except (OSError, EOFError):
         return
     shares = _Shares()
-    sim = Sim(Galaxy(cfg.seed, cfg.world, cfg.start), training_drones=cfg.training_drones,
+    sim = Sim(Galaxy(cfg.seed, cfg.world, cfg.start, cfg.rings, cfg.ring_seeds), training_drones=cfg.training_drones,
               seed=cfg.seed, policy=shares, stock_only=False, pvp=cfg.pvp)
     stock_only = cfg.stock_only
     epochs: dict[int, tuple[int, int]] = {}      # pid -> (serial, sprites_epoch)

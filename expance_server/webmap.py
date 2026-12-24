@@ -59,7 +59,7 @@ def _ship_kind(s) -> str:
 
 
 def snapshot(sim: Sim, world: str, now: float, with_ships: bool = True) -> dict:
-    ships = [s for s in sim.ships.values() if not s.destroyed and s.kind != STARBASE] \
+    ships = [s for s in sim.ships.values() if not s.destroyed and not s.cloaked and s.kind != STARBASE] \
         if with_ships else []
     keys = {HOME} | {(s.sx, s.sy) for s in ships} | {(st.sx, st.sy) for st in sim.book.charted_all()}
     alive: dict[tuple[int, int, int], int] = {}

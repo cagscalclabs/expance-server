@@ -7,13 +7,17 @@ import logging
 import secrets
 import time
 
+from . import advanced as AD
 from . import chat as CH
+from . import webchat as WC
+from . import commands as CMD
 from .clock import TICK_RATE, ticks
 from . import protocol as P
 from . import ships as SH
 from .battles import (BUSY_SHARE as FILM_BUSY, DEFAULT_QUOTA, FilmLibrary, FilmMaker, Recorder,
                       start_films)
-from .galaxy import Galaxy
+from .galaxy import ALPHA_EPOCH_UNIX, Galaxy, ring_of
+from .growth import World, size
 from .protocol import RejectReason
 from .sim import CONTACTS_EVERY, POWER_EVERY, Sim
 from .oidc import LoginError, LoginPending, OidcClient
@@ -203,6 +207,7 @@ class Session:
         self.connected_at = time.monotonic()
         peer = writer.get_extra_info("peername")
         self.peer = f"{peer[0]}:{peer[1]}" if peer else "?"
+        self.ip = peer[0] if peer else ""
 
     # ------------------------------------------------------------- output
     def send(self, msg: P.Message) -> None:
@@ -350,6 +355,12 @@ class Session:
         if not self.chat_bucket.take():
             self.send(P.Msg(P.Channel.SYSTEM, "Chat: one line every 2 seconds, please."))
             return
+        if text.startswith("/"):
+            self.server.commands.run(self, text)
+            return
+        if self.server.blocks.get("mute", self.key):
+            self.send(P.Msg(P.Channel.SYSTEM, "You are muted."))
+            return
         log.info("chat %s: %s", self.name, text)
         self.server.chat(self.name, text, origin=self.pid)
 
@@ -451,6 +462,11 @@ class Session:
         if not (1 <= len(name) <= P.MAX_NAME) or not P.is_valid_text(name) \
                 or name.strip() != name or not name.strip():
             return self.reject(RejectReason.BAD_NAME, "Name must be 1-16 printable chars.")
+        if name.upper() == CMD.SERVER_NAME:
+            return self.reject(RejectReason.BAD_NAME, "That callsign is the server's own.")
+        banned = self.server.blocks.ip_refusal(self.ip)
+        if banned is not None:
+            return self.reject(RejectReason.REMOVED, banned)
         if self.server.closed_text:
             return self.reject(RejectReason.RESTARTING, self.server.closed_text)
         if self.server.name_in_use(name):
@@ -485,6 +501,13 @@ class Session:
         self.challenge = None
         key = self.server.session_tokens.verify(session_id, nonce, self.name, msg.mac)
         if key is not None:
+            bound = self.server.store.callsign(key)
+            if bound is not None and bound.lower() != self.name.lower():
+                # a new callsign takes a new sign-in, if they can have it at all
+                if self.server.callsign_taken(self.name, key):
+                    return self.reject(RejectReason.NAME_OWNED, self.taken_text(bound))
+                log.info("%s: %r asks to be %r: asking for the code", self.peer, bound, self.name)
+                return self.begin_code_login()
             log.info("%s: %r signed in with a saved sign-in", self.peer, self.name)
             return self.finish_login(key, "", issue=False)
         log.warning("%s: %r: wrong proof for a saved sign-in; asking for the code",
@@ -544,18 +567,23 @@ class Session:
                 self.reject(RejectReason.LOGIN_FAILED, "Sign-in failed. Try again later.")
                 self.close()
 
+    def taken_text(self, bound: str | None) -> str:
+        return (f"The callsign {self.name} belongs to another account."
+                + (f" Your account plays as {bound}." if bound else ""))
+
     def finish_login(self, key: str, username: str, issue: bool = True) -> bool:
-        """Signed in as account `key`. issue: send a new saved sign-in
-        (TOKENS); not after signing in with one (the calculator keeps it)."""
+        """Signed in as account `key`, which takes a callsign of its own, or
+        changes it. issue: send a new saved sign-in (TOKENS); not after signing
+        in with one (the calculator keeps it), which cannot change the callsign
+        either (handle_proof)."""
         srv, name = self.server, self.name
         bound = srv.store.callsign(key)
-        owner = srv.store.callsign_owner(name)
         refusal = None
-        if bound is not None and bound.lower() != name.lower():
-            refusal = (RejectReason.NAME_OWNED,
-                       f"Your account plays as {bound}. Connect with that callsign.")
-        elif owner is not None and owner != key:
-            refusal = (RejectReason.NAME_OWNED, f"The callsign {name} belongs to another account.")
+        banned = srv.blocks.refusal(key)
+        if banned is not None:
+            refusal = (RejectReason.REMOVED, banned)
+        elif srv.callsign_taken(name, key):
+            refusal = (RejectReason.NAME_OWNED, self.taken_text(bound))
         elif srv.name_in_use(name) or srv.account_in_use(key):
             refusal = (RejectReason.NAME_IN_USE, "Already signed in elsewhere.")
         elif srv.player_count() >= srv.max_players:
@@ -567,6 +595,8 @@ class Session:
         if bound is None:
             srv.store.claim(key, name)
             log.info("%s: account %r claimed callsign %r", self.peer, username or "?", name)
+        elif bound.lower() != name.lower():
+            srv.rename(key, bound, name)
         self.welcome(name, key)
         if issue:
             self.send(P.Tokens(*srv.session_tokens.issue(key)))
@@ -577,6 +607,7 @@ class Session:
         or the callsign on a server without sign-in)."""
         self.key = key or name
         self.state = self.PLAYING
+        self.server.last_ip[self.key] = self.ip
         if self.server.fresh_pilots:
             self.server.store.forget(self.key)
         self.pid = self.server.join(self)
@@ -594,7 +625,8 @@ class Session:
         self.send(P.Welcome(P.PROTO_MAJOR, P.PROTO_MINOR, self.pid, self.server.rate,
                             int(flags), self.server.motd))
         self.send(self.server.sim.palette_msg(self.pid))
-        for m in catalog_msgs(saved, credits, self.server.sim.builds(self.pid)):
+        for m in catalog_msgs(saved, credits, self.server.sim.builds(self.pid),
+                              self.server.sim.players[self.pid]):
             self.send(m)
         return True
 
@@ -612,19 +644,24 @@ class Session:
         # (or, taken off earlier, get it back)
         d, kept = SH.refit_design(ship.design if ship is not None else saved,
                                   SH.Design(msg.design.frame, msg.design.slots), st.kept)
+        def price(part: int) -> int:
+            return AD.part_price(st, part)
         try:
             stats = SH.validate(d)
             locked = next((p for p in d.part_ids() if not SH.buildable(p, self.server.sim.builds(self.pid))),
                           None)
             if locked is not None:
                 raise SH.DesignError(f"{SH.PARTS[locked].name}: no blueprint.")
+            far = SH.sold_further_out(saved, d, ring_of(ship.sx, ship.sy) if ship is not None else 0)
+            if far is not None:
+                raise SH.DesignError(f"{SH.PARTS[far].name}: sold from ring {SH.OUTER_PARTS[far]} outward.")
         except SH.DesignError as e:
             ok_shape = d.frame in SH.FRAMES and SH.FRAMES[d.frame].player and _shape_ok(d)
             stats = SH.derive(d) if ok_shape else None
-            charge = SH.refit_charge(saved, d) if ok_shape else 0
+            charge = SH.refit_charge(saved, d, price) if ok_shape else 0
             self.send(design_result(mode, False, stats, charge, st.credits, str(e)))
             return
-        charge = SH.refit_charge(saved, d)
+        charge = SH.refit_charge(saved, d, price)
         if charge > st.credits:
             self.send(design_result(mode, False, stats, charge, st.credits,
                                     f"Need {charge - st.credits} more credits."))
@@ -654,6 +691,10 @@ class Session:
         self.launched = True
         log.info("%s: %r launched a %s (%+d cr, %d left)", self.peer, self.name,
                  SH.FRAMES[d.frame].name, -charge, st.credits)
+        world = self.server.growth
+        if world.opened:                     # until the next start: a day, with the nightly one
+            self.send(P.Msg(P.Channel.SYSTEM, f"The map has grown to {size(world.rings)} sectors. "
+                                              "[graph], [mode]: the galaxy grid."))
         self.send_status(force=True)
 
     def send_view(self, number: int) -> None:
@@ -739,7 +780,7 @@ class Session:
         me = sim.players[self.pid]
         if me.catalog_dirty:                 # a blueprint home: the shipyard has a new part
             me.catalog_dirty = False
-            for m in parts_msgs(self.server.sim.builds(self.pid)):
+            for m in parts_msgs(self.server.sim.builds(self.pid), me):
                 self.send(m)
         if not self.launched or self.pid not in sim.ships:
             return
@@ -772,6 +813,7 @@ class Session:
                                   missions=st.missions_done, stored=st.stored,
                                   unlocked=st.unlocked, blueprints=st.blueprints,
                                   points=st.points, feats=st.feats, kept=st.kept,
+                                  advanced=st.advanced, charted=st.charted,
                                   # with the workshop's queue: what a job took and the
                                   # job itself must never be saved one without the other
                                   ship=(sim.ship_state(self.pid, leaving=False)
@@ -810,10 +852,11 @@ def _wire(d: SH.Design) -> P.WireDesign:
 PARTS_PER_FRAME = 12      # 12 x at most 61 bytes: well inside a frame
 
 
-def parts_msgs(unlocked=()) -> list[P.Message]:
+def parts_msgs(unlocked=(), st=None) -> list[P.Message]:
     """PARTS, in frames of PARTS_PER_FRAME: what the pilot's shipyard builds
-    (blueprint parts only once `unlocked`). Sent again when that grows."""
-    wire = [P.WirePart(int(p.id), p.name, p.abbr, int(p.cat), p.cost, p.mass,
+    (blueprint parts only once `unlocked`), at what it costs them (`st`:
+    their PlayerState). Sent again when that changes."""
+    wire = [P.WirePart(int(p.id), p.name, p.abbr, int(p.cat), AD.part_price(st, p.id), p.mass,
                        int(round(p.power * 10)), p.sections, p.blurb)
             for p in SH.PARTS.values() if SH.buildable(p.id, unlocked)]
     return [P.Parts(wire[i:i + PARTS_PER_FRAME], i, len(wire))
@@ -821,12 +864,12 @@ def parts_msgs(unlocked=()) -> list[P.Message]:
 
 
 def catalog_msgs(current: SH.Design | None, credits: int = SH.START_CREDITS,
-                 unlocked=()) -> list[P.Message]:
+                 unlocked=(), st=None) -> list[P.Message]:
     """PARTS, FRAMES and TEMPLATES (+ the saved design) for the shipyard."""
     frames = P.Frames(min(0xFFFFFFFF, credits), [
         P.WireFrame(int(f.id), f.name, f.slots, f.structure, f.keel, f.mass, f.cost)
         for f in SH.FRAMES.values() if f.player])
-    return [*parts_msgs(unlocked), frames, templates_msg(current)]
+    return [*parts_msgs(unlocked, st), frames, templates_msg(current)]
 
 
 def templates_msg(current: SH.Design | None) -> P.Templates:
@@ -850,14 +893,18 @@ class GameServer:
                  raster: str = "numpy", battle_films: str = "off",
                  battle_quota: int = DEFAULT_QUOTA, web_chat: bool = True,
                  start: float | None = None, dynamic_rate: bool | None = None,
-                 nightly_films: bool = False) -> None:
+                 nightly_films: bool = False, admins: frozenset[str] = frozenset(),
+                 growth: tuple[float, ...] = ()) -> None:
         # MOTD goes into every WELCOME; an invalid one would make every join
         # fail at encode time, so refuse it up front.
         if not P.is_valid_text(motd) or len(motd) > P.MAX_STR:
             raise ValueError("motd must be printable ASCII (0x20-0x7E), at most 255 chars")
         # the bodies where they are at `start` (unix time; the server's start
         # in production, so each restart finds the planets moved on)
-        self.galaxy = Galaxy(seed, world) if start is None else Galaxy(seed, world, start)
+        # and as big as it has grown (growth.py)
+        self.growth = World(f"{data_dir}/world.json" if data_dir else None, growth)
+        self.galaxy = Galaxy(seed, world, ALPHA_EPOCH_UNIX if start is None else start,
+                             self.growth.rings, tuple(self.growth.seeds))
         self.policy = AssetPolicy(f"{data_dir}/asset_policy.json" if data_dir else None)
         self.stations = StationBook(f"{data_dir}/stations.json" if data_dir else None)
         self.sim = Sim(self.galaxy, training_drones=training_drones, seed=seed,
@@ -899,7 +946,8 @@ class GameServer:
         self.tick_due: float | None = None   # loop time the current tick interval began
         self.render_workers = render_workers
         self.world_cfg = WorldConfig(seed, world, training_drones, stock_only, self.sim.pvp,
-                                     raster, self.galaxy.start)
+                                     raster, self.galaxy.start, self.galaxy.rings,
+                                     self.galaxy.seeds)
         R.use(raster, warm=render_workers == 0)   # for views rendered here (no workers)
         self.pool: RenderPool | None = None
         # battle films (battles.py): set up in start()
@@ -916,6 +964,14 @@ class GameServer:
         self.motd = motd
         self.web_chat = web_chat               # the website may post to the game's chat
         self.chat_feed = CH.ChatFeed()         # pilots' lines, for the website
+        # chat commands (commands.py)
+        self.admins = admins                   # the admins' pilot keys
+        self.blocks = CMD.Blocks(f"{data_dir}/bans.json" if data_dir else None)
+        self.commands = CMD.Commands(self)
+        self.web_talk = WC.WebChat(self, data_dir)       # the website's chat box
+        self.last_ip: dict[str, str] = {}      # pilot key -> address, since the start only
+        self.restart_task: asyncio.Task | None = None    # /restart's countdown ...
+        self.restart_asked = asyncio.Event()             # ... and its end (__main__.py)
         self.sessions: set[Session] = set()
         self.server: asyncio.base_events.Server | None = None
         self._tick_task: asyncio.Task | None = None
@@ -939,13 +995,37 @@ class GameServer:
         return P.Notice(0, CUSTOM_ASSETS_TITLE, text[:P.MAX_NOTICE])
 
     # ---- membership
+    def playing(self) -> list[Session]:
+        return [s for s in self.sessions if s.state == Session.PLAYING]
+
     def player_count(self) -> int:
-        return sum(1 for s in self.sessions if s.state == Session.PLAYING)
+        return len(self.playing())
 
     def name_in_use(self, name: str) -> bool:
         low = name.lower()
         return any(s.state == Session.PLAYING and s.name.lower() == low
                    for s in self.sessions)
+
+    def callsign_taken(self, name: str, key: str) -> bool:
+        """Whether a callsign is someone else's than the account `key`."""
+        return self.store.callsign_owner(name) not in (None, key)
+
+    def rename(self, key: str, old: str, new: str) -> None:
+        """An account (not in the game) changes its callsign. Its record goes by
+        the account; everything kept by callsign moves along: stations, news
+        for them, what they shared or are owed, takedown strikes."""
+        self.store.claim(key, new)
+        self.stations.rename(old, new)
+        self.save_stations()
+        self.sim.shared.rename(old, new)
+        for ship in self.sim.ships.values():         # a boss that will owe them a point
+            if old.lower() in ship.fought:
+                ship.fought.discard(old.lower())
+                ship.fought.add(new.lower())
+        self.policy.rename(old, new)
+        self.blocks.rename(key, new)
+        log.info("callsign changed: %r is now %r (%s)", old, new, key)
+        self.broadcast(P.Msg(P.Channel.SYSTEM, f"{old} is now {new}."))
 
     def account_in_use(self, key: str) -> bool:
         return any(s.state == Session.PLAYING and s.key == key for s in self.sessions)
@@ -963,7 +1043,9 @@ class GameServer:
                                    self.store.blueprints(session.key),
                                    self.store.points(session.key),
                                    self.store.feats(session.key),
-                                   self.store.kept(session.key))
+                                   self.store.kept(session.key),
+                                   self.store.advanced(session.key),
+                                   self.store.charted(session.key))
 
     def leave(self, session: Session) -> None:
         if session.pid is not None:
@@ -1024,6 +1106,8 @@ class GameServer:
             await asyncio.get_running_loop().run_in_executor(None, pool.close)
 
     async def stop(self) -> None:
+        if self.restart_task is not None:
+            self.restart_task.cancel()
         if self._tick_task:
             self._tick_task.cancel()
             try:
@@ -1063,21 +1147,26 @@ class GameServer:
     def chat(self, sender: str, text: str, origin: int | None = None,
              web: bool = False) -> None:
         """A cleaned line to every player past WELCOME (echoed to its
-        sender, `origin`), and a pilot's to the website's feed too."""
+        sender, `origin`), and a pilot's to the website's feed too. One from
+        the website may be longer: a calculator gets it in pieces."""
         base = P.CHAT_WEB if web else 0
         for s in list(self.sessions):
             if s.state == Session.PLAYING:
-                s.send(P.Chat(base | (P.CHAT_OWN if s.pid == origin and not web else 0),
-                              sender, text))
+                for part in WC.pieces(text) if web else (text,):
+                    s.send(P.Chat(base | (P.CHAT_OWN if s.pid == origin and not web else 0),
+                                  sender, part))
         self.chat_feed.add(sender, text, web=web)
 
-    def post_web_chat(self, text: str, ip: str) -> str:
-        """POST /chat (after the website's rate limits): the cleaned line,
-        or "" if nothing was left to send."""
-        text = CH.clean(text)
-        if text and self.web_chat:
-            log.info("chat %s (web %s): %s", CH.WEB_NAME, ip, text)
-            self.chat(CH.WEB_NAME, text, web=True)
+    def post_web_chat(self, text: str, ip: str, name: str = CH.WEB_NAME) -> str | None:
+        """A line from the website (after WebChat's limits), as `name`: the cleaned line,
+        "" if nothing was left to send, or None if it may not be sent (web
+        chat is off, or the address is banned)."""
+        if not self.web_chat or self.blocks.ip_refusal(ip) is not None:
+            return None
+        text = CH.clean(text, WC.MAX_LINE)
+        if text:
+            log.info("chat %s (web %s): %s", name, ip, text)
+            self.chat(name, text, web=True)
         return text
 
     def chat_json(self, after: int, history: bool = False) -> bytes:

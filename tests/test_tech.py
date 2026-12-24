@@ -341,7 +341,8 @@ def test_a_hardpoint_kit_adds_a_slot(world):
     s.cargo[ItemId.HARDPOINT_KIT] = 1
     s.cargo[ItemId.STEEL] = n
     m = world.systems(pid, WS.OP_HARDPOINT, Section.PORT)
-    assert m.text.startswith("Fitting") and m.job == WS.HARDPOINT
+    assert m.text.startswith("Fitting") and (m.slot_jobs, m.slot_section) == (1, Section.PORT)
+    assert m.slot_left == 60 and not m.job                # (the shipyard shows it, not Systems)
     assert not s.cargo.get(ItemId.HARDPOINT_KIT) and not s.cargo.get(ItemId.STEEL)
     mass0 = s.hull.stats.mass
     run(world, int(WS.HARDPOINT_S / WS.STATION_SPEEDUP * TICKS_PER_S) + 2)
@@ -368,7 +369,8 @@ def test_a_stopped_hardpoint_gives_kit_and_plates_back(world):
     s.cargo[ItemId.HARDPOINT_KIT] = 1
     s.cargo[ItemId.STEEL] = n
     world.systems(pid, WS.OP_HARDPOINT, Section.STARBOARD)
-    world.systems(pid, WS.OP_STOP)
+    assert world.systems(pid, WS.OP_STOP).text == "No job under way."     # (not Systems' to stop)
+    world.systems(pid, WS.OP_STOP_SLOT)
     assert s.cargo[ItemId.HARDPOINT_KIT] == 1 and s.cargo[ItemId.STEEL] == n
 
 
@@ -532,3 +534,43 @@ def test_a_boss_keeps_its_guns_range():
         assert guns and all((w.tech.range, w.tech.full) ==
                             (SH.EMITTERS[w.part].range, SH.EMITTERS[w.part].full) for w in guns)
         assert any(w.tech.energy < SH.EMITTERS[w.part].energy for w in guns)    # still upgraded
+
+
+def test_systems_and_the_shipyard_each_see_their_own_work(world):
+    pid, s = pilot(world)
+    dock(world, s)
+    n = SH.slot_plates(s.design.frame)
+    s.cargo.update({ItemId.HARDPOINT_KIT: 2, ItemId.STEEL: 2 * n, ItemId.TITANIUM: 200})
+    sec, slot, p = next(iter(s.design.parts()))
+    world.systems(pid, WS.OP_HARDPOINT, Section.PORT)
+    world.systems(pid, WS.OP_BUILD, int(sec), slot, 1)
+    m = world.systems(pid, WS.OP_HARDPOINT, Section.STARBOARD)
+    build = round(p.mass * WS.BUILD_S_PER_TONNE / WS.STATION_SPEEDUP)
+    assert (m.job, m.job_section, m.queued, m.job_left) == (WS.BUILD, sec, 0, 60 + build)
+    assert (m.slot_jobs, m.slot_section, m.slot_left) == (2, Section.PORT, 60)
+    m = world.systems(pid, WS.OP_STOP_SLOT)                 # the first; the other waits for the build
+    assert (m.slot_jobs, m.slot_section, m.slot_left) == (1, Section.STARBOARD, 60 + build)
+    m = world.systems(pid, WS.OP_STOP)
+    assert not m.job and (m.slot_jobs, m.slot_left) == (1, 60)
+
+
+def test_a_refit_leaves_the_slot_being_added(world):
+    pid, s = pilot(world)
+    dock(world, s)
+    s.cargo.update({ItemId.HARDPOINT_KIT: 1, ItemId.STEEL: SH.slot_plates(s.design.frame)})
+    world.systems(pid, WS.OP_HARDPOINT, Section.PORT)
+    s = world.refit(pid, s.design)
+    assert world.systems(pid).slot_jobs == 1 and not s.cargo.get(ItemId.HARDPOINT_KIT)
+    other = next(t.design for t in SH.TEMPLATES if t.design.frame != s.design.frame)
+    s = world.refit(pid, other)                             # another frame: what it took is back
+    assert not world.systems(pid).slot_jobs and s.cargo[ItemId.HARDPOINT_KIT] == 1
+
+
+def test_part_numbers_fit_beside_the_upgrades():
+    """The client's Part screen: 14 characters from the value to the upgrades."""
+    for p in SH.PARTS.values():
+        levels = {st: T.max_level(st) for st in p.tech.upgrades}
+        for t in (p.tech, p.tech.upgraded(levels)):
+            assert all(len(v) <= 14 and len(k) <= 10 or not p.tech.upgrades for k, v in t.lines()), p.name
+    for m in SH.MUNITIONS.values():
+        assert all(len(v) <= 14 and len(k) <= 10 for k, v in m.lines()), m

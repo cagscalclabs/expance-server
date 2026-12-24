@@ -20,6 +20,7 @@ from expance_server import protocol as P
 from expance_server import sim as S
 from expance_server import vec as V
 from expance_server import web as W
+from expance_server.clock import ticks
 from expance_server.galaxy import HOME, Galaxy
 
 from tests.test_sim import ahead, clear_vex, pilot
@@ -177,22 +178,24 @@ def test_one_battle_however_far_the_shooters_are(tmp_path):
 
 def test_a_standoff_keeps_the_battle_on(tmp_path):
     """Nobody firing for a while (circling, lining up, missing) while a Vex
-    is still hostile and near: the battle goes on, up to STANDOFF_QUIET;
-    once the Vex is gone, BATTLE_QUIET ends it as usual."""
+    is still hostile and in sensor range: the battle goes on, until its film
+    is full; once the Vex is gone, BATTLE_QUIET ends it as usual."""
     sim, pid, s, vs = stage(nvex=1)
     v = vs[0]
     rec = B.Recorder(tmp_path, lambda p: None)
     sim._fire_laser(s)
     sim._step_vex = lambda _v: None                    # it holds its fire (and its place)
-    for _ in range(B.BATTLE_QUIET + 50):
+    v.pos = V.add(s.pos, (60_000.0, 0.0, 0.0))         # (well past any gun's reach)
+    for _ in range(ticks(70)):
         sim.step()
         rec.observe(sim)
     (b,) = rec.battles                                 # still on: a standoff
-    assert sim.dist(s, v) < B.STANDOFF_RANGE           # (the shot missed: v is not in it)
-    for _ in range(B.STANDOFF_QUIET):
-        sim.step()
-        rec.observe(sim)
-    assert not rec.battles                             # ... but not for ever
+    b.start -= B.BATTLE_MAX_TICKS
+    b.last, b.hits = b.start + ticks(20), 1
+    sim.step()
+    rec.observe(sim)
+    assert not rec.battles                             # the film full: it closes, and says so
+    assert rec.take_notices() == [(pid, B.OFFER_ON_TEXT)]
     # a Vex gone: the usual 10 s
     sim, pid, s, vs = stage(nvex=1)
     rec = B.Recorder(tmp_path, lambda p: None)

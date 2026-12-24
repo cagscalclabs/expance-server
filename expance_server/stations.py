@@ -14,7 +14,8 @@ restart does not lose the work). A finished station:
   a generator (the first one comes with it, and the last cannot go);
 * has its own credit pool: members give credits to it, and slots, modules
   and upgrades are paid from it. Modules take BASE_MAX_UPGRADE_LEVELS
-  levels in each stat their part upgrades (tech.max_level(base=True));
+  levels in each stat their part upgrades (tech.max_level(base=True)),
+  more for a pilot who has unlocked them (advanced.py);
 * fights back: its emitters turn all round onto anyone who attacked it in
   the last STATION_FOE_S (other players may attack it; the Vex leave it be).
   Its owner and members hear of an attack (ALERT, and the hull at 75, 50
@@ -47,7 +48,9 @@ from pathlib import Path
 from .clock import TICK_RATE
 from .ships import (FRAMES, ITEMS, PARTS, Design, FrameId, GENERATORS, ItemCat, ItemId, PartId,
                     build_plates)
-from .tech import max_level, upgrade_cost
+from . import advanced as AD
+from . import cloak as CL
+from .tech import level_limit, upgrade_cost
 
 log = logging.getLogger("expance.stations")
 
@@ -208,14 +211,16 @@ class Station:
         self.credits += back
         return f"Detached the {PARTS[part].name.lower()}: {back:,} cr back."
 
-    def upgrade(self, k: int, stat: int) -> str:
+    def upgrade(self, k: int, stat: int, by=None) -> str:
+        """`by`: the pilot (PlayerState) ordering it: what they have
+        unlocked counts (advanced.py)."""
         part, levels = self._module(k)
-        if stat not in PARTS[part].tech.upgrades:
+        if stat not in PARTS[part].tech.base_upgrades:
             raise StationError("That does not upgrade.")
         lvl = levels.get(stat, 0) + 1
-        if lvl > max_level(stat, base=True):
+        if lvl > AD.top(by, part, stat, base=True):
             raise StationError("Already at the top level.")
-        cr = upgrade_cost(PARTS[part].cost, lvl)
+        cr = AD.upgrade_price(by, part, lvl)
         self._charge(cr, 0)
         levels[stat] = lvl
         return f"Level {lvl}: {cr:,} cr."
@@ -349,8 +354,8 @@ class Station:
             levels = {}
             for k, v in lv.items():
                 stat = int(k)
-                if stat in PARTS[p].tech.upgrades and isinstance(v, int) \
-                        and 1 <= v <= max_level(stat, base=True):
+                if stat in PARTS[p].tech.base_upgrades and isinstance(v, int) \
+                        and 1 <= v <= level_limit(PARTS[p].tech, stat, base=True):
                     levels[stat] = v
             mods.append([p, levels])
         members = [m for m in d.get("members") or () if isinstance(m, str)
@@ -461,6 +466,19 @@ class StationBook:
         else:
             lst.append(text)
         del lst[:-MAX_NOTICES]
+        self.dirty = True
+
+    def rename(self, old: str, new: str) -> None:
+        """A pilot has a new callsign (GameServer.rename)."""
+        low = old.lower()
+        for st in self.stations.values():
+            if st.owned_by(old):
+                st.owner = new
+            st.members = [new if m.lower() == low else m for m in st.members]
+        news = self.notices.pop(low, None)
+        self.notices.pop(new.lower(), None)          # (for whoever had it before)
+        if news:
+            self.notices[new.lower()] = news
         self.dirty = True
 
     def take_notices(self, name: str) -> list[str]:
@@ -681,7 +699,8 @@ def step(sim, ship) -> None:
     best = None
     for pid in st.foes:
         o = sim.ships.get(pid)
-        if o is None or not o.in_space or o.docked is not None or not sim.near(ship, o.sx, o.sy):
+        if o is None or not o.in_space or o.docked is not None or not sim.near(ship, o.sx, o.sy) \
+                or not CL.sees(ship, o):
             continue
         d = sim.dist(ship, o)
         if best is None or d < best[0]:

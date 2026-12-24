@@ -62,11 +62,12 @@ VECTORS = [
     (P.Systems(0x03, (5, 0x0102, 0), 2, 1, 4, 2, 300, 87,
                [P.SystemRow(1, 4, 0x95, 1, 50, 6, 0x0201)], "Ok",
                hull_alloy=1, hull_plates=30, hull_build_s=0x0496,
-               queued=2, kits=1, slot_plates=8, slot_mask=0x3D),
+               queued=2, kits=1, slot_plates=8, slot_mask=0x3D,
+               slot_jobs=2, slot_section=4, slot_left=0x0102),
      frame(0xA6, bytes([0x03, 5, 0, 0x02, 0x01, 0, 0, 2, 1, 4, 2]) + struct.pack("<H", 300)
-           + bytes([87, 1, 30, 0, 0x96, 0x04]) + bytes([2, 1, 0, 8, 0, 0x3D])
+           + bytes([87, 1, 30, 0, 0x96, 0x04]) + bytes([2, 1, 0, 8, 0, 0x3D, 2, 4, 2, 1])
            + bytes([1, 1, 4, 0x95, 1, 50, 6, 0x01, 0x02, 2]) + b"Ok")),
-    (P.Systems(), frame(0xA6, bytes(25) + bytes([0, 0]))),
+    (P.Systems(), frame(0xA6, bytes(29) + bytes([0, 0]))),
     (P.PartInfo(2, 1, 6, 1, 80, 16, 20, (75, 85, 90), [("Mass", "8 t")],
                 [P.PartUpgrade(5, "Magazine", 1, 3, 700, 120)], 8,
                 [P.PartMunition(1, "Rkt", 4)], "Ok"),
@@ -85,13 +86,13 @@ VECTORS = [
               70, 255, 99, SECS, 0,
               [P.WeaponStatus(5, 0, 1, 255, 100), P.WeaponStatus(6, 2, 0, 3, 40, 20)],
               0x0010, 123_456, 77, 15_000, 0x01, 92, 160, 75, 128, 129, 5, 1, 3,
-              (100, 40, 0, 7, 100, 255)),
+              (100, 40, 0, 7, 100, 255), 0xC2),
      frame(0x92, struct.pack("<HBBiiiBBIIIBBBBBB", 0x0203, 4, 5, 65536, -32768, 7, 64, 0x2D,
                              300, 250, 89_937_737, 23, 60, 19, 70, 255, 99)
            + bytes([100, 80, 5, 90, 0, 120] + [0] * 12
                    + [0, 2, 5, 0, 1, 255, 100, 0xFF, 0xFF, 6, 2, 0, 3, 40, 20, 0])
            + struct.pack("<HIBIB", 0x0010, 123_456, 77, 15_000, 0x01) + bytes([92, 160, 75, 128, 129, 5, 1, 3,
-                                                                               100, 40, 0, 7, 100, 255]))),
+                                                                               100, 40, 0, 7, 100, 255, 0xC2]))),
     (P.Event(4, (128 << 8) | 7, 0), bytes([0x06, 0x00, 0x93, 0x04, 0x07, 0x80, 0x00, 0x00])),
     (P.Msg(1, "Go"), bytes([0x05, 0x00, 0x94, 0x01, 0x02]) + b"Go"),
     (P.ChatSend("hi"), bytes([0x04, 0x00, 0x1A, 0x02]) + b"hi"),
@@ -121,9 +122,9 @@ VECTORS = [
      frame(0x97, bytes([0x01, 0x02, 0x01, 0x02, 0xC1, 0x0A, 0x00])
            + struct.pack("<I", 3_000_000_000) + bytes([192, 100]))),
     (P.Power(120, 120, 95, 400, 400, [P.SystemPower(0, 10, 80, 100),
-                                      P.SystemPower(6, 10, 10, 75)]),
+                                      P.SystemPower(6, 10, 10, 75)], 100, 499),
      frame(0x98, struct.pack("<HHHHHB", 120, 120, 95, 400, 400, 2)
-           + bytes([0, 10, 80, 0, 100, 6, 10, 10, 0, 75]))),
+           + bytes([0, 10, 80, 0, 100, 6, 10, 10, 0, 75, 100, 0, 0xF3, 0x01]))),
     (P.Parts([P.WirePart(5, "Laser", "LSR", 5, 1400, 6, -5, 0x3D, "Hot")], 12, 23),
      bytes([0x1A, 0x00, 0xA0, 23, 12, 0x01, 0x05, 0x05]) + b"Laser" + bytes([0x03]) + b"LSR"
      + bytes([5, 0x78, 0x05, 6, 0xFB, 0xFF, 0x3D, 0x03]) + b"Hot"),
@@ -365,7 +366,7 @@ def test_frame_too_long():
 # ---- 1.1+ specifics ---------------------------------------------------------
 
 def test_version_constants():
-    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 25)
+    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 26)
     assert (P.Hello(name="x").major, P.Hello(name="x").minor) == P.PROTO_VERSION
 
 

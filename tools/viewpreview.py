@@ -57,6 +57,11 @@ def raster(view: P.View, pool: Pool | None = None, scale: int = 2,
     pal = palette if palette is not None else DF.PALETTE.rgb
     im = Image.new("RGB", (P.VIEW_W, P.VIEW_H), PALETTE[0])
     d = ImageDraw.Draw(im)
+    if view.glow is not None:
+        g = view.glow
+        im.putdata([tuple(int(a + (c - a) * k) for c, a in zip(g.core, g.ambient))
+                    for y in range(P.VIEW_H) for x in range(P.VIEW_W)
+                    for k in (g.weight(math.hypot(x - g.x, y - g.y)) if g.r else 0.0,)])
     for p in reversed(view.prims):          # background first, like the client
         if p.op == Op.SPRITE:
             spr = pool.sprites.get(p.args[0]) if pool else None

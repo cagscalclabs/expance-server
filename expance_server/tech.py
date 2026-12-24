@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import math
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import Callable, ClassVar
@@ -78,6 +79,9 @@ class StatId(IntEnum):
     TURN = 14         # RCS turning
     WARP = 15         # engine max warp factor (warp-capable engines only)
     SPEED = 16        # a launcher's rounds: faster, turning as tightly
+    CLOAK = 17        # a cloaking device: harder for sensors to find (paid in stealth points)
+    ECONOMY = 18      # a fusion reactor: more out of a kilogram of gas, and of the radiation (gas.py)
+    REPAIR = 19       # an auto-repair module: points a second (repair.py)
 
 
 @dataclass(frozen=True)
@@ -96,9 +100,14 @@ class StatSpec:
 
 SHIP_MAX_UPGRADE_LEVELS = 3   # levels a ship's part can take in each stat
 BASE_MAX_UPGRADE_LEVELS = 10  # ... and a station's module
+ADVANCED_RANKS = 2            # Advanced Defense / Combat I and II (advanced.py) add to both ...
+LEVELS_PER_RANK = 2           # ... this many levels each
+DEFENSE, COMBAT = "defense", "combat"      # what a tech's BRANCH can be
 EFFICIENCY_RANGE = 0.25       # a gun reaches this much further per efficiency level (a tighter
 #                               beam), up to a ship's top level: a station's gun at level 10
 #                               must not outreach every lock on it
+AIM_PER_LEVEL = 0.02          # a sensor array's Range level: weapons reach this much further
+AIM_MAX = 0.15                # ... all its arrays together (more, and torpedoes run dry on the way)
 LESS_FLOOR = 0.25             # "less" stats come down to at most this share
 
 
@@ -120,15 +129,31 @@ STATS: dict[int, StatSpec] = {s.id: s for s in (
     StatSpec(StatId.CAPACITY, "Capacity", 0.20, "mul"),
     StatSpec(StatId.TURN, "Turning", 0.10, "mul"),
     StatSpec(StatId.SPEED, "Round speed", 0.15, "mul"),
+    StatSpec(StatId.CLOAK, "Cloak", 1.0, "add"),
+    StatSpec(StatId.ECONOMY, "Efficiency", 0.10, "mul"),
     StatSpec(StatId.WARP, "Max warp", 0.0, "steps", steps=WARP_STEPS),
+    StatSpec(StatId.REPAIR, "Repair rate", 0.0, "steps", steps=(0.5, 0.5, 1.0)),   # 1 to 3 points/s
 )}
-def max_level(stat: int, base: bool = False) -> int:
-    """How many levels `stat` takes on a ship (or, base, a station)."""
+def max_level(stat: int, base: bool = False, extra: int = 0) -> int:
+    """How many levels `stat` takes on a ship (or, base, a station), with
+    `extra` more unlocked (advanced.py): of a "less" stat only those that
+    still lower it (LESS_FLOOR)."""
     spec = STATS[stat]
     cap = BASE_MAX_UPGRADE_LEVELS if base else SHIP_MAX_UPGRADE_LEVELS
-    return min(cap, len(spec.steps)) if spec.mode == "steps" else cap
+    if spec.mode == "steps":
+        return min(cap, len(spec.steps))
+    if spec.mode == "less":
+        return max(cap, min(cap + extra, math.ceil((1.0 - LESS_FLOOR) / spec.step - 1e-9)))
+    return cap + extra
 
 
+def level_limit(tech: "Tech", stat: int, base: bool = False) -> int:
+    """The most levels `stat` of a part can ever have (saved designs)."""
+    return max_level(stat, base, ADVANCED_RANKS * LEVELS_PER_RANK if tech.BRANCH else 0)
+
+
+SHIP_ONLY = frozenset({StatId.ECONOMY})    # stations burn no gas
+POINT_STATS = {StatId.CLOAK: "stealth"}   # a level costs one of these points, no credits
 UPGRADE_COST_SHARE = 0.35     # credits per level: this x the part's price x the level
 UPGRADE_S_PER_TONNE = 15.0    # s per tonne of the part x the level (station rate)
 
@@ -173,10 +198,16 @@ class Tech:
     """What a part is. Subclasses add numbers, the stats they upgrade
     (BOOST: stat -> (fields, integer?)) and how they add to Stats."""
     BOOST: ClassVar[dict[int, tuple[tuple[str, ...], bool]]] = {}
+    BRANCH: ClassVar[str] = ""          # DEFENSE / COMBAT: more levels to unlock (advanced.py)
 
     @property
     def upgrades(self) -> tuple[int, ...]:
         return tuple(self.BOOST)
+
+    @property
+    def base_upgrades(self) -> tuple[int, ...]:
+        """Those worth having on a player station."""
+        return tuple(s for s in self.upgrades if s not in SHIP_ONLY)
 
     def upgraded(self, levels: dict[int, int] | None) -> "Tech":
         """This tech with upgrade levels {stat: level} applied."""
@@ -210,13 +241,27 @@ class Bridge(Tech):
 @dataclass(frozen=True)
 class Generator(Tech):
     output: float                       # PU/s at full health
-    BOOST: ClassVar = {StatId.OUTPUT: (("output",), False)}
+    radiation: float = 0.0              # PU/s out of gas (gas.py); 0: it burns none
+    economy: float = 1.0                # x what a kilogram of gas gives
+    BOOST: ClassVar = {StatId.OUTPUT: (("output",), False), StatId.ECONOMY: (("economy",), False)}
+
+    @property
+    def upgrades(self) -> tuple[int, ...]:
+        return tuple(s for s in self.BOOST if s != StatId.ECONOMY or self.radiation > 0)
+
+    @property
+    def dry_output(self) -> float:
+        """PU/s out of gas: Efficiency counts double here."""
+        return self.radiation * (2.0 * self.economy - 1.0) if self.radiation else self.output
 
     def contribute(self, st, fit):
         st.gen += self.output
 
     def lines(self):
-        return [("Output", f"{self.output:.1f} PU/s")]
+        rows = [("Output", f"{self.output:.1f} PU/s")]
+        if self.radiation:
+            rows += [("Out of gas", f"{self.dry_output:.1f} PU/s"), ("Gas use", f"{100 / self.economy:.0f}%")]
+        return rows
 
 
 @dataclass(frozen=True)
@@ -224,6 +269,7 @@ class Drive(Tech):
     thrust: float                       # N
     sublight: float                     # fraction of c
     warp: float                         # max warp factor, 0 = none
+    alone: bool = False                 # its field adds nothing to another drive's, nor they to it
     BOOST: ClassVar = {StatId.THRUST: (("thrust",), False), StatId.WARP: (("warp",), False)}
 
     @property
@@ -235,7 +281,7 @@ class Drive(Tech):
         st.thrust += self.thrust
         st.sublight = max(st.sublight, self.sublight * C)
         if self.warp > 0:                 # ships.derive stacks these (stack_warp)
-            st.warp_drives.append(self.warp)
+            (st.lone_drives if self.alone else st.warp_drives).append(self.warp)
 
     def lines(self):
         return [("Thrust", f"{self.thrust / 1e6:.2f} MN"), ("Sublight", f"{self.sublight:.2f} c"),
@@ -245,14 +291,14 @@ class Drive(Tech):
 WARP_STACK = 0.6    # share of each extra warp engine's factor added to the best one's
 
 
-def stack_warp(factors) -> float:
+def stack_warp(factors, alone=()) -> float:
     """A ship's max warp from its engines' factors: the best engine's, plus
     WARP_STACK x each other warp engine's (two warp-2 engines: 2 + 0.6 x 2
-    = 3.2). Engines with no warp (0) add nothing."""
+    = 3.2). Engines with no warp (0) add nothing. `alone`: engines that do
+    not stack (Drive.alone); the best of them counts if it beats the stack."""
     fs = sorted((f for f in factors if f > 0), reverse=True)
-    if not fs:
-        return 0.0
-    return fs[0] + WARP_STACK * sum(fs[1:])
+    stack = fs[0] + WARP_STACK * sum(fs[1:]) if fs else 0.0
+    return max(stack, *alone, 0.0)
 
 
 def warp_text(w: float) -> str:
@@ -312,6 +358,7 @@ class Shield(Tech):
     pool: float                         # points
     recharge: float                     # points/s at full shield power
     draw: float                         # PU/s while recharging
+    BRANCH: ClassVar = DEFENSE
     BOOST: ClassVar = {StatId.POOL: (("pool",), False), StatId.RECHARGE: (("recharge",), False)}
 
     def contribute(self, st, fit):
@@ -325,13 +372,42 @@ class Shield(Tech):
 @dataclass(frozen=True)
 class Sensor(Tech):
     range: float                        # m added to the sensor range
+    aim: float = 0.05                   # share the ship's weapons reach further (Sim.reach_gain)
     BOOST: ClassVar = {StatId.RANGE: (("range",), False)}
+
+    def upgraded(self, levels):
+        t = super().upgraded(levels)
+        n = (levels or {}).get(StatId.RANGE, 0)
+        return dataclasses.replace(t, aim=self.aim + AIM_PER_LEVEL * n) if n > 0 else t
 
     def contribute(self, st, fit):
         st.sensor_range += self.range
 
     def lines(self):
-        return [("Range", f"+{self.range / C:.2f} ls")]
+        return [("Range", f"+{self.range / C:.2f} ls"), ("Gun range", f"+{100 * self.aim:.0f}%")]
+
+
+@dataclass(frozen=True)
+class AutoRepair(Tech):
+    rate: float                         # module points a second (repair.py), a PU each
+    BOOST: ClassVar = {StatId.REPAIR: (("rate",), False)}
+
+    @property
+    def base_upgrades(self):
+        return ()                       # (a station mends itself)
+
+    def lines(self):
+        return [("Mends", f"{self.rate:.1f} HP/s"), ("Uses", f"{self.rate:.1f} PU/s")]
+
+
+@dataclass(frozen=True)
+class Cloak(Tech):
+    strength: float                     # against a sensor's (cloak.odds)
+    draw: float                         # PU/s while the ship is hidden
+    BOOST: ClassVar = {StatId.CLOAK: (("strength",), False)}
+
+    def lines(self):
+        return [("Cloak", f"strength {self.strength:.0f}"), ("Draw", f"{self.draw:.1f} PU/s")]
 
 
 @dataclass(frozen=True)
@@ -353,6 +429,7 @@ class Mount(Tech):
     family: int
     arc: float                          # deg off its section's facing
     fire: Callable                      # (sim, ship, weapon, salvo=False) -> bool
+    BRANCH: ClassVar = COMBAT
 
     @property
     def energy_weapon(self) -> bool:
@@ -456,7 +533,7 @@ class Munition:
         return self if k == 1.0 else _faster(self, k)
 
     def lines(self):
-        return [("Warhead", f"{self.kinetic:.0f} kin, {self.explosive:.0f} exp"),
+        return [("Warhead", f"{self.kinetic:.0f} kin {self.explosive:.0f} exp"),
                 ("Speed", f"{self.max_speed:.0f} m/s"),
                 ("Guidance", f"{self.turn:.0f} deg/s" if self.guided else "none"),
                 ("Lock", _fmt_m(self.lock_range) if self.guided else "-")]
@@ -468,8 +545,18 @@ def _faster(m: Munition, k: float) -> Munition:
                                max_speed=m.max_speed * k, turn=m.turn * k)
 
 
-__all__ = ["ArmorPlate", "Bridge", "Capacitor", "Drive", "ENERGY_FAMILIES", "Emitter",
+@functools.lru_cache(maxsize=512)
+def aimed(t, k: float):
+    """An Emitter or a Munition whose ship's sensors have it reach (or lock)
+    `k` x as far."""
+    if isinstance(t, Munition):
+        return dataclasses.replace(t, lock_range=t.lock_range * k)
+    return dataclasses.replace(t, full=t.full * k, range=t.range * k)
+
+
+__all__ = ["ArmorPlate", "AutoRepair", "AIM_MAX", "aimed", "Bridge", "Capacitor", "Cloak", "POINT_STATS", "Drive", "ENERGY_FAMILIES", "Emitter",
            "FAMILY_NAMES", "Family", "Fit", "Generator", "Hold", "Launcher", "Munition",
            "PROJECTILE_FAMILIES", "Radiator", "Rcs", "STATS", "Sensor", "Shield", "StatId",
            "StatSpec", "Tech", "Mount", "boosted", "upgrade_cost", "upgrade_seconds", "max_level",
+           "level_limit", "ADVANCED_RANKS", "LEVELS_PER_RANK", "DEFENSE", "COMBAT",
            "SHIP_MAX_UPGRADE_LEVELS", "BASE_MAX_UPGRADE_LEVELS"]

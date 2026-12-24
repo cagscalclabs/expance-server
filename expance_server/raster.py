@@ -25,7 +25,7 @@ import numpy as np
 from PIL import Image
 
 from . import accel
-from .protocol import ART_BASE, MAX_SPRITE_DIM, NUM_COLORS, SPRITE_COLORS, VIEW_H, VIEW_W
+from .protocol import ART_BASE, GLOW_COLORS, MAX_SPRITE_DIM, NUM_COLORS, SPRITE_COLORS, VIEW_H, VIEW_W
 
 BACKENDS = ("auto", "gpu", "numba", "numpy")
 _want = "numpy"            # what use() asked for
@@ -106,7 +106,8 @@ class Palette:
 
 @lru_cache(maxsize=16)
 def _lut(art_bytes: bytes) -> np.ndarray:
-    """RGB (5 bits per channel) -> nearest art palette index."""
+    """RGB (5 bits per channel) -> nearest art palette index, of those that
+    are not the client's for the glow (protocol.GLOW_COLORS)."""
     art = np.frombuffer(art_bytes, np.uint8).reshape(-1, 3).astype(np.int32)
     lv = (np.arange(32, dtype=np.int32) * 255 + 15) // 31
     r, g, b = np.meshgrid(lv, lv, lv, indexing="ij")
@@ -117,6 +118,7 @@ def _lut(art_bytes: bytes) -> np.ndarray:
     # during start-up, in every process (distances fit int32: < 2^20)
     for i in range(0, len(rgb), 512):
         d = (((rgb[i:i + 512, None, :] - art[None]) ** 2) * w).sum(-1)
+        d[:, [c - ART_BASE for c in GLOW_COLORS]] = 1 << 30
         out[i:i + 512] = np.argmin(d, axis=1) + ART_BASE
     return out
 

@@ -24,8 +24,7 @@ dependencies). It is exposed to the internet, so it is strict:
 * Form posts are rate limited per IP, and the notices file is capped.
 * Chat posts (the World Map page's chat box, see chat.py) need the
   X-Expance-Chat header, which a page on another site cannot send without
-  a CORS preflight this server never answers; they are rate limited per IP
-  and in total.
+  a CORS preflight this server never answers; webchat.py limits them.
 
 Submissions are appended to ``{data_dir}/notices.jsonl`` for the operator to
 review (and act on with ``python -m expance_server.policy``).
@@ -34,6 +33,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import ipaddress
 import json
 import logging
 import secrets
@@ -61,9 +61,6 @@ MAX_TRACKED_IPS = 4096
 MAX_NOTICES_BYTES = 8 * 1024 * 1024
 MAX_FIELD = 4000
 MAX_SHORT = 200
-CHAT_FAST = (1, 3.0)          # chat posts per IP: one every 3 s ...
-CHAT_SLOW = (20, 600.0)       # ... and 20 in 10 minutes
-CHAT_ALL = (40, 60.0)         # all chat posts together: 40 a minute
 CHAT_HEADER = "x-expance-chat"
 
 MEDIA = "https://cagscalclabs.net"   # gameplay recordings shown on the home page
@@ -318,7 +315,8 @@ class Site:
                  clock: Callable[[], float] = time.monotonic,
                  world_map: Callable[[], bytes] | None = None,
                  films=None,
-                 chat_post: Callable[[str, str], str] | None = None,
+                 chat_post: Callable[[str, str], tuple[int, dict]] | None = None,
+                 chat_name: Callable[[str], str] | None = None,
                  chat_feed: Callable[[int], bytes] | None = None,
                  gallery: Callable[[], list[tuple[str, str]]] | None = None) -> None:
         self.info = info
@@ -327,11 +325,9 @@ class Site:
         self.status = status or (lambda: {})
         self.world_map = world_map
         self.limiter = RateLimiter(POSTS_PER_WINDOW, POST_WINDOW, clock)
-        self.chat_post, self.chat_feed = chat_post, chat_feed
+        self.chat_post, self.chat_feed, self.chat_name = chat_post, chat_feed, chat_name
         self.gallery = gallery        # -> [(image URL, title)] from imgs.json (gallery.py)
         self._home: tuple[list, bytes] | None = None     # the last home page built from it
-        self.chat_limits = [RateLimiter(*CHAT_FAST, clock), RateLimiter(*CHAT_SLOW, clock)]
-        self.chat_total = RateLimiter(*CHAT_ALL, clock)
         self.memory_notices: list[dict] = []          # without a data dir (tests, dev)
         self.files = load_site(info)
 
@@ -406,18 +402,23 @@ Not affiliated with Texas Instruments.</small></p></section></div></main></body>
     # ---- chat (chat.py)
     def chat_json(self, req: Request) -> Response:
         """The pilots' latest lines: ?after=<the last id seen>; or
-        ?history=1, everything said lately (pilots' and the website's)."""
+        ?history=1, everything said lately (pilots' and the website's); or
+        ?me=1, the name this visitor's lines carry."""
         if self.chat_feed is None:
             raise HttpError(404, "no chat on this server")
         q = urllib.parse.parse_qs(req.query)
         if q.get("history", ["0"])[0] == "1":
             return Response(200, self.chat_feed(0, True), "application/json")
+        if q.get("me", ["0"])[0] == "1" and self.chat_name is not None:
+            return Response(200, json.dumps({"as": self.chat_name(req.ip)}).encode(),
+                            "application/json")
         after = q.get("after", ["0"])[0]
         after = int(after) if after.isdigit() and len(after) < 10 else 0
         return Response(200, self.chat_feed(after), "application/json")
 
     def chat(self, req: Request) -> Response:
-        """POST text=...: a line from the website to every pilot, as WEB."""
+        """POST text=...: a line from the website to every pilot, or a command
+        (webchat.py)."""
         def answer(status: int, **body) -> Response:
             return Response(status, json.dumps(body).encode(), "application/json")
         if self.chat_post is None:
@@ -436,14 +437,8 @@ Not affiliated with Texas Instruments.</small></p></section></div></main></body>
         text = form.get("text", [""])[0][:MAX_SHORT]
         if not text.strip():
             return answer(400, ok=False, error="Type a message first.")
-        if not all([lim.allow(req.ip) for lim in self.chat_limits]):
-            return answer(429, ok=False, error="Easy there: one message every few seconds.")
-        if not self.chat_total.allow("*"):
-            return answer(429, ok=False, error="Chat is busy. Try again in a minute.")
-        sent = self.chat_post(text, req.ip)
-        if not sent:
-            return answer(400, ok=False, error="Plain letters, digits and punctuation only.")
-        return answer(200, ok=True, text=sent)
+        status, body = self.chat_post(text, req.ip)
+        return answer(status, **body)
 
     # ---- battle films (battles.py)
     def battles_json(self, req: Request) -> Response:
@@ -638,9 +633,41 @@ async def read_request(reader: asyncio.StreamReader, ip: str) -> Request:
     return Request(method, path, split.query, headers, body, ip)
 
 
+def parse_proxies(text: str) -> tuple:
+    """--trusted-proxies: networks, and "private" as itself."""
+    return tuple(x if x == "private" else ipaddress.ip_network(x, strict=False)
+                 for x in text.replace(",", " ").split())
+
+
+def _address(text: str):
+    try:
+        a = ipaddress.ip_address(text)
+    except ValueError:
+        return None
+    return getattr(a, "ipv4_mapped", None) or a
+
+
+def visitor(peer: str, headers: dict[str, str], proxies: tuple) -> str:
+    """The visitor's address: the peer's, or what a trusted proxy says in
+    X-Real-IP (from anyone else that header is only a claim)."""
+    a, real = _address(peer), _address(headers.get("x-real-ip", ""))
+    if a is None or real is None:
+        return peer
+    return str(real) if any(a.is_private if p == "private" else a in p for p in proxies) else peer
+
+
+
+def _unheard(peer: str, headers: dict[str, str]) -> bool:
+    """Does what looks like our own proxy name a visitor nobody listens to?"""
+    a, real = _address(peer), _address(headers.get("x-real-ip", ""))
+    return a is not None and a.is_private and real is not None and real != a
+
+
 class WebServer:
-    def __init__(self, site: Site) -> None:
+    def __init__(self, site: Site, proxies: tuple = ()) -> None:
         self.site = site
+        self.proxies = proxies               # whose X-Real-IP is believed (visitor)
+        self.told = False                    # logged that a proxy is not trusted
         self.server: asyncio.base_events.Server | None = None
         self.active = 0
 
@@ -683,6 +710,12 @@ class WebServer:
         try:
             try:
                 req = await asyncio.wait_for(read_request(reader, ip), REQUEST_TIMEOUT)
+                req.ip = visitor(ip, req.headers, self.proxies)
+                if not self.told and req.ip == ip and _unheard(ip, req.headers):
+                    self.told = True
+                    log.warning("a proxy at %s names its visitors (X-Real-IP) but is not trusted, "
+                                "so they all count as one: set EXPANCE_TRUSTED_PROXIES=private "
+                                "(or its address)", ip)
                 head_only = req.method == "HEAD"
                 resp = self.site.handle(req)
             except HttpError as e:
