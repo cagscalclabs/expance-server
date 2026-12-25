@@ -146,6 +146,7 @@ G = PH.G                          # m^3 / (kg s^2)
 ROCKY_DENSITY = PH.ROCKY_DENSITY  # kg/m^3 (Earth-like)
 GAS_DENSITY = PH.GAS_DENSITY      # kg/m^3 (Jupiter-like)
 GAS_GIANT_R = PH.GAS_GIANT_R      # m: planets bigger than this are gas giants
+SITE_TICKS = ticks(10)            # after leaving orbit [y=] opens the station screen for so long
 ORBIT_RANGE = 6.0                 # planet radii from the centre (high orbit is 3)
 ORBIT_FLOOR = 1.02                # planet radii: no closer (about 130 km up on Earth)
 RESPAWN_TICKS = ticks(3.0)
@@ -521,6 +522,7 @@ class Ship:
     third_person: bool = True
     docked: int | None = None
     orbit: Orbit | None = None
+    left_orbit: int = -10_000   # tick [y=] last took it out of orbit
     ref: int = -2           # the body it moves with (Sim.frame_at; -1: the sector, -2: not placed yet)
     fall: V.Vec = V.ZERO    # m/s it has been pulled off its course (a pull the drive cannot hold)
     g: V.Vec = V.ZERO       # the pull on it last step (m/s^2; zero in warp)
@@ -2583,7 +2585,10 @@ class Sim:
             self.send(s.id, PN.space_panel(self, s))
             return
         if s.orbit is not None:
-            self._leave_orbit(s, "Leaving orbit.")
+            own = self.book.of_owner(s.name)
+            self._leave_orbit(s, "Leaving orbit." if own is not None and own.done_at else
+                              "Leaving orbit. [y=] now: your station.")
+            s.left_orbit = self.ticks
             return
         if s.warp:
             return say("Drop out of warp first.")
@@ -2597,6 +2602,14 @@ class Sim:
                     s.dock_req = idx
                     return say("Docking: slowing down.")
                 return self._dock(s, idx)
+        own = self.book.of_owner(s.name)
+        site = self.ships.get(own.ship) if own is not None and not own.complete(self.book.now()) else None
+        if site is not None and self.dist(s, site) <= SN.STATION_NEAR \
+                or self.ticks - s.left_orbit <= SITE_TICKS:
+            # their building site wants steel; or by a planet, where [y=] is for
+            # orbit, just out of it: this is how a station is founded there
+            self.send(s.id, PN.space_panel(self, s))
+            return
         st = self._station_in_range(s)
         if st is not None:
             ok, why = self._may_dock(s, st)
@@ -3159,7 +3172,8 @@ class Sim:
             vt = self._target_speed(s)
             frac = 0.0 if vt <= 0 and s.speed < 1.0 else \
                 ENGINE_IDLE + (1 - ENGINE_IDLE) * min(1.0, max(vt, 0.0) / rating if rating else 0)
-        req[System.ENGINES] = drive * frac
+        req[System.ENGINES] = drive * frac if s.kind != STARBASE else \
+            SN.HOLD_DRAW * len(h.working(PartId.FUSION_DRIVE))        # (holding it against a pull)
         fmax = s.facet_max()
         emitters = [m for pid in SHIELDS for m in h.by_part.get(pid, ()) if m.hp > 0]
         # an emitter draws in full while its facet charges, else just holds it
@@ -4057,7 +4071,9 @@ class Sim:
                 if s.warp:
                     self._drop_warp(s, WarpDrop.AUTOPILOT)
                 self.send(s.id, P.Event(EventKind.COURSE_COMPLETE, c.body, 0))
-                self.send(s.id, P.Msg(Channel.SYSTEM, "Autopilot: arrived. [y=] dock."
+                stn = self.station_ships.get(t.id)
+                self.send(s.id, P.Msg(Channel.SYSTEM, "Autopilot: arrived. [y=] deliver steel."
+                                      if stn is not None and not stn.done_at else "Autopilot: arrived. [y=] dock."
                                       if t.kind == STARBASE else f"Intercept: {t.name} in range."))
                 return
         if not c.ship and c.body != 0xFF:          # the body has moved on: so does the goal
@@ -5203,6 +5219,9 @@ class Sim:
         """Does a round go off at o? Not at its own side."""
         if o.spar and o.spar == r.owner:
             return True
+        if r.faction == STARBASE:            # a station's: only at those it fights
+            own = self.ships.get(r.owner)
+            return o.id == r.target if own is None else self._hostile_to(own, o)
         if not (r.side or o.ally):
             return self._hostile_kind(r.faction, o)
         ours, theirs = r.side or (r.owner if r.faction == PLAYER else 0), TY.side(o)

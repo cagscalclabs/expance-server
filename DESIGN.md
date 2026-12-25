@@ -631,19 +631,28 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
 - **Founding**: [y=] in empty space opens the station screen; "Found a
   station here" (a name, up to 12 characters) costs **50,000 cr** and puts a
   construction site 3 km ahead. The site must be 100 km from any other
-  station, out of an asteroid field's core, and where
-  the pull is at most 2 m/s² (Earth: beyond about 14,000 km). One station a
-  pilot.
-- **Near a star** a finished station takes starlight as ships do, for good. It
-  must carry `HEAT_MARGIN` (1.25) times that heat with radiators (8 heat/s
-  each) and what the hull sheds itself (3), so it is founded with up to
-  three, in its first slots, their price and steel (600 cr each) added to
-  the 50,000. By the Sun: 1 from about 76 ls in, 2 from about 39 ls, and
-  gravity ends it at about 27 ls. Around brighter stars the heat does ("Too
-  hot here, even with radiators"). A radiator it can't spare is not detached
-  or downgraded. Without any, a hull spreads and sheds up to about 18 heat/s,
-  so by the Sun it only runs warm (a fight then overheats it sooner); by a
-  brighter star it burns. Its friends hear of it at 60 heat.
+  station and off any surface. One station a pilot.
+- **Harsh places** (`site_needs`): a finished station feels where it stands,
+  for good. It is founded with the modules that takes, in slots of its own;
+  the price has them, the slots past the fourth and all their steel. At most
+  seven (`MAX_KIT`), else the place is refused.
+
+  | Place | What it does | Needs |
+  |---|---|---|
+  | Near a star | heats the side facing it, as a ship | radiators (8 heat/s each) for 1.25 x the heat, less the 3 a hull sheds |
+  | A pull over 2 m/s² (low over a planet, by a star or black hole) | strains the frame: 2 structure/s in every section per m/s² not held | fusion drives: 4.5 MN on 2,500 t holds 1.8 m/s² each, at 1 PU/s |
+  | An asteroid field's core | a rock every 30 s or so, 10-40 kinetic (a dust cloud: 60 s, 2-8) | 3 armor plates (dust: 1) |
+  | Void space | its guns can't aim: with one array half the time, with none never | 2 sensor arrays |
+
+  By the Sun: 1 radiator from 76 ls in, 2 from 39, a drive too from 27, and
+  nothing stands closer than about 15 ls. Over Earth: 1 drive at 2 radii, 4 just
+  above the air. What a place calls for can't be detached (or, a radiator,
+  downgraded). Shot away, it is missed until the crew has mended it (30 s
+  after the last hit), so a harsh place makes a siege quicker. Friends hear
+  of it once. Fusion drives take no upgrades here.
+- **[y=] by a planet** orbits; pressed again it leaves orbit, and within 10 s
+  after that it opens the station screen. Within 20 km of the pilot's own
+  unfinished site it always does.
 - **Building**: the site shows in space (contacts, the view) but not on the
   chart, the World Map or the waypoint list. The owner brings **250 steel
   plates** (24.5 t: three loads of a cargo hold) and delivers them from
@@ -657,13 +666,21 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
   steel to it; slots, modules and upgrades are paid from the pool and its
   stores, never from the pilot.
 - **Modules**: 4 slots to start, up to 12 (the k-th bought costs 8,000 cr ×
-  k and 20 steel × k). Modules are generators, shields, energy weapons,
-  sensors, capacitors, radiators, armour and cargo holds (no drives or
-  launchers), each its part's price in credits and its build plates in
+  k and 20 steel × k). Modules are generators, shields, every ship weapon,
+  sensors, capacitors, radiators, armour and cargo holds and
+  fusion drives (to hold it, not to travel), each its part's price in credits and its build plates in
   steel. Every upgradeable stat of a module takes **10 levels** (the part's
   factor per level, the same as on a ship; each level costs 35 % of the
   part's price × the level). A station needs a generator: the last one
   cannot be detached.
+- **Its weapons** do 1.5 times their damage aboard a ship (`STATION_MIGHT`).
+  Launchers load from the station's stock, homing rounds first, and turn onto
+  the target; their rounds go off only at those the station fights. A
+  blueprint weapon (the solar pulse) is offered to pilots who may build it.
+- **Power** comes only from its generators: the first is free, and none need
+  gas.
+- **An unfinished site** is on no chart. Its owner has a green mark on it in
+  the view, and [y=] in space has "Fly to" it, from any distance.
 - **Who may**: members give, buy slots, fit and upgrade. Only the owner
   downgrades (half the level's cost back), detaches (half the module's
   price and its levels' back), edits the members and renames it.
@@ -681,7 +698,7 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
   Lancer needs about four minutes to destroy a bare one, four Lancers
   three, before its shields, emitters and repairs.
 - **Attack**: other pilots may attack a station (PvE worlds too); the Vex
-  leave it alone. Its emitters turn all round onto whoever hit it in the
+  leave it alone. Its weapons turn all round onto whoever hit it in the
   last 60 s and it repairs itself after 30 s unhurt. Its owner and members
   are alerted when it comes under attack (again every 30 s while it lasts)
   and as its hull falls past 75, 50 and 25 %; those not on are told when

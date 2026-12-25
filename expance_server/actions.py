@@ -270,6 +270,7 @@ def launch_round(sim: Sim, s: Ship, section: int, arc: float, mun, name: str = "
     """Send a round out of the mount in `section`. A guided round locks the
     locked target if it is in the arc and lock range, else the nearest
     hostile there; an unguided one flies straight."""
+    from .protocol import ContactKind
     from .sim import Rocket
     target = 0
     if mun.guided:
@@ -286,6 +287,8 @@ def launch_round(sim: Sim, s: Ship, section: int, arc: float, mun, name: str = "
                         best = (d, o.id)
             target = best[1] if best else 0
     axis = mount_axis(s.frame, section)
+    if s.kind == ContactKind.STARBASE and (t := sim.ships.get(target or s.target)) is not None:
+        axis = sim._lead_dir(sim.rel(s, t), V.sub(t.vel, s.vel), mun.max_speed)     # (its tubes turn)
     pos = V.add(sim._muzzle(s, section), V.mul(axis, s.radius * 0.5 + 4))
     wake = WK.field_of(sim, s)
     base = s.seen_vel if wake else s.vel

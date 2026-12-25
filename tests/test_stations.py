@@ -68,6 +68,14 @@ def row_of(sim, pid, text):
 
 def found(sim, pid, s, name="Kestrel"):
     sim.action(pid, Action.DOCK_ORBIT)
+    if s.orbit is not None:                      # by a planet: into orbit, out, and again
+        at = s.pos
+        sim.drain(pid)
+        sim.action(pid, Action.DOCK_ORBIT)
+        assert s.orbit is None and any("[y=] now" in m.text for m in sim.drain(pid) if isinstance(m, P.Msg))
+        s.vel = V.ZERO
+        sim.action(pid, Action.DOCK_ORBIT)
+        assert V.dist(at, s.pos) < 1.0
     (p,) = [m for m in sim.drain(pid) if isinstance(m, P.Panel)]
     assert p.panel == PanelId.SPACE and p.flags & P.PANEL_SHOW
     p = key(sim, pid, PanelId.SPACE, PanelKey.TEXT, 0, text=name)
@@ -165,7 +173,7 @@ def test_a_station_near_the_sun_comes_with_its_radiators_and_lasts(world, ls, ra
         SN.step(world, ship)
         ship.hull.step_heat(ship.eff(P.System.COOLING), world.dt)
         world.ticks += world.n
-    assert max(x.heat for x in ship.hull.sections) < 5.0 and ship.hull.integrity == 1.0 and not st.hot
+    assert max(x.heat for x in ship.hull.sections) < 5.0 and ship.hull.integrity == 1.0 and not st.trouble
     if radiators:
         assert SN.needs(world, st, 1) and not SN.needs(world, st, 0)
         st.modules.append([int(SH.PartId.RADIATOR), {}])
@@ -175,8 +183,8 @@ def test_a_station_near_the_sun_comes_with_its_radiators_and_lasts(world, ls, ra
 def test_by_a_brighter_star_it_burns_without_them(world, monkeypatch):
     pid, s = pilot(world)
     by_the_sun(world, s, 28)
-    monkeypatch.setattr(S, "HEAT_FLUX_K", 12.0)
-    assert "Too hot" in PN.site_problem(world, s)               # more than three can carry
+    monkeypatch.setattr(S, "HEAT_FLUX_K", 30.0)
+    assert "Too hot" in PN.site_problem(world, s)               # more than MAX_KIT can carry
     monkeypatch.setattr(S, "HEAT_FLUX_K", 9.3)
     assert PN.site_problem(world, s) == ""
     st = found(world, pid, s)
@@ -198,7 +206,7 @@ def test_by_a_brighter_star_it_burns_without_them(world, monkeypatch):
     assert any("destroyed by the heat" in x for x in texts)
 
 
-@pytest.mark.parametrize("where,why", [("waypoint", "Too near"), ("sun", "hot"),
+@pytest.mark.parametrize("where,why", [("waypoint", "Too near"), ("sun", "Gravity"),
                                        ("credits", "costs")])
 def test_a_site_is_refused_where_it_cannot_stand(world, where, why):
     pid, s = pilot(world, credits=10 if where == "credits" else 200_000)
@@ -266,9 +274,8 @@ def test_owner_and_members_dock_and_others_are_refused(world, clock):
     pid, s = pilot(world)
     out_in_space(world, s)
     st = found(world, pid, s)
-    dock_at(world, pid, s, st)
-    assert s.docked is None and any("under construction" in m.text for m in world.drain(pid)
-                                    if isinstance(m, P.Msg))
+    dock_at(world, pid, s, st)                                # its owner: the screen to deliver steel at
+    assert s.docked is None and any(isinstance(m, P.Panel) for m in world.drain(pid))
     finish(world, clock, pid, s, st)
     dock_at(world, pid, s, st)
     assert s.docked == len(world.galaxy.sector(s.sx, s.sy).bodies) and s.berth == st.id
@@ -829,3 +836,279 @@ def test_menu_texts_fit_the_calculators_screen(world, clock):
     dock_at(world, pid, s, stn)
     stn.credits, stn.members = 1_500_000, ["Bartholomew1"]
     walk(3)
+
+
+# ---- its weapons, and finding the site again ------------------------------------------------
+
+def armed(world, clock, *parts, stock=None):
+    """A finished station with these parts and Bob 3 km off, whom it takes for an enemy."""
+    pid, s = pilot(world)
+    out_in_space(world, s)
+    st = found(world, pid, s)
+    finish(world, clock, pid, s, st)
+    st.modules += [[int(p), {}] for p in parts]
+    st.stock.update(stock or {})
+    SN.refit(world, st)
+    o = world.ships[st.ship]
+    foe, t = pilot(world, "Bob")
+    out_in_space(world, t)
+    t.pos = V.add(o.pos, (0.0, 3000.0, 0.0))
+    s.pos = V.add(o.pos, (0.0, 1500.0, 0.0))                 # the owner, right in the line of fire
+    s.ref = t.ref = o.ref
+    st.foes[foe] = world.ticks
+    return st, o, s, t
+
+
+@pytest.mark.parametrize("part,item", [(PartId.ROCKET_POD, ItemId.ROCKET), (PartId.DART_RACK, ItemId.DART),
+                                       (PartId.TORPEDO_TUBE, ItemId.HEAVY_TORPEDO)])
+def test_a_stations_launchers_fire_from_its_stock_at_its_enemies_only(world, clock, part, item):
+    st, o, s, t = armed(world, clock, part, stock={int(item): 3})
+    w = o.weapons[0]
+    w.mag = 0
+    hits = []
+    real = world.damage
+    world.damage = lambda target, *a, **k: (hits.append((target.id, a[2])), real(target, *a, **k))[1]
+    for _ in range(S.CK.ticks(70)):
+        st.foes[t.id] = world.ticks
+        world.step()
+        if not st.stock and not world.rockets:
+            break
+    assert w.munition == item and not st.stock
+    assert (t.id, o.id) in hits and s.id not in [h[0] for h in hits]
+    assert not o.hull.volatile
+
+
+def test_a_module_change_does_not_fill_the_launchers(world, clock):
+    st, o, s, t = armed(world, clock, PartId.ROCKET_POD, PartId.DART_RACK)
+    for w in o.weapons:
+        w.mag = 1
+    st.modules.append([int(PartId.ARMOR), {}])
+    SN.refit(world, st)
+    assert [w.mag for w in o.weapons] == [1, 1]
+
+
+def test_its_weapons_are_stronger_than_a_ships(world, clock):
+    st, o, s, t = armed(world, clock, PartId.LASER)
+    assert o.might == SN.STATION_MIGHT > 1.0
+    got = []
+    t.hull.apply = lambda sec, dmg, real=t.hull.apply: (got.append(dmg.total), real(sec, dmg))[1]
+    t.shield = 0.0
+    world.damage(t, (1.0, 0.0, 0.0), Damage(thermal=10.0), o.id)
+    assert got == [pytest.approx(10.0 * SN.STATION_MIGHT)]
+
+
+def test_a_station_fits_any_ship_weapon_and_blueprint_ones_for_who_has_them(world, clock):
+    st, o, s, t = armed(world, clock)
+    assert set(SH.WEAPON_PARTS) <= set(SN.STATION_PARTS)
+    dock_at(world, s.id, s, st)
+    kinds = lambda: {r.act[1] for r in PN._rows_station(world, s.id, s, world.players[s.id].ui)    # noqa: E731
+                     if r.act[:1] == ("fit",)}
+    open_station(world, s.id, 2)
+    assert set(SH.WEAPON_PARTS) - kinds() == {PartId.SOLAR_PULSE}
+    world.players[s.id].unlocked.add(PartId.SOLAR_PULSE)
+    assert PartId.SOLAR_PULSE in kinds()
+
+
+def test_the_owner_finds_an_unfinished_site_again(world, clock):
+    pid, s = pilot(world)
+    out_in_space(world, s)
+    st = found(world, pid, s)
+    o = world.ships[st.ship]
+    s.pos = V.add(o.pos, (0.0, 3e10, 0.0))                   # far beyond any sensor
+    s.ref = world.frame_at(s.sx, s.sy, s.pos)
+    world.step()
+    for _ in range(S.CK.ticks(1)):
+        world.step()
+    assert [a.ship for _, a in world.aims[pid]][-1] == o.id
+    assert any(abs(V.length(r) - world.dist(s, o)) < 1e6 for _, r, _ in world.guide.marks(s))
+    p = key(world, pid, PanelId.SPACE, PanelKey.OPEN)
+    assert p.rows[0].cells.startswith("Fly to Kestrel")
+    key(world, pid, PanelId.SPACE, PanelKey.ENTER, 0)
+    assert s.course is not None and s.course.ship == o.id
+    for _ in range(S.CK.ticks(1500)):
+        world.step()
+        if s.course is None:
+            break
+    assert world.dist(s, o) < SN.STATION_NEAR
+    assert any("deliver steel" in m.text for m in world.drain(pid) if isinstance(m, P.Msg))
+    world.action(pid, Action.DOCK_ORBIT)                     # and there [y=] does
+    (p,) = [m for m in world.drain(pid) if isinstance(m, P.Panel)]
+    assert p.panel == PanelId.SPACE and p.rows[0].cells.startswith("Deliver steel")
+    other, _ = pilot(world, "Bob")                           # nobody else is told
+    for _ in range(S.CK.ticks(2)):
+        world.step()
+    assert all(a.ship != o.id for _, a in world.aims[other])
+    s.cargo[ItemId.STEEL] = SN.STATION_STEEL                 # finished: it is on the chart instead
+    key(world, pid, PanelId.SPACE, PanelKey.ENTER, 0)
+    clock.t = st.done_at + 1
+    for _ in range(S.CK.ticks(2)):
+        world.step()
+    assert all(a.ship != o.id for _, a in world.aims[pid])
+
+
+@pytest.mark.parametrize("by", ["Earth", "Sun"])
+def test_a_site_survives_a_restart_where_it_was(tmp_path, clock, by):
+    """Its steel, its clock, and its place by a planet that has moved on meanwhile."""
+    from expance_server.galaxy import ALPHA_EPOCH_UNIX
+    path, down = tmp_path / "stations.json", 3600
+
+    def start(at):
+        w = S.Sim(Galaxy(7470, "alpha", at), stations=SN.StationBook(path, clock))
+        info = w.galaxy.sector(*HOME)
+        i = next(i for i, b in enumerate(info.bodies) if b.name == by)
+        return w, lambda: w.body_pos(info, i)
+    w, body = start(ALPHA_EPOCH_UNIX)
+    pid, s = pilot(w)
+    out_in_space(w, s)
+    s.pos = V.add(body(), (0.0, 4e7 if by == "Earth" else 72 * LS, 0.0))
+    s.ref = w.frame_at(s.sx, s.sy, s.pos)
+    st = found(w, pid, s)
+    s.cargo[ItemId.STEEL] = 100
+    key(w, pid, PanelId.SPACE, PanelKey.ENTER, 0)
+    for _ in range(S.CK.ticks(2)):
+        w.step()
+    was = V.sub(w.ships[st.ship].pos, body())
+    SN.save_hulls(w)
+    w.book.save()
+    w, body = start(ALPHA_EPOCH_UNIX + down)
+    st = w.book.of_owner("Ann")
+    assert st.built == 100 and not st.done_at
+    assert V.dist(V.sub(w.ships[st.ship].pos, body()), was) < 5e4       # (the 2 s the first world ran)
+    st.built = SN.STATION_STEEL                                # finishing goes on while it is down
+    st.done_at = clock.t + SN.STATION_BUILD_S
+    w.book.save(force=True)
+    clock.t += SN.STATION_BUILD_S + 1
+    w, _ = start(ALPHA_EPOCH_UNIX + 2 * down)
+    for _ in range(S.CK.ticks(2)):
+        w.step()
+    assert w.book.of_owner("Ann").opened
+
+
+# ---- harsh places (site_needs) ----------------------------------------------------------------
+
+def solar(clock, rings=0):
+    from expance_server.galaxy import ALPHA_EPOCH_UNIX
+    sim = S.Sim(Galaxy(7470, "alpha", ALPHA_EPOCH_UNIX, rings), stations=SN.StationBook(None, clock), seed=5)
+    return sim
+
+
+def place(sim, s, where):
+    """The pilot's ship where a station founded ahead of it stands at `where`."""
+    from expance_server.galaxy import VOID
+    out_in_space(sim, s)
+    info = sim.galaxy.sector(*HOME)
+    if where == "void":
+        s.sx, s.sy = next((x, y) for x in range(HOME[0] - 1, HOME[0] + 2) for y in range(HOME[1] - 1, HOME[1] + 2)
+                          if sim.galaxy.valid(x, y) and sim.galaxy.sector(x, y).env == VOID)
+        s.pos = (3e11, 1e11, 0.0)
+    else:
+        name, k = where
+        i = next(i for i, b in enumerate(info.bodies) if b.name == name)
+        s.pos = V.add(sim.body_pos(info, i), (-SN.STATION_DEPLOY, 0.0, k * info.bodies[i].radius))
+    s.ref = sim.frame_at(s.sx, s.sy, s.pos)
+
+
+HARSH = [(("Earth", 1.06), {PartId.FUSION_DRIVE: 4}), (("Jupiter", 2.0), {PartId.FUSION_DRIVE: 3}),
+         (("Main belt", 0.0), {PartId.ARMOR: 3}), (("L4 cloud", 0.0), {PartId.ARMOR: 1}),
+         ("void", {PartId.SENSOR: 2}), (("Sun", 10.0), {PartId.RADIATOR: 3, PartId.FUSION_DRIVE: 1})]
+
+
+@pytest.mark.parametrize("where,needs", HARSH)
+def test_a_station_in_a_harsh_place_comes_with_what_it_takes_and_lasts(clock, where, needs):
+    sim = solar(clock, 1 if where == "void" else 0)
+    pid, s = pilot(sim, credits=300_000)
+    place(sim, s, where)
+    assert PN.site_problem(sim, s) == "" and PN.site_kit(sim, s) == needs
+    row = PN._rows_space(sim, s, sim.players[pid])[0]
+    assert SN.kit_text(needs) in row.detail
+    st = found(sim, pid, s)
+    cost = SN.founding_cost(needs)
+    assert 300_000 - sim.players[pid].credits == cost > SN.STATION_COST
+    st = SN.Station.from_json(json.loads(json.dumps(st.to_json())))       # (what is saved has it too)
+    assert st.kit == sim.book.of_owner("Ann").kit
+    st = sim.book.of_owner("Ann")
+    finish(sim, clock, pid, s, st)
+    n = sum(needs.values())
+    assert sorted(m[0] for m in st.modules[1:]) == sorted(p for p, k in needs.items() for _ in range(k))
+    assert st.slots == max(SN.STATION_SLOTS, n + 1)
+    o = sim.ships[st.ship]
+    at = V.dist(o.pos, sim.where(o.sx, o.sy)[o.ref]) if o.ref >= 0 else 0.0
+    out_in_space(sim, s)                                       # (its owner leaves it to itself)
+    low = 1.0
+    for _ in range(S.CK.ticks(300)):
+        sim.step()
+        low = min(low, o.hull.integrity)
+    assert low > 0.97 and not o.blackout and not st.trouble
+    assert o.ref < 0 or abs(V.dist(o.pos, sim.where(o.sx, o.sy)[o.ref]) - at) < 1000.0
+    for k in range(1, n + 1):
+        assert SN.needs(sim, st, k)
+    st.slots = 12
+    st.modules.append([int(next(iter(needs))), {}])
+    assert not SN.needs(sim, st, n + 1)                        # one to spare
+
+
+@pytest.mark.parametrize("where,why", [(("Jupiter", 1.1), "Gravity"), (("Sun", 4.0), "Gravity"),
+                                       (("Earth", 1.0), "Inside")])
+def test_some_places_are_too_harsh_for_any(clock, where, why):
+    sim = solar(clock)
+    pid, s = pilot(sim, credits=9_000_000)
+    place(sim, s, where)
+    assert why in PN.site_problem(sim, s)
+    PN._rows_space(sim, s, sim.players[pid])
+
+
+def test_without_its_drives_it_sinks_until_they_are_mended(clock):
+    sim = solar(clock)
+    pid, s = pilot(sim, credits=300_000)
+    place(sim, s, ("Earth", 1.06))
+    st = found(sim, pid, s)
+    finish(sim, clock, pid, s, st)
+    o = sim.ships[st.ship]
+    dock_at(sim, pid, s, st)
+    sim.drain(pid)
+    mend = o.hull.repair_step
+    o.hull.repair_step = lambda *a, **k: None                   # (under fire)
+    for m in o.hull.by_part[PartId.FUSION_DRIVE]:
+        m.hp = 0.0
+    for _ in range(S.CK.ticks(60)):
+        sim.step()
+    assert 0.5 < o.hull.integrity < 0.95 and "pull" in st.trouble
+    assert sum("sinking" in m.text for m in sim.drain(pid) if isinstance(m, P.Msg)) == 1
+    o.hull.repair_step = mend
+    for _ in range(S.CK.ticks(120)):
+        sim.step()
+    assert o.hull.integrity == 1.0 and not st.trouble
+    o.hull.repair_step = lambda *a, **k: None
+    for m in o.hull.by_part[PartId.FUSION_DRIVE]:
+        m.hp = 0.0
+    for _ in range(S.CK.ticks(1800)):
+        sim.step()
+        if sim.book.of_owner("Ann") is None:
+            break
+    assert any("destroyed by gravity" in m.text for m in sim.drain(pid) if isinstance(m, P.Msg))
+
+
+def test_in_the_void_its_guns_need_sensors(clock):
+    sim = solar(clock, 1)
+    pid, s = pilot(sim, credits=300_000)
+    place(sim, s, "void")
+    st = found(sim, pid, s)
+    finish(sim, clock, pid, s, st)
+    o = sim.ships[st.ship]
+
+    def seeing(n):
+        for k, m in enumerate(o.hull.by_part[PartId.SENSOR]):
+            m.hp = m.max_hp if k < n else 0.0
+        got = 0
+        for _ in range(8):
+            sim.ticks += S.CK.TICK_RATE
+            got += not SN._blind(sim, o)
+        return got
+    assert [seeing(n) for n in (0, 1, 2)] == [0, 4, 8]
+
+
+def test_a_stations_drives_do_not_upgrade(world):
+    st = SN.Station(1, "K", "Ann", *HOME, (0.0, 0.0, 0.0), credits=99_999, steel=999)
+    st.add_module(PartId.FUSION_DRIVE)
+    with pytest.raises(SN.StationError):
+        st.upgrade(0, T.StatId.THRUST)

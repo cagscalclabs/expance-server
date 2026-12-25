@@ -46,7 +46,7 @@ from . import protocol as P
 from . import stations as SN
 from . import treaty as TY
 from .protocol import PanelId, PanelKey
-from .ships import (BLUEPRINT_PAY, ITEMS, MODULE_ITEM, PARTS, PRACTICE_ITEM, STATION_MODULES, ItemCat, ItemId,
+from .ships import (BLUEPRINT_PAY, ITEMS, MODULE_ITEM, PARTS, PRACTICE_ITEM, STATION_MODULES, ItemCat, ItemId, buildable,
                     cargo_kg, fit_module)
 from .store import POINTS
 from .tech import STATS
@@ -626,11 +626,11 @@ def _rows_station(sim, pid, s, ui) -> list[Row]:
     ship = sim.ships.get(stn.ship)
     for k, (part, levels) in enumerate(stn.modules):
         pt = PARTS[part]
-        m = ship.hull.modules[k + 1] if ship is not None and k + 1 < len(ship.hull.modules) else None
+        m = ship.hull.module_at(*SN.SITES[k]) if ship is not None and k < len(SN.SITES) else None
         hp = f"{round(100 * m.hp / m.max_hp)}%" if m is not None and m.max_hp else ""
         rows.append(Row(0, f"{pt.name}|{hp}|", ("module", k),
                         f"{pt.blurb}|" + ("[del] detaches it." if owner else "Upgrade its stats below.")))
-        for stat in pt.tech.base_upgrades:
+        for stat in SN.upgrades_of(part):
             lvl = levels.get(stat, 0)
             top = AD.top(st, part, stat, base=True)
             cost = "top" if lvl >= top else _fmt(AD.upgrade_price(st, part, lvl + 1))
@@ -639,8 +639,10 @@ def _rows_station(sim, pid, s, ui) -> list[Row]:
                             "[+] upgrades it from the pool." + ("|[-] takes a level off (half back)."
                                                                if owner else "")))
     if len(stn.modules) < stn.slots:
-        rows.append(Row(HEAD, "Fit a module"))
+        rows.append(Row(HEAD, f"Fit a module|weapons x{SN.STATION_MIGHT:g}"))
         for part in SN.STATION_PARTS:
+            if not buildable(part, sim.builds(pid)):
+                continue
             cr, steel = SN.module_price(part)
             pt = PARTS[part]
             rows.append(Row(0, f"{pt.name}||{_fmt(cr)}+{steel}st", ("fit", part),
@@ -903,7 +905,7 @@ def _keys_station(sim, pid, s, st, ui, row, key, text) -> str:
             if not owner:
                 return "!Only the owner detaches modules."
             if SN.needs(sim, stn, act[1]):
-                return "!It needs that, this close to the star."
+                return "!It could not stand here without that."
             return _changed(sim, stn, stn.detach(act[1]))
         if act[0] == "stat":
             if key == PanelKey.ADD or key == PanelKey.ENTER:
@@ -912,7 +914,7 @@ def _keys_station(sim, pid, s, st, ui, row, key, text) -> str:
                 if not owner:
                     return "!Only the owner downgrades."
                 if SN.needs(sim, stn, act[1], act[2]):
-                    return "!It needs that, this close to the star."
+                    return "!It could not stand here without that."
                 return _changed(sim, stn, stn.downgrade(act[1], act[2]))
             if key == PanelKey.DEL:
                 return "![del] on the module detaches it." if owner else ""
@@ -1016,11 +1018,12 @@ def _rows_space(sim, s, st) -> list[Row]:
     stn = sim.book.of_owner(st.name)
     rows = []
     if stn is None:
-        why, n, cost = site_problem(sim, s), site_radiators(sim, s), _fmt(site_cost(sim, s))
+        why, kit = site_problem(sim, s), site_kit(sim, s)
+        cost = _fmt(SN.founding_cost({} if SN.too_harsh(kit) else kit))
         rows.append(Row(TEXT | (DIM if why else 0),
                         f"Found a station here|{cost} cr", ("found",),
                         (f"!{why}" if why else f"[enter], name it, [enter]: {cost} cr.") +
-                        (f"|{_plural(n, 'radiator')} included. Then {SN.STATION_STEEL} steel." if n else
+                        (f"|{f'With {SN.kit_text(kit)}'[:39]}" if kit and not SN.too_harsh(kit) else
                          f"|Then {SN.STATION_STEEL} steel plates finish it.")))
         return rows
     ship = sim.ships.get(stn.ship)
@@ -1030,6 +1033,7 @@ def _rows_space(sim, s, st) -> list[Row]:
     if stn.complete(now):
         rows.append(Row(DIM, f"{stn.name}: finished|{stn.sx},{stn.sy}", (),
                         "Fly to it on the chart and [y=] to dock."))
+        return rows
     elif stn.done_at:
         left = max(0, round((stn.done_at - now) / 60))
         rows.append(Row(DIM, f"{stn.name}: building|{left} min", (),
@@ -1040,6 +1044,11 @@ def _rows_space(sim, s, st) -> list[Row]:
                         ("[enter] unloads the steel aboard." if near else
                          f"!Within {SN.STATION_NEAR / 1000:.0f} km of {stn.name} to deliver.")
                         + f"|{stn.steel_wanted()} more plates to go."))
+    if not near and ship is not None:            # (it is on no chart until it is finished)
+        from .guide import far
+        away = far(sim.dist(s, ship)) + " away" if (s.sx, s.sy) == (ship.sx, ship.sy) else "another sector"
+        rows.insert(0, Row(GOOD, f"Fly to {stn.name}|{ship.sx},{ship.sy}", ("goto",),
+                           f"[enter] sets the autopilot to your|site: {away}."))
     return rows
 
 
@@ -1055,48 +1064,30 @@ def site_problem(sim, s) -> str:
     if s.warp or s.docked is not None or s.orbit is not None:
         return "Not in warp, orbit or docked."
     site = station_site(s)
-    cost = site_cost(sim, s)
-    if st.credits < cost:
-        return f"It costs {_fmt(cost)} cr."
     info = sim.galaxy.sector(s.sx, s.sy)
     where = sim.where(s.sx, s.sy)
     for i, b in enumerate(info.bodies):
         d = V.dist(site, where[i])
         if b.kind == BodyKind.STATION and d < SN.STATION_MIN_SEP:
             return f"Too near {b.name or 'a Waypoint'}."
-        if b.kind == BodyKind.ASTEROIDS and d < sim.field_core(info, i):
-            return "Inside an asteroid field."
         if d < b.radius * 1.05 and b.kind in (BodyKind.PLANET, BodyKind.STAR,
                                               BodyKind.BLACK_HOLE):
             return "Inside a body."
+    kit = site_kit(sim, s)
+    if why := SN.too_harsh(kit):
+        return why
+    if st.credits < SN.founding_cost(kit):
+        return f"It costs {_fmt(SN.founding_cost(kit))} cr."
     for other in sim.book.in_sector(s.sx, s.sy):
         o = sim.ships.get(other.ship)
         if o is not None and V.dist(site, o.pos) < SN.STATION_MIN_SEP:
             return f"Too near {other.name}."
-    if SN.radiators_for(SN.starlight(sim, s.sx, s.sy, site)) is None:
-        return "Too hot here, even with radiators."
-    probe = _Probe(s.sx, s.sy, site)
-    pull, inside = sim.gravity(probe)
-    if inside is not None or V.length(pull) > SN.STATION_G_MAX:
-        return "Gravity too strong to hold station."
     return ""
 
 
-@dataclass
-class _Probe:
-    sx: int
-    sy: int
-    pos: tuple
-    ref: int = -2
-
-
-def site_radiators(sim, s) -> int:
-    """The radiators a station founded where s is comes with (starlight)."""
-    return SN.radiators_for(SN.starlight(sim, s.sx, s.sy, station_site(s))) or 0
-
-
-def site_cost(sim, s) -> int:
-    return SN.founding_cost(site_radiators(sim, s))
+def site_kit(sim, s) -> dict[int, int]:
+    """The modules a station founded where s is comes with."""
+    return SN.site_needs(sim, s.sx, s.sy, station_site(s))
 
 
 def station_site(s) -> tuple:
@@ -1124,12 +1115,20 @@ def space_op(sim, pid: int, msg: P.PanelOp) -> P.Panel | None:
         name = msg.text.strip()[:SN.NAME_MAX]
         if not name or not P.is_valid_text(name):
             return space_panel(sim, s, "!Name: 1-12 characters.", show=False)
-        st.credits -= site_cost(sim, s)
+        kit = site_kit(sim, s)
+        st.credits -= SN.founding_cost(kit)
         st.credits_dirty = True
         stn = sim.book.found(name, st.name, s.sx, s.sy, station_site(s))
+        SN.fit_kit(stn, kit)
         SN.spawn(sim, stn)
         return space_panel(sim, s, f"{name} founded: bring {SN.STATION_STEEL} steel.",
                            show=False)
+    if act == ("goto",) and msg.key == PanelKey.ENTER:
+        ship = sim.ships.get(sim.book.of_owner(st.name).ship)
+        if ship is None or s.destroyed:
+            return space_panel(sim, s, "!Not now.", show=False)
+        sim.seek(s, ship, SN.STATION_RADIUS + SN.SITE_STOP)
+        return space_panel(sim, s, "Course set.", show=False)
     if act == ("deliver",) and msg.key == PanelKey.ENTER:
         stn = sim.book.of_owner(st.name)
         ship = sim.ships.get(stn.ship) if stn is not None else None

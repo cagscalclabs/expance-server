@@ -314,7 +314,8 @@ class Hull:
         st = self.sections[s]
         st.heat = min(HEAT_MAX, st.heat + amount / self.heat_soak)
 
-    def _structure(self, s: int, amount: float, rep: HitReport, kind: str = "thermal") -> None:
+    def _structure(self, s: int, amount: float, rep: HitReport, kind: str = "thermal",
+                   modules: bool = True) -> None:
         if amount <= 0 or self.dead:
             return
         st = self.sections[s]
@@ -324,7 +325,7 @@ class Hull:
         st.structure = max(0.0, st.structure - take * r)
         rep.structure += amount * r
         overflow = amount - take
-        if take > 0:
+        if take > 0 and modules:
             mods = [m for m in self.in_section(s) if m.online]
             if mods:
                 # Concentrated: one module takes the brunt, the rest a share.
@@ -404,14 +405,15 @@ class Hull:
         return rep
 
 
-    def strain(self, amount: float, kind: str = "kinetic") -> HitReport | None:
+    def strain(self, amount: float, kind: str = "kinetic", modules: bool = True) -> HitReport | None:
         """Structure damage to every section at once (tidal stress: the
-        whole frame is pulled apart). A report if anything was done."""
+        whole frame is pulled apart), and to what is in them (`modules`).
+        A report if anything was done."""
         if amount <= 0 or self.dead:
             return None
         rep = HitReport(0, DK_KINETIC)
         for i in range(NSECT):
-            self._structure(i, amount, rep, kind)
+            self._structure(i, amount, rep, kind, modules)
         self._check_dead(rep)
         return rep
 

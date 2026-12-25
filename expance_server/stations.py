@@ -7,8 +7,8 @@ waypoint list. The owner brings STATION_STEEL steel plates to it; once all
 of them are delivered it takes STATION_BUILD_S to finish (real time, so a
 restart does not lose the work). A finished station:
 
-* takes starlight like a ship: near a star it comes with the radiators that
-  keep it cool, at a higher price;
+* feels where it stands (starlight, gravity, rocks, void space), and comes
+  with the modules that takes, at a higher price (site_needs);
 * is a dock for its owner and the members the owner names (anyone else is
   refused), with refits, storage (see panel.py) and repairs;
 * has STATION_SLOTS module slots (up to STATION_MAX_SLOTS bought), filled
@@ -18,7 +18,8 @@ restart does not lose the work). A finished station:
   and upgrades are paid from it. Modules take BASE_MAX_UPGRADE_LEVELS
   levels in each stat their part upgrades (tech.max_level(base=True)),
   more for a pilot who has unlocked them (advanced.py);
-* fights back: its emitters turn all round onto anyone who attacked it in
+* fights back: its weapons (STATION_MIGHT times as strong as on a ship; its
+  launchers load from the stock) turn all round onto anyone who attacked it in
   the last STATION_FOE_S (other players may attack it; the Vex leave it be).
   Its owner and members hear of an attack (ALERT, and the hull at 75, 50
   and 25 %); those offline are told when they next launch (`notices`);
@@ -41,6 +42,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import tempfile
 import time
@@ -48,7 +50,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .clock import TICK_RATE
-from .ships import (FRAMES, ITEMS, PARTS, Design, FrameId, GENERATORS, ItemCat, ItemId, PartId,
+from .ships import (FRAMES, ITEMS, LAUNCHERS, MUNITIONS, PARTS, WEAPON_PARTS, Design, FrameId, GENERATORS, ItemCat, ItemId, PartId,
                     build_plates)
 from . import advanced as AD
 from . import cloak as CL
@@ -69,15 +71,29 @@ DOWNGRADE_REFUND = 0.5        # a level taken off: this share of what it cost
 STATION_MIN_SEP = 100_000.0   # m from any other station (a Waypoint's or a pilot's)
 STATION_DEPLOY = 3_000.0      # m ahead of the ship it is founded from
 STATION_NEAR = 20_000.0       # m: how close a pilot must be to deliver steel to a site
+SITE_STOP = 300.0             # m beyond its radius: where the autopilot to a site stops
 STATION_G_MAX = 2.0           # m/s^2: the most pull a site may feel (it holds station)
 STATION_RADIUS = 300.0        # m (drawn, docked at, hit)
+STATION_MIGHT = 1.5           # its weapons do this many times their damage aboard a ship
 STATION_FOE_S = 60            # s it remembers who attacked it
 STATION_REPAIR = 0.02         # fraction of its hull a second, once STATION_CALM_S unhurt
 STATION_CALM_S = 30
-# starlight: a finished pilot's station takes a star's heat as ships do. Near a
-# star it is founded with the radiators to carry this many times that heat
+# Harsh places. A finished pilot's station feels where it stands, and is founded
+# with the modules that takes (site_needs), at most MAX_KIT:
+# * starlight: radiators for HEAT_MARGIN x the heat;
+# * a pull over STATION_G_MAX: fusion drives to hold it (hold_per_drive), else its
+#   frame gives way (not its modules: mended, the drives hold it again);
+# * an asteroid field's core: armor plates against the rocks;
+# * void space: sensor arrays enough to aim by.
+MAX_KIT = 7                   # (so at least four slots are left to buy)
+ROCK_PLATES = {"rock": 3, "dust": 1}
+ROCK_EVERY = {"rock": 30.0, "dust": 60.0}    # s between strikes, on average ...
+ROCK_HITS = {"rock": (10.0, 40.0), "dust": (2.0, 8.0)}    # ... and what one does (kinetic)
+VOID_SENSORS = 2
+STRAIN_K = 2.0                # structure a second in every section, per m/s^2 its drives lack
+HOLD_SLACK = 1.1              # (the pull varies a little as the bodies move)
+HOLD_DRAW = 1.0               # PU/s a drive uses to hold it
 HEAT_MARGIN = 1.25
-MAX_FIRST_RADIATORS = STATION_SLOTS - 1      # (the first generator has a slot too)
 HOT_ALARM, HOT_CALM = 60.0, 30.0             # a section's heat: its friends are told; told again after
 STATION_DOCK = 600.0          # m beyond its radius: docking range
 MAX_MEMBERS = 12
@@ -96,11 +112,11 @@ ALARMS = (0.75, 0.5, 0.25)    # hull shares the owner and members are told of
 ALARM_RESET = 0.9             # repaired above this: the alarms start again
 MAX_NOTICES = 6               # kept a pilot while they are away
 
-# what a station may fit: no drives, launchers or RCS (it does not move or
-# carry rounds); the bridge (control hub) is built in
+# what a station may fit: every ship weapon, and fusion drives (to hold it against
+# a strong pull; it does not travel); the bridge (control hub) is built in. Blueprint parts only for a pilot
+# who may build them (panel.py)
 STATION_PARTS = (PartId.FISSION, PartId.FUSION_REACTOR, PartId.LIGHT_SHIELD, PartId.SHIELD,
-                 PartId.HEAVY_SHIELD, PartId.LASER, PartId.BURST_LASER, PartId.BEAM_LASER,
-                 PartId.PLASMA_CANNON, PartId.DISRUPTOR, PartId.SENSOR, PartId.CAPACITOR,
+                 PartId.HEAVY_SHIELD, *WEAPON_PARTS, PartId.FUSION_DRIVE, PartId.SENSOR, PartId.CAPACITOR,
                  PartId.RADIATOR, PartId.ARMOR, PartId.CARGO_HOLD)
 FIRST_GENERATOR = PartId.FISSION
 # what a supply run buys: the rounds (what a ship needs to fight)
@@ -137,13 +153,16 @@ class Station:
     budget: int = 0                 # cr a day for the supply run (0: none)
     restock_at: float = 0.0         # unix time of the next run
     stock: dict[int, int] = field(default_factory=dict)  # item -> count (SUPPLY_ITEMS)
+    kit: list[int] | None = None    # until it is finished: the parts it comes with besides the generator
+    ref: int = -1                   # the body it rides with (Sim.frame_at), -1 for none ...
+    rel: tuple[float, float, float] = (0.0, 0.0, 0.0)    # ... and where it is from that
     faction: str = ""               # "": a pilot's; else whose (endgame.FACTION: the Time-shifters)
     ship: int = 0                   # runtime: its Ship id in the sim
     foes: dict[int, int] = field(default_factory=dict)   # runtime: player id -> tick last hostile
     defenders: dict[int, int] = field(default_factory=dict)  # runtime: friend -> tick they hit a foe
     alarm: int = 0                  # runtime: ALARMS announced so far
     warned: int = -10_000           # runtime: tick the owner was last told of an attack
-    hot: bool = False               # runtime: its friends have been told that it overheats
+    trouble: set[str] = field(default_factory=set)   # runtime: what its friends have been told of (_warn)
     opened: bool = False            # runtime: its finish has been seen (chart, free generator)
 
     # ---- who
@@ -224,7 +243,7 @@ class Station:
         """`by`: the pilot (PlayerState) ordering it: what they have
         unlocked counts (advanced.py)."""
         part, levels = self._module(k)
-        if stat not in PARTS[part].tech.base_upgrades:
+        if stat not in upgrades_of(part):
             raise StationError("That does not upgrade.")
         lvl = levels.get(stat, 0) + 1
         if lvl > AD.top(by, part, stat, base=True):
@@ -344,6 +363,8 @@ class Station:
                 "members": list(self.members), "hull": self.hull, "budget": self.budget,
                 "restock_at": self.restock_at,
                 "stock": {str(k): v for k, v in self.stock.items() if v > 0},
+                **({"ref": self.ref, "rel": [round(x, 1) for x in self.rel]} if self.ref >= 0 else {}),
+                **({"kit": self.kit} if self.kit is not None and not self.modules else {}),
                 **({"faction": self.faction} if self.faction else {})}
 
     @classmethod
@@ -364,7 +385,7 @@ class Station:
             levels = {}
             for k, v in lv.items():
                 stat = int(k)
-                if stat in PARTS[p].tech.base_upgrades and isinstance(v, int) \
+                if stat in upgrades_of(p) and isinstance(v, int) \
                         and 1 <= v <= level_limit(PARTS[p].tech, stat, base=True):
                     levels[stat] = v
             mods.append([p, levels])
@@ -382,12 +403,23 @@ class Station:
                 continue
             if it in ITEMS and isinstance(v, int) and not isinstance(v, bool) and 0 < v < 1 << 24:
                 stock[it] = v
+        ref, rel = d.get("ref", -1), d.get("rel")
+        if not (isinstance(ref, int) and not isinstance(ref, bool) and isinstance(rel, list) and len(rel) == 3
+                and all(isinstance(x, (int, float)) and math.isfinite(x) for x in rel)):
+            ref, rel = -1, (0.0, 0.0, 0.0)
+        kit = d.get("kit")
+        kit = [p for p in kit if p in STATION_PARTS][:slots - 1] if isinstance(kit, list) else None
         return cls(whole(d["id"], 1), name, owner, whole(sx, 0, 255), whole(sy, 0, 255), pos,
                    whole(d.get("credits", 0)), min(STATION_STEEL, whole(d.get("built", 0))),
                    float(d.get("done_at", 0.0)), whole(d.get("steel", 0)), slots,
                    mods[:slots], members, hull, float(d.get("founded", 0.0)),
                    min(SUPPLY_MAX, whole(d.get("budget", 0))), float(d.get("restock_at", 0.0)),
-                   stock, str(d.get("faction", "")))
+                   stock, kit, ref, tuple(float(x) for x in rel), str(d.get("faction", "")))
+
+
+def upgrades_of(part: int) -> tuple[int, ...]:
+    """The stats of a station's module that upgrade."""
+    return () if part == PartId.FUSION_DRIVE else PARTS[part].tech.base_upgrades
 
 
 def stock_kg(stock: dict[int, int]) -> int:
@@ -545,28 +577,93 @@ def cooled(heat: float, cooling: float) -> bool:
     return heat * HEAT_MARGIN <= cooling + HEAT_BASE_DISSIPATION
 
 
-def radiators_for(heat: float) -> int | None:
-    """How many radiators a station there is founded with; None: too hot for any."""
-    each = PARTS[PartId.RADIATOR].tech.cooling
-    return next((n for n in range(MAX_FIRST_RADIATORS + 1) if cooled(heat, n * each)), None)
+def hold_per_drive() -> float:
+    """m/s^2 of pull a fusion drive holds the station's own mass against."""
+    return PARTS[PartId.FUSION_DRIVE].tech.thrust / (FRAMES[FrameId.STARBASE].mass * 1000.0)
 
 
-def founding_cost(radiators: int) -> int:
-    """cr to found a station, with its radiators and the steel in them."""
-    cr, steel = module_price(PartId.RADIATOR)
-    return STATION_COST + radiators * (cr + steel * ITEMS[ItemId.STEEL].price)
+def rocks(sim, sx: int, sy: int, pos) -> str:
+    """The asteroid field whose core `pos` is in: "rock", "dust" (a cloud) or ""."""
+    from . import vec as V
+    info, where = sim.galaxy.sector(sx, sy), sim.where(sx, sy)
+    for i in info.fields:
+        if V.dist(pos, where[i]) < sim.field_core(info, i):
+            return "dust" if "cloud" in info.bodies[i].name.lower() else "rock"
+    return ""
+
+
+@dataclass
+class _Probe:
+    """Something at rest at a place (Sim.gravity)."""
+    sx: int
+    sy: int
+    pos: tuple
+    ref: int = -2
+
+
+def site_needs(sim, sx: int, sy: int, pos) -> dict[int, int]:
+    """What a station at `pos` must have fitted, for good: part -> how many."""
+    from . import vec as V
+    from .galaxy import VOID
+    needs = {}
+    heat, each = starlight(sim, sx, sy, pos), PARTS[PartId.RADIATOR].tech.cooling
+    needs[PartId.RADIATOR] = next(n for n in range(100) if cooled(heat, n * each) or n == 99)
+    g = V.length(sim.gravity(_Probe(sx, sy, tuple(pos)))[0])
+    needs[PartId.FUSION_DRIVE] = max(0, math.ceil((g - STATION_G_MAX) / hold_per_drive() - 1e-9))
+    needs[PartId.ARMOR] = ROCK_PLATES.get(rocks(sim, sx, sy, pos), 0)
+    needs[PartId.SENSOR] = VOID_SENSORS if sim.galaxy.sector(sx, sy).env == VOID else 0
+    return {p: n for p, n in needs.items() if n}
+
+
+def too_harsh(needs: dict[int, int]) -> str:
+    """Why nothing can stand where that is needed ('' if it can)."""
+    if sum(needs.values()) <= MAX_KIT:
+        return ""
+    return {PartId.RADIATOR: "Too hot here for any station.",
+            PartId.FUSION_DRIVE: "Gravity too strong to hold station."}.get(
+        max(needs, key=needs.get), "Too harsh here for any station.")
+
+
+def founding_cost(needs: dict[int, int]) -> int:
+    """cr to found a station with that: modules, slots past the first ones, and the
+    steel of both."""
+    n = sum(needs.values())
+    cr, steel = 0, 0
+    for part, k in needs.items():
+        c, s = module_price(part)
+        cr, steel = cr + k * c, steel + k * s
+    for k in range(1, max(0, n + 1 - STATION_SLOTS) + 1):
+        cr, steel = cr + SLOT_COST * k, steel + SLOT_STEEL * k
+    return STATION_COST + cr + steel * ITEMS[ItemId.STEEL].price
+
+
+def kit_text(needs: dict[int, int]) -> str:
+    """"2 radiators, 3 drives"."""
+    names = {PartId.RADIATOR: "radiator", PartId.FUSION_DRIVE: "drive", PartId.ARMOR: "plate",
+             PartId.SENSOR: "sensor"}
+    return ", ".join(f"{n} {names[p]}{'s' if n > 1 else ''}" for p, n in needs.items())
+
+
+def fit_kit(st: Station, needs: dict[int, int]) -> None:
+    """The site comes with that (and slots for it), fitted when it is finished."""
+    st.kit = [int(p) for p, n in needs.items() for _ in range(n)][:STATION_MAX_SLOTS - 1]
+    st.slots = max(st.slots, len(st.kit) + 1)
 
 
 def needs(sim, st: Station, k: int, stat: int | None = None) -> bool:
-    """Does the starlight here call for module k (or for its last level of `stat`)?"""
-    if not 0 <= k < len(st.modules) or st.modules[k][0] != PartId.RADIATOR:
+    """Does the place it stands in call for module k (or for its last level of `stat`)?"""
+    if not 0 <= k < len(st.modules) or st.faction:
         return False
-    def cooling(mods) -> float:
-        return sum(PARTS[p].tech.upgraded(lv).cooling for p, lv in mods if p == PartId.RADIATOR)
     part, levels = st.modules[k]
-    less = [] if stat is None else [[part, {**levels, stat: max(0, levels.get(stat, 0) - 1)}]]
-    heat = starlight(sim, st.sx, st.sy, st.pos)
-    return heat > 0 and not cooled(heat, cooling(st.modules[:k] + less + st.modules[k + 1:]))
+    if part == PartId.RADIATOR:
+        def cooling(mods) -> float:
+            return sum(PARTS[p].tech.upgraded(lv).cooling for p, lv in mods if p == PartId.RADIATOR)
+        less = [] if stat is None else [[part, {**levels, stat: max(0, levels.get(stat, 0) - 1)}]]
+        heat = starlight(sim, st.sx, st.sy, st.pos)
+        return heat > 0 and not cooled(heat, cooling(st.modules[:k] + less + st.modules[k + 1:]))
+    if stat is not None:
+        return False
+    return sum(1 for p, _ in st.modules if p == part) <= site_needs(sim, st.sx, st.sy, st.pos).get(part, 0)
 
 
 # ---- in the sim (a station is a Ship of kind STARBASE; these take the Sim) ----------
@@ -575,9 +672,13 @@ def needs(sim, st: Station, k: int, stat: int | None = None) -> bool:
 def spawn(sim, st: Station):
     """Put the station in space as a ship (at its saved place and damage)."""
     from .protocol import ContactKind
+    where = sim.where(st.sx, st.sy)
+    if 0 <= st.ref < len(where):         # its planet has moved on since it was saved: so has it
+        st.pos = tuple(a + b for a, b in zip(where[st.ref], st.rel))
     sid = sim._alloc_id()
     ship = sim._make_ship(sid, ContactKind.STARBASE, st.name, st.sx, st.sy, st.pos, st.design())
     st.ship = sid
+    ship.might = STATION_MIGHT
     if st.faction:
         fortify(st, ship)
     restore_hull(ship.hull, st.hull)
@@ -657,7 +758,14 @@ def refit(sim, st: Station) -> None:
         if left:
             m.hp = m.max_hp * left.pop(0)
     ship.design, ship.hull = d, h
+    old_mags: dict[int, list] = {}
+    for w in ship.weapons:
+        old_mags.setdefault(w.part, []).append(w)
     sim._arm(ship)
+    for w in ship.weapons:                       # launchers that stay are no fuller for it
+        if w.part in LAUNCHERS and old_mags.get(w.part):
+            was = old_mags[w.part].pop(0)
+            w.munition, w.mag = was.munition, min(w.tech.mag, was.mag)
     ship.capacitor = min(ship.capacitor, h.stats.capacitor)
     ship.shield = min(ship.shield, sim.shield_max(ship))
 
@@ -750,23 +858,90 @@ def take_stock(sim, st: Station, pid: int, want: dict[int, int]) -> str:
     return f"!{what} (not all)." if short else what + "."
 
 
+def _warn(sim, st: Station, key: str, bad: bool, text: str) -> None:
+    """Tell its friends once that something is wrong with it, until it is right again."""
+    if bad and key not in st.trouble:
+        st.trouble.add(key)
+        tell_friends(sim, st, f"{st.name} {text}", f"{st.name} {text} ({_when(sim)})", f"{st.name} {text[:12]}")
+    elif not bad:
+        st.trouble.discard(key)
+
+
+def _sensors(ship) -> int:
+    return len(ship.hull.working(PartId.SENSOR))
+
+
+def _blind(sim, ship) -> bool:
+    """In void space its guns aim by VOID_SENSORS arrays: with fewer, part of the
+    time; with none, not at all."""
+    from .galaxy import VOID
+    if sim.galaxy.sector(ship.sx, ship.sy).env != VOID:
+        return False
+    return sim.ticks // TICK_RATE % VOID_SENSORS >= _sensors(ship)
+
+
+def _place_feels(sim, st: Station, ship) -> None:
+    """Once a second: what gravity, rocks and void space do to it."""
+    from . import vec as V
+    from .combat import Damage
+    from .galaxy import VOID
+    g = V.length(sim.gravity(ship)[0])
+    if g > STATION_G_MAX:
+        drives = 0.0 if ship.blackout else sum(m.efficiency for m in ship.hull.working(PartId.FUSION_DRIVE))
+        lack = g - (STATION_G_MAX + drives * hold_per_drive()) * HOLD_SLACK
+        _warn(sim, st, "pull", lack > 0, "is sinking! Its drives can't hold it.")
+        if lack > 0 and (rep := ship.hull.strain(STRAIN_K * lack, modules=False)) is not None:
+            if ship.hull.dead:
+                ship.hull.cause = "torn down by gravity"
+            sim._after_damage(ship, rep, None)
+            if ship.id not in sim.ships:
+                return
+    kind = rocks(sim, ship.sx, ship.sy, ship.pos)
+    if kind and sim.rng.random() < 1.0 / ROCK_EVERY[kind]:
+        rep = ship.hull.apply(sim.rng.randrange(len(ship.hull.sections)),
+                              Damage(kinetic=sim.rng.uniform(*ROCK_HITS[kind])))
+        if ship.hull.dead:
+            ship.hull.cause = "broken up by rocks"
+        sim._after_damage(ship, rep, None)
+        if ship.id not in sim.ships:
+            return
+    if sim.galaxy.sector(ship.sx, ship.sy).env == VOID:
+        _warn(sim, st, "blind", _sensors(ship) < VOID_SENSORS,
+              f"can't aim in the void: it needs {VOID_SENSORS} sensor arrays.")
+
+
+def _reload(sim, st: Station, ship) -> None:
+    """Cooldowns, and its launchers loading from the stock: the kind they have,
+    or with none of that left another of its family (homing ones first)."""
+    ship.cargo = st.stock
+    for w in ship.weapons:
+        if w.part in LAUNCHERS and not w.mag and not st.stock.get(w.munition, 0):
+            w.munition = next((m.item for m in sorted(MUNITIONS.values(), key=lambda m: not m.guided)
+                               if m.family == w.tech.family and st.stock.get(m.item, 0)), w.munition)
+    had = sum(st.stock.values())
+    sim._reload(ship)
+    if sum(st.stock.values()) != had:
+        sim.book.dirty = True
+        ship.hull.volatile = False               # (the stock is in its armoured core, not a hold)
+
+
 def step(sim, ship) -> None:
     """Power, repairs, and the turrets onto whoever attacked it lately."""
     st = sim.station_ships.get(ship.id)
     if st is None:
         return
     sim._step_power(ship)
-    sim._reload(ship)
+    _reload(sim, st, ship)
     info = sim.galaxy.sector(ship.sx, ship.sy)
     if info.hot and st.opened and not st.faction:       # (a site is under its builders' shades)
         sim._starlight(ship, info)
         top = max(x.heat for x in ship.hull.sections)
-        if top >= HOT_ALARM and not st.hot:
-            st.hot = True
-            tell_friends(sim, st, f"{st.name} is overheating! It needs its radiators.",
-                         f"{st.name} was overheating ({_when(sim)}).", f"{st.name} was overheating")
-        elif top <= HOT_CALM:
-            st.hot = False
+        if top >= HOT_ALARM or top <= HOT_CALM:
+            _warn(sim, st, "heat", top >= HOT_ALARM, "is overheating! It needs its radiators.")
+    if st.opened and not st.faction and sim.every(TICK_RATE, ship.id):
+        _place_feels(sim, st, ship)
+        if ship.id not in sim.ships:
+            return
     calm = sim.ticks - ship.last_hit >= STATION_CALM_S * TICK_RATE
     if calm:
         ship.hull.repair_step(STATION_REPAIR * sim.dt, sim.dt)
@@ -798,6 +973,8 @@ def step(sim, ship) -> None:
         ship.target = 0
         return
     ship.target = best[1].id
+    if not st.faction and _blind(sim, ship):
+        return
     for w in sim.bearing(ship, best[1]):
         sim._fire(ship, w)
 
@@ -925,7 +1102,8 @@ def destroyed(sim, ship, killer: int) -> None:
     a = sim.ships.get(killer)
     who = sim.players[killer].name if killer in sim.players else \
         "the Time-shifters" if a is not None and a.raid else \
-        "the heat" if ship.hull.cause.startswith("overheated") else "unknown"
+        next((by for cause, by in (("overheated", "the heat"), ("torn", "gravity"), ("broken", "rocks"))
+              if ship.hull.cause.startswith(cause)), "unknown")
     tell_friends(sim, st, f"{st.name} was destroyed by {who}.",
                  f"{st.name} was destroyed by {who} ({_when(sim)}).", f"{st.name} was ")
     for p in sim.players.values():
@@ -952,6 +1130,13 @@ def store_key(st: Station) -> str:
     return f"p:{st.id}"
 
 
+def _place(sim, st: Station, ship) -> None:
+    """Where it is, for the file: also from the body it rides with."""
+    st.pos, st.ref = tuple(ship.pos), sim.frame_at(ship.sx, ship.sy, ship.pos)
+    if st.ref >= 0:
+        st.rel = tuple(a - b for a, b in zip(ship.pos, sim.where(ship.sx, ship.sy)[st.ref]))
+
+
 def tick(sim) -> None:
     """Once a second: stations finished since, and where each one is now
     (for the file)."""
@@ -961,15 +1146,15 @@ def tick(sim) -> None:
         ship = sim.ships.get(sid)
         if ship is None:
             continue
-        st.pos = tuple(ship.pos)
         st.sx, st.sy = ship.sx, ship.sy
+        _place(sim, st, ship)
         if st.done_at and now >= st.done_at and not st.opened:
             st.opened = True
             if not st.modules:
                 st.modules.append([int(FIRST_GENERATOR), {}])
-                n = radiators_for(starlight(sim, st.sx, st.sy, st.pos))      # (paid for with it)
-                st.modules += [[int(PartId.RADIATOR), {}]
-                               for _ in range(MAX_FIRST_RADIATORS if n is None else n)]
+                if st.kit is None:                   # (founded before a site had one)
+                    fit_kit(st, site_needs(sim, st.sx, st.sy, st.pos))
+                st.modules += [[p, {}] for p in st.kit]       # (paid for with it)
                 refit(sim, st)
                 sim.book.dirty = True
                 for pid, p in sim.players.items():
@@ -998,7 +1183,7 @@ def save_hulls(sim) -> None:
         ship = sim.ships.get(sid)
         if ship is not None:
             st.hull = hull_state(ship.hull)
-            st.pos = tuple(ship.pos)
+            _place(sim, st, ship)
     sim.book.dirty = True
 
 

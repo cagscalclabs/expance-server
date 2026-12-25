@@ -63,6 +63,9 @@ class Guide:
                     aims.append((Color.CYAN, self.errand(pid, s, st.errand)))
                 if st.mission is not None:
                     aims.append((Color.YELLOW, self.patrol(s, st)))
+                stn = self.sim.book.of_owner(st.name)
+                if stn is not None and stn.ship and not stn.opened:      # their building site: on no chart
+                    aims.append((Color.GREEN, self.site(s, stn)))
             self.sim.aims[pid] = aims
             hint = P.Hint(0, 0, 0, NONE, 0, "")
             if aims:
@@ -116,6 +119,14 @@ class Guide:
         return min((o for o in sim.ships.values() if o.kind == ContactKind.HOSTILE and o.in_space
                     and not o.training and not o.ally and ok(o) and sim.dist(s, o) <= reach and CL.sees(s, o)),
                    key=lambda o: sim.dist(s, o), default=None)
+
+    def site(self, s: Ship, stn) -> Aim:
+        need = "being finished" if stn.done_at else f"{stn.steel_wanted()} steel to go"
+        o = self.sim.ships.get(stn.ship)
+        if (s.sx, s.sy) != (stn.sx, stn.sy) or o is None:
+            return Aim(f"Sector {stn.sx},{stn.sy}: {stn.name}"[:HINT_LEN], stn.sx, stn.sy)
+        text = f"{stn.name}: {far(self.sim.dist(s, o))}"
+        return Aim(f"{text}, {need}" if len(text) + len(need) + 2 <= HINT_LEN else text, stn.sx, stn.sy, NONE, o.id)
 
     def patrol(self, s: Ship, st: PlayerState) -> Aim:
         m = st.mission
