@@ -133,7 +133,7 @@ class SBody:
     radius: float                  # m
     orbit: Vec | None = None       # planets: the high-orbit point (moves with the planet)
     name: str = ""                 # a proper name (the alpha world: Earth, Moon...)
-    look: str = ""                 # planets: defaults.PLANET_KINDS entry ("": from the seed)
+    look: str = ""                 # planets: defaults.PLANET_KINDS entry ("": from the seed); stars: defaults.STARS
     mass: float = 0.0              # kg (0: no pull worth having: stations, fields, nebulae)
     lum: float = 0.0               # W radiated (stars)
     parent: int = -1
@@ -287,6 +287,52 @@ def _planet(rng: Rng, orbit_ls: float, angle: float, radius_km: int) -> SBody:
     return SBody(BodyKind.PLANET, pos, r, _high_orbit(rng, pos, r))
 
 
+# ---- stars. An ordinary one is as hot as its size makes it, and that is its
+# colour: up to so many K, this look (defaults.STARS).
+STAR_TEMPS = ((3_700.0, "red"), (5_200.0, "orange"), (6_100.0, "yellow"), (7_500.0, "white"),
+              (math.inf, "blue"))
+STAR_NAMES = {"red": "Red dwarf", "orange": "Orange star", "yellow": "Yellow star", "white": "White star",
+              "blue": "Blue star", "white dwarf": "White dwarf", "red giant": "Red giant",
+              "blue giant": "Blue giant"}
+
+
+@dataclass(frozen=True)
+class OddStar:
+    """One that is not what its size says."""
+    percent: int                   # of the stars
+    size: tuple[int, int]          # km
+    temp: float                    # K
+    mass: float                    # suns
+
+
+ODD_STARS = {"white dwarf": OddStar(12, (6_000, 11_000), 14_000.0, 0.6),
+             "red giant": OddStar(8, (10_000_000, 24_000_000), 3_500.0, 1.3),
+             "blue giant": OddStar(6, (1_700_000, 2_700_000), 15_000.0, 6.0)}
+
+
+def _odd_star(seed: int, sx: int, sy: int) -> SBody | None:
+    """The odd star of a sector that has one (its own roll: the layout stays)."""
+    rng = Rng(mix32(seed, sx, sy, 0x57E1))
+    roll = rng.randint(1, 100)
+    for look, odd in ODD_STARS.items():
+        roll -= odd.percent
+        if roll <= 0:
+            return SBody(BodyKind.STAR, (0.0, 0.0, 0.0), rng.randint(*odd.size) * 1000.0, None,
+                         STAR_NAMES[look], look)
+    return None
+
+
+def _lit(b: SBody) -> SBody:
+    """A star with its mass, its light, its look and (without its own) a name."""
+    if (odd := ODD_STARS.get(b.look)) is not None:
+        return dataclasses.replace(b, mass=PH.M_SUN * odd.mass, lum=PH.radiance(b.radius, odd.temp))
+    m = PH.star_mass(b.radius)
+    lum = PH.star_luminosity(m)
+    temp = PH.star_temperature(b.radius, lum)
+    look = next(k for top, k in STAR_TEMPS if temp <= top)
+    return dataclasses.replace(b, mass=m, lum=lum, look=look, name=b.name or STAR_NAMES[look])
+
+
 def block_station(seed: int, sx: int, sy: int) -> tuple[int, int]:
     """The sector of the 4x4 block around (sx, sy) that must have a station."""
     bx, by = sx // BLOCK * BLOCK, sy // BLOCK * BLOCK
@@ -295,9 +341,10 @@ def block_station(seed: int, sx: int, sy: int) -> tuple[int, int]:
 
 
 def generate_sector(seed: int, sx: int, sy: int, dt: float = 0.0,
-                    waypoint: bool | None = None) -> SectorInfo:
+                    waypoint: bool | None = None, odd: bool = True) -> SectorInfo:
     """Sector (sx, sy) dt seconds after ALPHA_EPOCH. `waypoint`: whether it has
-    one (None: as the 256 x 256 galaxy deals them out)."""
+    one (None: as the 256 x 256 galaxy deals them out). `odd`: may its star be
+    one of ODD_STARS?"""
     rng = Rng(mix32(seed, sx, sy, 0xE1))
     seed16 = mix32(seed, sx, sy, 0x5EED) & 0xFFFF
     home = (sx, sy) == HOME
@@ -308,7 +355,8 @@ def generate_sector(seed: int, sx: int, sy: int, dt: float = 0.0,
 
     if home or rng.chance(60):
         r_km = 700_000 if home else rng.randint(150_000, 1_500_000)
-        bodies.append(SBody(BodyKind.STAR, (0.0, 0.0, 0.0), r_km * 1000.0))
+        star = None if home or not odd else _odd_star(seed, sx, sy)
+        bodies.append(star or SBody(BodyKind.STAR, (0.0, 0.0, 0.0), r_km * 1000.0))
 
     planets: list[SBody] = []
     if home:
@@ -464,10 +512,9 @@ def _animate(bodies: list[SBody], host: int | None, near: int | None, dt: float,
     for i, b in enumerate(bodies):
         if b.kind == BodyKind.STAR and hole is not None:
             bodies[i] = dataclasses.replace(b, kind=BodyKind.BLACK_HOLE, mass=hole, lum=0.0,
-                                            radius=PH.schwarzschild(hole))
+                                            radius=PH.schwarzschild(hole), name="", look="")
         elif b.kind == BodyKind.STAR:
-            m = PH.star_mass(b.radius)
-            bodies[i] = dataclasses.replace(b, mass=m, lum=PH.star_luminosity(m))
+            bodies[i] = _lit(b)
         elif b.kind == BodyKind.PLANET:
             bodies[i] = dataclasses.replace(b, mass=PH.planet_mass(b.radius))
     # offsets of what rides the station's planet, before anything moves
@@ -609,7 +656,7 @@ def generate_alpha(start: float = ALPHA_EPOCH_UNIX) -> SectorInfo:
     sx, sy = HOME
     jd = start / 86400.0 + JD_UNIX
     zero = (0.0, 0.0, 0.0)
-    sun = SBody(BodyKind.STAR, zero, SUN_R, None, "Sun", mass=PH.M_SUN, lum=PH.L_SUN)
+    sun = SBody(BodyKind.STAR, zero, SUN_R, None, "Sun", "yellow", mass=PH.M_SUN, lum=PH.L_SUN)
     bodies: list[SBody] = [sun]
     where: dict[str, int] = {}
 
@@ -742,9 +789,9 @@ def void_sector(seed: int, ring: int) -> tuple[int, int]:
     return next(c for c, kind in ring_plan(seed, ring).items() if kind == VOID)
 
 
-def generate_outer(seed: int, sx: int, sy: int, dt: float = 0.0) -> SectorInfo:
+def generate_outer(seed: int, sx: int, sy: int, dt: float = 0.0, odd: bool = True) -> SectorInfo:
     """A sector beyond the solar system, of a ring with this seed: as
-    ring_plan has it, and the Vex stay home."""
+    ring_plan has it, and the Vex stay home. `odd`: generate_sector."""
     kind = ring_plan(seed, ring_of(sx, sy))[(sx, sy)]
     if kind == VOID:
         return generate_void(seed, sx, sy)
@@ -753,7 +800,7 @@ def generate_outer(seed: int, sx: int, sy: int, dt: float = 0.0) -> SectorInfo:
     if kind in (EMPTY, CLOUD):
         return SectorInfo(sx, sy, mix32(seed, sx, sy, 0x5EED) & 0xFFFF,
                           (_cloud(Rng(mix32(seed, sx, sy, 0xC10D))),) if kind == CLOUD else (), ())
-    return dataclasses.replace(generate_sector(seed, sx, sy, dt, kind == WAYPOINT), garrisons=(),
+    return dataclasses.replace(generate_sector(seed, sx, sy, dt, kind == WAYPOINT, odd), garrisons=(),
                                env=SHIFTED if kind == SHIFTED else "")
 
 
@@ -833,7 +880,7 @@ def _toward(frm: Vec, to: Vec, d: float) -> Vec:
 
 
 # over the middle of the map, clear of the Sun's fire: neither pull nor heat yet
-WHITE_HOLE = SBody(BodyKind.STAR, (0.0, 0.0, 300.0 * LS), 60_000e3, name="White hole")
+WHITE_HOLE = SBody(BodyKind.STAR, (0.0, 0.0, 300.0 * LS), 60_000e3, name="White hole", look="white dwarf")
 
 
 class Galaxy:
@@ -842,18 +889,19 @@ class Galaxy:
 
     def __init__(self, seed: int, world: str = "galaxy",
                  start: float = ALPHA_EPOCH_UNIX, rings: int = 0,
-                 seeds: tuple[int, ...] = (), final: int | None = None, hole: bool = False) -> None:
+                 seeds: tuple[int, ...] = (), final: int | None = None, hole: bool = False,
+                 odd_from: int = 1) -> None:
         """`start`: the unix time the server starts (where the bodies are
         then); by default the alpha release. `seeds`: each ring's own
         (growth.py), `seed` for those without. `final`: FINAL_RING is open
         too (open_final), with this seed. `hole`: a white hole is forming at the
-        centre (endgame.py)."""
+        centre (endgame.py). `odd_from`: the first ring with ODD_STARS (growth.py)."""
         if world not in WORLDS:
             raise ValueError(f"unknown world {world!r}")
         self.seed = seed & MASK32
         self.world = world
         self.rings = max(0, min(MAX_RINGS, rings))      # (the alpha world's)
-        self.seeds = tuple(seeds)
+        self.seeds, self.odd_from = tuple(seeds), odd_from
         self.final: int | None = None
         self.start, self.hole = float(start), hole
         self.sectors: dict[tuple[int, int], SectorInfo] = {}
@@ -891,7 +939,8 @@ class Galaxy:
                 raise KeyError(key)
             info = self.sectors[key] = (
                 generate_alpha(self.start) if self.single and key == HOME
-                else generate_outer(self.ring_seed(sx, sy), sx, sy, self.start - ALPHA_EPOCH_UNIX) if self.single
+                else generate_outer(self.ring_seed(sx, sy), sx, sy, self.start - ALPHA_EPOCH_UNIX,
+                                    ring_of(sx, sy) >= self.odd_from) if self.single
                 else generate_sector(self.seed, sx, sy, self.start - ALPHA_EPOCH_UNIX))
             if self.hole and self.single and key == HOME and len(info.bodies) < MAX_BODIES:
                 info = self.sectors[key] = dataclasses.replace(info, bodies=(*info.bodies, WHITE_HOLE))

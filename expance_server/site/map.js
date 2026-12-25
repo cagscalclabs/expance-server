@@ -15,6 +15,11 @@
   const LOOK = { terran: '#5fb8ff', desert: '#e0794a', venus: '#e8d39a', barren: '#9aa3ad',
                  gas_warm: '#d9a878', gas_pale: '#e6d6a4', gas_cool: '#8fd6e8', ice: '#d8ecf7',
                  ember: '#f0b24a' };
+  // a star's light, and its face
+  const STAR = { red: ['#ff7a48', '#ffb08c'], orange: ['#ffb060', '#ffdcae'], yellow: ['#ffcf7a', '#fff1cc'],
+                 white: ['#fff4dc', '#ffffff'], blue: ['#a8c8ff', '#e6f0ff'], 'white dwarf': ['#d6e4ff', '#ffffff'],
+                 'red giant': ['#ff6a3c', '#ff9a72'], 'blue giant': ['#7fa8ff', '#c4d8ff'] };
+  const starOf = b => STAR[b.look] || STAR.yellow;
   // local view half-widths, m
   const ZOOM = [2e3, 1e4, 5e4, 2.5e5, 1e6, 5e6, 2.5e7, 1e8, 5e8, 2e9, 1e10, 5e10, 2e11, 1e12, 5e12];
   const HOME_ZOOM = 8;                                   // the Earth-Moon system
@@ -176,8 +181,8 @@
       el('circle', { cx: c, cy: c, r: 14, fill: 'none', stroke: '#e0794a', 'stroke-opacity': .45, 'stroke-width': 4 }, sun);
       el('circle', { cx: c, cy: c, r: 7, fill: '#000', stroke: '#f0b24a', 'stroke-width': 1.5 }, sun);
     } else {
-      el('circle', { cx: c, cy: c, r: 24, fill: '#ffcf7a', 'fill-opacity': .18 }, sun);
-      el('circle', { cx: c, cy: c, r: 6, fill: '#fff6dc' }, sun);
+      el('circle', { cx: c, cy: c, r: 24, fill: starOf(star)[0], 'fill-opacity': .18 }, sun);
+      el('circle', { cx: c, cy: c, r: 6, fill: starOf(star)[1] }, sun);
     }
     pl.block(c, c, 10);
     // posts, gathered onto the body they guard (moons' posts count for their planet)
@@ -297,8 +302,8 @@
       let rr;
       if (b.kind === 'star') {
         rr = Math.max(6, r);
-        el('circle', { cx: f1(x), cy: f1(y), r: f1(rr * 1.8), fill: '#ffcf7a', 'fill-opacity': .15 }, g);
-        el('circle', { cx: f1(x), cy: f1(y), r: f1(rr), fill: '#fff1cc' }, g);
+        el('circle', { cx: f1(x), cy: f1(y), r: f1(rr * 1.8), fill: starOf(b)[0], 'fill-opacity': .15 }, g);
+        el('circle', { cx: f1(x), cy: f1(y), r: f1(rr), fill: starOf(b)[1] }, g);
       } else if (b.kind === 'blackhole') {
         rr = Math.max(4, r);
         el('circle', { cx: f1(x), cy: f1(y), r: f1(rr * 2.2), fill: 'none', stroke: '#e0794a', 'stroke-opacity': .45, 'stroke-width': 3 }, g);

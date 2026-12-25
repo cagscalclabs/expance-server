@@ -320,31 +320,69 @@ def _planet_tex(kind: str, seed: int) -> np.ndarray:
 
 
 @lru_cache(maxsize=48)
-def planet(seed: int, kind: str = "") -> SphereLook:
-    """A planet's look: `kind` (a PLANETS entry) or one dealt from the seed."""
+def planet(seed: int, kind: str = "", sun: str = "") -> SphereLook:
+    """A planet's look: `kind` (a PLANETS entry) or one dealt from the seed,
+    in the light of a star of kind `sun` (a STARS entry)."""
     if kind not in PLANETS:
         kind = PLANET_KINDS[seed % len(PLANET_KINDS)]
-    return SphereLook(f"planet:{kind}:{seed}", _planet_tex(kind, seed), PLANETS[kind].atmosphere)
+    tex, air = _planet_tex(kind, seed), PLANETS[kind].atmosphere
+    if sun in STARS and sun != "yellow":     # (the art is painted for sunlight)
+        k = np.array(cast(STARS[sun].rgb), np.float32)
+        tex = _rgb8(tex * k)
+        air = air and tuple(int(c * x) for c, x in zip(air, k))
+        kind = f"{kind}:{sun}"
+    return SphereLook(f"planet:{kind}:{seed}", tex, air)
 
 
-STAR_KINDS = ((255, 226, 150), (255, 176, 96), (205, 222, 255), (255, 128, 80))
+@dataclass(frozen=True)
+class StarKind:
+    """What a star looks like, and what colour its light is."""
+    rgb: tuple[int, int, int]                # its light
+    core: int                                # as a dot: UI palette colours
+    ring: int
+    pale: float = 0.35                       # how near white its disc is: the hotter, the more
+
+
+# galaxy.SBody.look of a star; the first five are ordinary ones, by temperature (galaxy.STAR_TEMPS)
+STARS = {
+    "red": StarKind((255, 128, 72), P.Color.ORANGE, P.Color.RED, 0.12),
+    "orange": StarKind((255, 168, 84), P.Color.ORANGE, P.Color.YELLOW, 0.25),
+    "yellow": StarKind((255, 226, 150), P.Color.YELLOW, P.Color.ORANGE),
+    "white": StarKind((255, 240, 208), P.Color.WHITE, P.Color.YELLOW, 0.5),
+    "blue": StarKind((176, 204, 255), P.Color.WHITE, P.Color.LTBLUE, 0.45),
+    "white dwarf": StarKind((214, 228, 255), P.Color.WHITE, P.Color.LTBLUE, 0.7),
+    "red giant": StarKind((255, 142, 88), P.Color.ORANGE, P.Color.RED, 0.10),
+    "blue giant": StarKind((136, 176, 255), P.Color.LTBLUE, P.Color.BLUE, 0.4),
+}
+
+
+def star_kind(look: str) -> StarKind:
+    return STARS.get(look) or STARS["yellow"]
+
+
+def cast(rgb) -> tuple[float, float, float]:
+    """How a star's colour shows on what it lights: 1 is all of it. (Its full
+    colour would drown the thing's own paint.)"""
+    top = max(rgb)
+    return tuple((1.0 + c / top) / 2 for c in rgb)
 
 
 @lru_cache(maxsize=16)
-def star(seed: int) -> SphereLook:
-    base = np.array(STAR_KINDS[seed % len(STAR_KINDS)], np.float32)
+def star(seed: int, look: str = "") -> SphereLook:
+    kind = star_kind(look)
+    base = np.array(kind.rgb, np.float32)
     d, _, _ = _sphere_dirs(128, 64)
     g = fbm(d * 9, seed, 4)
     col = base * (0.8 + 0.3 * g[..., None])
-    col = col + (255 - col) * 0.35                           # hot, near white
-    return SphereLook(f"star:{seed}", _rgb8(col),
+    col = col + (255 - col) * kind.pale
+    return SphereLook(f"star:{look}:{seed}", _rgb8(col),
                       glow=0.35, self_lit=True)
 
 
 @lru_cache(maxsize=16)
-def bare_star(seed: int) -> SphereLook:
+def bare_star(seed: int, look: str = "") -> SphereLook:
     """A star without its own corona (which fades to black): for a view it lights up (glow.py)."""
-    return dataclasses.replace(star(seed), name=f"bare star:{seed}", glow=0.0)
+    return dataclasses.replace(star(seed, look), name=f"bare star:{look}:{seed}", glow=0.0)
 
 
 ROCK_VARIANTS = 4

@@ -1527,7 +1527,9 @@ def test_view_renders_neighbour_stars(world):
     s.pos = (SECTOR_HALF - 10.0, 0.0, 0.0)
     s.frame = V.Frame((1.0, 0.0, 0.0))
     v = world.view_msg(pid)       # the next sector's star dead ahead
-    assert any(p.op == P.Op.DISC and p.args[0] == P.Color.YELLOW for p in v.prims)
+    star = DF.star_kind(g.sector(sx + 1, HOME[1]).bodies[0].look)
+    assert any(p.op == P.Op.DISC and p.args[0] == star.core and p.args[3] == 1 for p in v.prims)
+    assert not any(p.op == P.Op.RING and p.args[0] == star.ring for p in v.prims)      # not a second sun
 
 
 def test_tick_wraps(world):

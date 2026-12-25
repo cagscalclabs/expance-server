@@ -68,7 +68,7 @@ def _star(b: SBody, seed: int, d: float) -> tuple[float, tuple, float]:
     f = PH.flux(b.lum, d) / PH.SOLAR_CONSTANT
     lo, hi = math.log10(STAR_FAINT), math.log10(STAR_FULL)
     level = (math.log10(f) - lo) / (hi - lo) if f > 0 else 0.0
-    return level, D.STAR_KINDS[seed % len(D.STAR_KINDS)], b.radius
+    return level, D.star_kind(b.look).rgb, b.radius
 
 
 def _hole(b: SBody, seed: int, d: float) -> tuple[float, tuple, float]:
@@ -162,7 +162,7 @@ def starlight(sim: Sim, s: Ship) -> tuple[V.Vec, tuple, tuple] | None:
         return (None, (0.95,) * 3, tuple(0.22 + h for h in haze)) if any(haze) else None
     level, rgb, rel = best
     top = max(rgb)
-    hue = [(2.0 + c / top) / 3 for c in rgb]             # (all of it would drown the hull's own paint)
+    hue = D.cast(rgb)
     key = tuple((KEY + KEY_NEAR * level) * h for h in hue)
     fill = tuple(FILL + FILL_NEAR * _near(level) * c / top + z for c, z in zip(rgb, haze))
     return V.norm(rel), key, fill

@@ -961,7 +961,7 @@ class GameServer:
         self.endgame = EG.Endgame(f"{data_dir}/endgame.json" if data_dir else None)
         self.galaxy = Galaxy(seed, world, ALPHA_EPOCH_UNIX if start is None else start,
                              self.growth.rings, tuple(self.growth.seeds), self.endgame.final(),
-                             self.endgame.phase == EG.WON)
+                             self.endgame.phase == EG.WON, self.growth.odd_from)
         self.news = News(f"{data_dir}/news.json" if data_dir else None)
         self.policy = AssetPolicy(f"{data_dir}/asset_policy.json" if data_dir else None)
         self.stations = StationBook(f"{data_dir}/stations.json" if data_dir else None)
@@ -1009,7 +1009,8 @@ class GameServer:
         self.render_workers = render_workers
         self.world_cfg = WorldConfig(seed, world, training_drones, stock_only, self.sim.pvp,
                                      raster, self.galaxy.start, self.galaxy.rings,
-                                     self.galaxy.seeds, self.galaxy.final, self.galaxy.hole)
+                                     self.galaxy.seeds, self.galaxy.final, self.galaxy.hole,
+                                     self.galaxy.odd_from)
         R.use(raster, warm=render_workers == 0)   # for views rendered here (no workers)
         self.pool: RenderPool | None = None
         # battle films (battles.py): set up in start()

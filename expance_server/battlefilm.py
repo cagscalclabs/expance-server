@@ -854,6 +854,7 @@ void main() {
 _MESH_FS = """
 #version 330
 uniform vec3 light;
+uniform vec3 tint;
 uniform vec3 accent;
 uniform int dead;
 uniform int hot;
@@ -877,7 +878,7 @@ void main() {
     vec3 h = normalize(light + V);
     float sp = pow(max(dot(n, h), 0.0), 28.0) * v_mat.x;
     float rim = pow(1.0 - max(dot(n, V), 0.0), 3.0);
-    vec3 lit = base * (0.10 + 0.95 * lam) + vec3(sp) + vec3(0.10, 0.14, 0.22) * rim;
+    vec3 lit = base * (0.10 + 0.95 * lam * tint) + tint * sp + vec3(0.10, 0.14, 0.22) * rim;
     if (v_mat.y > 0.0) lit = mix(lit, base * 1.15, v_mat.y);
     if (ishot) lit += vec3(1.0, 0.45, 0.1) * (0.35 + 0.25 * flick);
     color = vec4(lit, 1.0);
@@ -1228,6 +1229,10 @@ class Renderer:
         hdr_bodies = rec.header.get("bodies", [])
         star = next((b for b in hdr_bodies if b["kind"] == BodyKind.STAR), None)
         self.sun = _norm(np.array(star["pos"], float)) if star else _norm(np.array((-0.4, 0.6, 0.5)))
+        self.sun_look = star["look"] if star else ""
+        # (sunlight and no star at all are white here: the ships are painted for it)
+        self.p_mesh["tint"].value = D.cast(D.STARS[self.sun_look].rgb) \
+            if self.sun_look in D.STARS and self.sun_look != "yellow" else (1.0, 1.0, 1.0)
         self.bodies = hdr_bodies
 
     # ---- one-off geometry
@@ -1330,7 +1335,7 @@ class Renderer:
             elif kind in (BodyKind.PLANET, BodyKind.STAR):
                 if float(np.linalg.norm(off)) < b["radius"] * 1.001:
                     continue                      # (the camera is inside it)
-                look = D.star(b["seed"]) if kind == BodyKind.STAR else D.planet(b["seed"], b["look"])
+                look = D.star(b["seed"], b["look"]) if kind == BodyKind.STAR else D.planet(b["seed"], b["look"], self.sun_look)
                 self._sphere_tex(look).use(0)
                 p = self.p_sphere
                 p["tex"].value = 0
@@ -1344,7 +1349,7 @@ class Renderer:
                 p["has_atmo"].value = 1.0 if atmo else 0.0
                 self._sphere_vao.render()
                 if kind == BodyKind.STAR:
-                    glows.append((off, b["radius"] * 2.6, (1.0, 0.85, 0.6), 0.9, 0, 0, 0))
+                    glows.append((off, b["radius"] * 2.6, tuple(c / 255 for c in D.star_kind(b["look"]).rgb), 0.9, 0, 0, 0))
         if glows:
             ctx.enable(self.mgl.BLEND)
             self.fbo.depth_mask = False

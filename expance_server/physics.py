@@ -22,6 +22,7 @@ G = 6.674e-11                     # m^3 / (kg s^2)
 C = 299_792_458.0                 # m/s
 M_SUN = 1.989e30                  # kg
 R_SUN = 696_000e3                 # m
+T_SUN = 5772.0                    # K, its surface
 L_SUN = 3.828e26                  # W
 AU = 149_597_870.7e3              # m
 SOLAR_CONSTANT = L_SUN / (4.0 * math.pi * AU * AU)   # W/m^2 at 1 AU (~1361)
@@ -50,6 +51,16 @@ def star_mass(radius: float) -> float:
 def star_luminosity(mass: float) -> float:
     """Main-sequence luminosity from mass (L ~ M^3.5, solar units)."""
     return L_SUN * (mass / M_SUN) ** 3.5
+
+
+def star_temperature(radius: float, lum: float) -> float:
+    """Surface temperature (K) of a star this big that shines this much (Stefan-Boltzmann)."""
+    return T_SUN * (lum / L_SUN) ** 0.25 / math.sqrt(radius / R_SUN)
+
+
+def radiance(radius: float, temp: float) -> float:
+    """What a star of this size and surface temperature radiates (W)."""
+    return L_SUN * (radius / R_SUN) ** 2 * (temp / T_SUN) ** 4
 
 
 def schwarzschild(mass: float) -> float:

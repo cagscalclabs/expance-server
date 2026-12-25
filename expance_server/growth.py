@@ -8,7 +8,8 @@ changes size under a running game: the nightly restart sees to it. What is
 in a ring is dealt out at random as it opens, and stays (its seed is kept).
 
 The file (world.json in the data dir): {"v": 1, "born": unix time the map
-began, "rings": n, "seeds": one a ring, "asked": rings an admin wants}.
+began, "rings": n, "seeds": one a ring, "asked": rings an admin wants, "odd_from": the first ring
+with odd stars (a map from before there were any keeps the ones it has)}.
 """
 from __future__ import annotations
 
@@ -53,6 +54,7 @@ class World:
         self.schedule, self.clock = schedule, clock
         self.rings, self.born, self.asked = 0, clock(), 0
         self.seeds: list[int] = []
+        self.odd_from = 1              # the first ring that has odd stars (galaxy.ODD_STARS)
         self._load()
         had = self.rings
         while self.rings < MAX_RINGS and (self._due() or self.asked > self.rings):
@@ -74,11 +76,13 @@ class World:
         self.born = float(d.get("born", self.born))
         self.asked = min(MAX_RINGS, int(d.get("asked", 0)))
         self.seeds = [int(x) for x in d.get("seeds", ())][:self.rings]
+        self.odd_from = int(d.get("odd_from", self.rings + 1))
 
     def _save(self) -> None:
         if self.path is not None:
             _write(self.path, json.dumps({"v": 1, "born": self.born, "rings": self.rings,
-                                          "seeds": self.seeds, "asked": self.asked}), ".world-")
+                                          "seeds": self.seeds, "asked": self.asked,
+                                          "odd_from": self.odd_from}), ".world-")
 
     def age_at(self, ring: int) -> float:
         """The map's age in days when the schedule opens this ring."""

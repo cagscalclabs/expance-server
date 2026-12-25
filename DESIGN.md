@@ -37,6 +37,14 @@ Ship design, power, damage and balance: see **SHIPS.md**. Wire format:
   planets on 60–4000 ls orbits, a Waypoint station in high orbit (3 planet
   radii) around a planet, 0–2 asteroid fields, and sometimes a nebula. Every
   4 × 4 block of sectors has at least one station.
+- **Stars** are as hot as their size makes them, and that is their colour: red
+  dwarfs below 3,700 K, then orange, yellow (like the Sun), white and, over
+  7,500 K, blue ones. About a quarter are something else (`galaxy.ODD_STARS`): **white
+  dwarfs** (12 %; as small as a planet, 14,000 K, and faint: a ship can go close),
+  **red giants** (8 %; 14 to 34 Suns across, their heat reaches some 1,000 to 2,000 ls)
+  and **blue giants** (6 %; their heat reaches up to 4,500 ls). The chart
+  names them. A map from before there were odd ones has them only in the rings
+  that open later (world.json `odd_from`): no star changes under a station.
 - About 2 % of sectors that would have a star have a **black hole** instead
   (5–30 solar masses, an event horizon of 15–90 km, no light). Their planets
   are pushed out past the reach of its tides and its gravity well.
@@ -504,6 +512,11 @@ source (a pulsar, a gamma-ray burst) is one entry in `glow.SOURCES`.
 
 Close to a star or a black hole (from level 0.6 on: about 100 ls from the Sun)
 space itself lights up: the ambient colour and the halo both grow faster.
+
+The light has the star's colour (`defaults.STARS`): dull red round a red dwarf,
+bluish white round a blue star. How far it reaches goes with what the star radiates:
+a red dwarf's glow starts tens of light-seconds out, a blue giant's thousands.
+Planets wear it too. The star of another sector is a point in its colour, never a second sun.
 
 Ships and stations are lit by the brightest source of their sector, from where
 it is and in its colour (`glow.starlight`, `raster.lamp`): one side bright, one

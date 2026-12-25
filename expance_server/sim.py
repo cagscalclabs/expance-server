@@ -1521,7 +1521,7 @@ class Sim:
         info = self.galaxy.sector(s.sx, s.sy)
         b = info.bodies[i]
         name = body_name(info, i)
-        s.hull.cause = (f"burned up in the {name}" if name == "Sun" else f"burned up in {name}") \
+        s.hull.cause = f"burned up in the {name if name == 'Sun' else name.lower()}" \
             if b.kind == BodyKind.STAR else (f"fell into {name}" if b.kind == BodyKind.BLACK_HOLE
                                              else f"crashed into {name}")
         s.hull.dead = True
@@ -3606,19 +3606,22 @@ class Sim:
             return
         rad = VW.FOCAL * b.radius / c[2]
         if b.kind == BodyKind.STAR:
+            kind, here = D.star_kind(b.look), (info.sx, info.sy) == (s.sx, s.sy)
             if dl.sprites is not None and rad >= 1.5:
-                dl.sphere(D.bare_star(seed) if lit and (info.sx, info.sy) == (s.sx, s.sy) else D.star(seed), p[0], p[1], max(3.0, rad), cam, None, obj=obj,
-                          fallback=Color.YELLOW)
-            else:
-                dl.disc(p[0], p[1], max(3.0, rad), Color.YELLOW)
-                dl.disc(p[0], p[1], max(5.0, rad * 1.25), Color.ORANGE, ring=True)
+                dl.sphere((D.bare_star if lit and here else D.star)(seed, b.look), p[0], p[1], max(3.0, rad), cam, None,
+                          obj=obj, fallback=kind.core)
+            elif here:
+                dl.disc(p[0], p[1], max(3.0, rad), kind.core)
+                dl.disc(p[0], p[1], max(5.0, rad * 1.25), kind.ring, ring=True)
+            else:                                # another sector's: a bright star, no sun
+                dl.disc(p[0], p[1], 1, kind.core)
         elif b.kind == BodyKind.PLANET:
             col = (Color.BLUE, Color.DKGREEN, Color.BROWN)[i % 3]
             if dl.sprites is not None and rad >= 2.0:
                 sun = next((k for k, x in enumerate(info.bodies) if x.kind == BodyKind.STAR), None)
                 where = self.where(info.sx, info.sy)
                 light = V.norm(V.sub(where[sun], where[i])) if sun is not None else None
-                dl.sphere(D.planet(seed, b.look), p[0], p[1], rad, cam, light, obj=obj, fallback=col)
+                dl.sphere(D.planet(seed, b.look, info.bodies[sun].look if sun is not None else ""), p[0], p[1], rad, cam, light, obj=obj, fallback=col)
             else:
                 dl.disc(p[0], p[1], max(2.0, rad), col)
                 dl.disc(p[0], p[1], max(3.0, rad + 1), Color.LTBLUE, ring=True)
