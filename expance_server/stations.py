@@ -742,6 +742,8 @@ def refit(sim, st: Station) -> None:
     ship = sim.ships.get(st.ship)
     if ship is None:
         return
+    if (test := sim.drills.at(st)) is not None:      # (first as it really is)
+        sim.drills.stop(test.pid, f"{st.name} was changed: the test is off.")
     old = ship.hull
     keep = {}
     for m in old.modules:
@@ -860,6 +862,8 @@ def take_stock(sim, st: Station, pid: int, want: dict[int, int]) -> str:
 
 def _warn(sim, st: Station, key: str, bad: bool, text: str) -> None:
     """Tell its friends once that something is wrong with it, until it is right again."""
+    if sim.drills.at(st) is not None:
+        return                                   # (only a test)
     if bad and key not in st.trouble:
         st.trouble.add(key)
         tell_friends(sim, st, f"{st.name} {text}", f"{st.name} {text} ({_when(sim)})", f"{st.name} {text[:12]}")
@@ -913,22 +917,23 @@ def _place_feels(sim, st: Station, ship) -> None:
 def _reload(sim, st: Station, ship) -> None:
     """Cooldowns, and its launchers loading from the stock: the kind they have,
     or with none of that left another of its family (homing ones first)."""
-    ship.cargo = st.stock
+    test = sim.drills.at(st)
+    stock = ship.cargo = st.stock if test is None else test.stock     # (a test spends none)
     for w in ship.weapons:
-        if w.part in LAUNCHERS and not w.mag and not st.stock.get(w.munition, 0):
+        if w.part in LAUNCHERS and not w.mag and not stock.get(w.munition, 0):
             w.munition = next((m.item for m in sorted(MUNITIONS.values(), key=lambda m: not m.guided)
-                               if m.family == w.tech.family and st.stock.get(m.item, 0)), w.munition)
-    had = sum(st.stock.values())
+                               if m.family == w.tech.family and stock.get(m.item, 0)), w.munition)
+    had = sum(stock.values())
     sim._reload(ship)
-    if sum(st.stock.values()) != had:
-        sim.book.dirty = True
+    if sum(stock.values()) != had:
+        sim.book.dirty = sim.book.dirty or test is None
         ship.hull.volatile = False               # (the stock is in its armoured core, not a hold)
 
 
 def step(sim, ship) -> None:
     """Power, repairs, and the turrets onto whoever attacked it lately."""
     st = sim.station_ships.get(ship.id)
-    if st is None:
+    if st is None or sim.drills.paused(st):
         return
     sim._step_power(ship)
     _reload(sim, st, ship)
@@ -948,7 +953,7 @@ def step(sim, ship) -> None:
     hull = ship.hull.integrity
     if hull >= ALARM_RESET:
         st.alarm = 0
-    elif st.alarm < len(ALARMS) and hull <= ALARMS[st.alarm]:
+    elif st.alarm < len(ALARMS) and hull <= ALARMS[st.alarm] and sim.drills.at(st) is None:
         while st.alarm < len(ALARMS) and hull <= ALARMS[st.alarm]:
             st.alarm += 1
         pct = round(hull * 100)
@@ -987,12 +992,15 @@ def attacked(sim, ship, attacker: int) -> bool:
     if st is None:
         return True
     a = sim.ships.get(attacker)
+    if a is not None and a.drill == st.id:       # (only a test)
+        return True
     if a is not None and a.ally:                 # a pilot's ally is a foe like them
         st.foes[attacker] = sim.ticks
         attacker = a.ally
     if attacker in sim.players and friend_of(sim, st, attacker):
         return False
     if attacker in sim.players:
+        sim.drills.real(st)
         st.foes[attacker] = sim.ticks
         if sim.ticks - st.warned >= 30 * TICK_RATE:
             st.warned = sim.ticks
@@ -1007,6 +1015,7 @@ def attacked(sim, ship, attacker: int) -> bool:
     if a is not None and not a.is_player:
         if a.raid != st.id:
             return False                         # (a stray shot of a hostile that leaves stations be)
+        sim.drills.real(st)
         st.foes[attacker] = sim.ticks
     return True
 
@@ -1182,7 +1191,8 @@ def save_hulls(sim) -> None:
     for sid, st in sim.station_ships.items():
         ship = sim.ships.get(sid)
         if ship is not None:
-            st.hull = hull_state(ship.hull)
+            test = sim.drills.at(st)
+            st.hull = hull_state(ship.hull if test is None else test.before.hull)
             _place(sim, st, ship)
     sim.book.dirty = True
 

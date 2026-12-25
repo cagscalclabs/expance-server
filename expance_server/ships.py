@@ -905,6 +905,19 @@ SENTINEL_DESIGN = _d(FrameId.VEX_RAIDER, (P.BEAM_LASER, P.LASER), (P.FUSION_DRIV
 # the Time-shifters' ship (endgame.py): its tube holds temporal charges
 SHIFTER_DESIGN = _d(FrameId.VEX_RAIDER, (P.DISRUPTOR, P.TORPEDO_TUBE), (P.FUSION_DRIVE, P.RADIATOR),
                     (P.SHIELD,), (P.RCS,), (P.BRIDGE,), (P.FUSION_REACTOR,))
+# who attacks a station whose defenses are tested, in turn, and how many (drill.py): the starters, then two
+# corvettes with better guns, and those upgraded
+ATTACK_SHIPS = (
+    ("AI skiff", 2, TEMPLATES[0].design),
+    ("AI corvette", 2, TEMPLATES[3].design),
+    ("Raider corvette", 3, _armed(_d(
+        FrameId.CORVETTE, (P.BEAM_LASER, P.BURST_LASER, P.DART_RACK), (P.FUSION_DRIVE, P.FUSION_DRIVE, P.RADIATOR),
+        (P.SHIELD, P.ARMOR), (P.ARMOR, P.ARMOR), (P.BRIDGE, P.RCS), (P.FUSION_REACTOR, P.RADIATOR)), 2)),
+    ("Siege corvette", 4, _armed(dataclasses.replace(_d(
+        FrameId.CORVETTE, (P.PLASMA_CANNON, P.PLASMA_CANNON, P.TORPEDO_TUBE),
+        (P.FUSION_DRIVE, P.FUSION_DRIVE, P.RADIATOR), (P.HEAVY_SHIELD, P.ARMOR), (P.HEAVY_SHIELD, P.ARMOR),
+        (P.BRIDGE, P.RCS), (P.FUSION_REACTOR, P.FUSION_REACTOR)), hull_alloy=Alloy.TITANIUM), 3)),
+)
 del P
 
 

@@ -167,6 +167,14 @@ class Camera:
         cam.back = cam.to_cam(pos)[2]
         return cam
 
+    @classmethod
+    def behind(cls, frame: V.Frame, back: float, up: float, look: V.Vec) -> "Camera":
+        """`back` m behind the centre of things and `up` above it, looking at `look`."""
+        eye = V.add(V.mul(frame.fwd, -back), V.mul(frame.up, up))
+        cam = cls(eye, V.Frame(V.sub(look, eye), frame.up))
+        cam.back = cam.to_cam(V.ZERO)[2]
+        return cam
+
     def slide(self, p: V.Vec) -> float:
         """How far a world point moves on screen when the ship turns, as a
         share of what a star does. The camera swings round the ship, not on

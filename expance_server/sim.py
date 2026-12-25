@@ -38,6 +38,7 @@ import numpy as np
 
 from . import clock as CK
 from . import defaults as D
+from . import drill as DR
 from . import fx as FX
 from . import protocol as P
 from . import raster as R
@@ -583,6 +584,8 @@ class Ship:
     #                         (tick its next check is due, this ship's sensors have it)
     rewinds: bool = False   # a base that turns back time (temporal.py)
     raid: int = 0           # HOSTILE: the station it is out to destroy (endgame.py)
+    drill: int = 0          # ... only to test it (drill.py)
+    watch: int = 0          # a pilot's: the station's ship they watch being tested
     # treaties (treaty.py)
     ally: int = 0           # HOSTILE: a boss that flies with this pilot
     errand: int = 0         # a planet mission's ship: the pilot whose it is (errands.py)
@@ -976,6 +979,7 @@ class Sim:
         self.treaties = TY.Treaties(self)         # who has been won over
         self.errands = ER.Errands(self)           # planet missions
         self.spars = SQ.Spars(self)               # dogfights agreed to
+        self.drills = DR.Drills(self)             # stations whose defenses are being tested
         self.guide = GD.Guide(self)               # ... and where they lead
         self.aims: dict[int, list[tuple[int, GD.Aim]]] = {}   # pid -> (colour, aim), the planet mission's first
         self.wakes = WK.Wakes(self)               # ... and those between the sectors
@@ -2086,6 +2090,7 @@ class Sim:
                 s.destroyed_ticks = 0
                 self._respawn(s)
             self.spars.left(pid)
+            self.drills.stop(pid)
         if s.destroyed and pid not in self.spars.back:
             return None
         if leaving:
@@ -2279,6 +2284,7 @@ class Sim:
 
     def remove_player(self, pid: int) -> None:
         st = self.players.get(pid)
+        self.drills.stop(pid)
         self.spars.left(pid)
         self.duels.left(pid)
         self.treaties.left(pid)
@@ -2497,6 +2503,12 @@ class Sim:
     def action(self, pid: int, action: int) -> None:
         s = self.ships.get(pid)
         if s is None or s.destroyed:
+            return
+        if s.watch:                              # their station's defenses are being tested
+            if action == Action.DOCK_ORBIT:
+                self.drills.stop(pid)
+            elif action not in (Action.TOGGLE_CAMERA, Action.NEXT_WEAPON):
+                self.send(pid, P.Msg(Channel.SYSTEM, DR.BUSY))
             return
         if action == Action.NEXT_WEAPON and s.weapons:
             # weapon *groups*: jump to the next weapon of a different type
@@ -2936,6 +2948,9 @@ class Sim:
         s = self.ships.get(pid)
         if s is None or s.destroyed:
             return False
+        if s.watch:
+            self.send(pid, P.Msg(Channel.SYSTEM, DR.BUSY))
+            return False
         if not self.galaxy.valid(sx, sy):
             self.send(pid, P.Msg(Channel.SYSTEM, "Course refused: no such sector."))
             return False
@@ -3338,21 +3353,22 @@ class Sim:
 
     def status_msg(self, pid: int) -> P.Status:
         s = self.ships[pid]
-        h = s.hull
+        o = self.ships.get(s.watch, s)           # whose hull, shields, weapons and power (drill.py)
+        h = o.hull
         flags = StatusFlags.NONE
         if s.warp:
             flags |= StatusFlags.WARPING
-        if s.docked is not None:
+        if s.docked is not None and not self.drills.watching(pid):
             flags |= StatusFlags.DOCKED
         if s.orbit is not None:
             flags |= StatusFlags.ORBIT
         if s.course is not None:
             flags |= StatusFlags.COURSE
-        if s.third_person:
+        if s.third_person or s.watch:
             flags |= StatusFlags.THIRD_PERSON
         if any(sec.overheated for sec in h.sections):
             flags |= StatusFlags.OVERHEAT
-        if s.ratio < 0.999:
+        if o.ratio < 0.999:
             flags |= StatusFlags.BROWNOUT
         if s.destroyed:
             flags |= StatusFlags.DESTROYED
@@ -3361,7 +3377,7 @@ class Sim:
                                     int(min(250, round(x.heat))))
                     for x in h.sections]
         weapons = []
-        for w in s.weapons[:P.MAX_WEAPONS]:
+        for w in o.weapons[:P.MAX_WEAPONS]:
             m = h.modules[w.module_index]
             if not m.online:
                 state = WeaponState.OFFLINE
@@ -3375,7 +3391,7 @@ class Sim:
             if w.ammo is None:
                 ammo, reserve = 255, 0xFFFF
             else:
-                ammo, reserve = min(254, w.mag), min(0xFFFE, s.cargo.get(w.ammo, 0))
+                ammo, reserve = min(254, w.mag), min(0xFFFE, o.cargo.get(w.ammo, 0))
             weapons.append(P.WeaponStatus(w.part, m.section, int(state), ammo,
                                           pct(cd_max - min(cd_max, max(0.0, w.cooldown)),
                                               cd_max),
@@ -3386,7 +3402,7 @@ class Sim:
             tid, trange = t.id, u32(d)
             thull = P.HULL_ERR if VD.garbled(self, s, t.id) else int(round(t.hull.integrity * 100))
         st = self.players.get(pid)
-        smax = s.hull.stats.shields
+        smax = h.stats.shields
         warp_shown = self._warp_now(s) if (s.warp or s.course is not None) else s.warp_set
         return P.Status(
             s.id, s.sx, s.sy, P.to_fix(s.pos[0] / LS), P.to_fix(s.pos[1] / LS),
@@ -3394,17 +3410,17 @@ class Sim:
             u32(s.speed), u32(s.set_speed), u32(self.sublight_cap(s)),
             min(255, int(round(warp_shown * 10))), min(255, int(round(self.warp_cap(s) * 10))),
             min(255, int(round(self._warp_effective(s) * 10))) if s.warp else 0,
-            pct(s.capacitor, h.stats.capacitor), pct(s.shield, smax) if smax else 255,
+            pct(o.capacitor, h.stats.capacitor), pct(o.shield, smax) if smax else 255,
             0 if s.destroyed else max(1, int(math.ceil(h.integrity * 100))),
-            sections, min(s.weapon_sel, 0xFF) if weapons and not s.weapon_none else 0xFF, weapons,
+            sections, min(s.weapon_sel, 0xFF) if weapons and not s.weapon_none and o is s else 0xFF, weapons,
             tid, trange, thull, u32(st.credits if st else 0),
-            int((StatusFlags2.BLACKOUT if s.blackout else 0)
-                | (StatusFlags2.SALVO if any(w.salvo > 0 for w in s.weapons) else 0)
+            int((StatusFlags2.BLACKOUT if o.blackout else 0)
+                | (StatusFlags2.SALVO if any(w.salvo > 0 for w in o.weapons) else 0)
                 | (StatusFlags2.ENGAGED if s.course is not None and s.course.follow else 0)
                 | (StatusFlags2.COLLIDE if s.collide else 0)
                 | (StatusFlags2.CLOAKED if s.cloaked else StatusFlags2.CLOAK_WAIT if s.cloak_on else 0)
                 | (s.combat_mode << P.MODE_SHIFT)),
-            *self._grav_status(s), *self._patrol_status(st), self._shield_sections(s),
+            *self._grav_status(s), *self._patrol_status(st), self._shield_sections(o),
             GA.status(s))
 
     @staticmethod
@@ -3492,6 +3508,8 @@ class Sim:
         or 0 when it is not theirs to steer (docked, orbit, autopilot,
         destroyed). Engaged, the steering stays theirs: held, it overrides
         the turn the combat mode makes."""
+        if s.watch:                              # round the station (drill.py)
+            return DR.WATCH_TURN
         if s.docked is not None or s.orbit is not None or s.destroyed \
                 or (s.course is not None and not s.course.follow):
             return 0.0
@@ -3571,8 +3589,10 @@ class Sim:
             dl = VW.DrawList(viewer.sprites, viewer.palette)
         else:
             dl = VW.DrawList()
-        cam = VW.Camera.for_ship(V.ZERO, s.frame, s.third_person)
-        flags = VW.VIEW_THIRD if s.third_person else 0
+        third = s.third_person or s.watch != 0
+        cam = VW.Camera.for_ship(V.ZERO, s.frame, third) if not s.watch else \
+            VW.Camera.behind(s.frame, DR.WATCH_BACK, DR.WATCH_UP, V.mul(s.frame.up, DR.WATCH_AIM))
+        flags = VW.VIEW_THIRD if third else 0
         if s.warp:
             flags |= VW.VIEW_WARP
         light = GL.glow(self, s, cam)
@@ -3583,8 +3603,9 @@ class Sim:
         hull_lamp, dl.lamp = GL.lamps(self, s, cam, dl.sprites, self.manual_turn(s) > 0.0)
 
         # 1. aim point and target marker always make it in
-        VW.crosshair(dl, cam, V.ZERO, s.frame, s.third_person,
-                     Color.RED if self.firing_solution(s) else Color.GREEN)
+        if not s.watch:
+            VW.crosshair(dl, cam, V.ZERO, s.frame, s.third_person,
+                         Color.RED if self.firing_solution(s) else Color.GREEN)
         t = self.ships.get(s.target)
         if t is not None and t.in_space and self.near(s, t.sx, t.sy) and CL.sees(s, t):
             rt = self.rel(s, t)
@@ -3623,7 +3644,7 @@ class Sim:
             dl.meshes = R.MeshBatch(gpu, dl.palette)
         # 3. own ship in third person
         h = s.hull
-        if s.third_person and not s.destroyed:
+        if s.third_person and not s.destroyed and not s.watch:
             model, tex = self._model_for(s, viewer)
             others_lamp, dl.lamp = dl.lamp, hull_lamp
             with dl.sliding(0.0):                # it stays put as the ship turns
@@ -3839,6 +3860,7 @@ class Sim:
             e.pos = V.add(e.pos, V.mul(e.vel, self.dt))
         self.effects = [e for e in self.effects if e.age < FX.life_ticks(e.kind)]
         self._step_bolts()           # before the ships: a new bolt shows at its muzzle first
+        self.drills.step()
         near = self.near_occupied()
         if self.every(VEX_WAKE_TICKS):
             self._wake_vex()
@@ -3857,6 +3879,8 @@ class Sim:
                     TM.step_base(self, s)
             elif s.errand:
                 self.errands.fly(s)
+            elif s.drill:
+                self.drills.fly(s)
             elif s.raid:
                 self.endgame.fly(s)          # whether a pilot is there or not
             elif s.ally:
@@ -3877,7 +3901,7 @@ class Sim:
             else:
                 continue
             if s.id in self.ships and not s.destroyed and s.docked is None \
-                    and s.kind != STARBASE and not s.ally:
+                    and s.kind != STARBASE and not s.ally and not s.drill:
                 self._hazards(s)             # starlight, tides, rocks
             if s.id in self.ships and not s.destroyed:
                 rep = s.hull.step_heat(s.eff(System.COOLING), self.dt)
@@ -4301,6 +4325,9 @@ class Sim:
         pitch = (1 if c & _PITCH_UP else 0) - (1 if c & _PITCH_DOWN else 0)
         yaw = (1 if c & _YAW_RIGHT else 0) - (1 if c & _YAW_LEFT else 0)
         roll = (1 if c & _ROLL_RIGHT else 0) - (1 if c & _ROLL_LEFT else 0)
+        if s.watch:
+            self._turn_manual(s, rest)
+            c &= ~_FIRE
         if s.docked is None and s.orbit is not None:
             self._step_orbit(s, pitch, yaw, roll)
         elif s.docked is None:
@@ -4880,6 +4907,9 @@ class Sim:
             return WS.systems_msg(self, pid, "No ship.")
         return WS.systems_msg(self, pid, WS.start(self, s, st, op, section, slot, alloy))
 
+    def panel_ui(self, pid: int) -> PN.UiState:
+        return PN._ui(self, pid)
+
     def panel_op(self, pid: int, msg: P.PanelOp) -> P.Panel | None:
         """A key on a PANEL screen (panel.py), answered with PANEL."""
         if pid not in self.players:
@@ -5266,6 +5296,8 @@ class Sim:
     def _step_bolts(self) -> None:
         turn = math.radians(BOLT_TRACK_DEG_S) * self.dt
         for b in list(self.bolts.values()):
+            if b.id not in self.bolts:       # (an earlier hit ended a test: drill.py)
+                continue
             step = b.spec.speed * self.dt
             t = self.ships.get(b.target) if b.target else None
             if t is not None and t.in_space and self.near(b, t.sx, t.sy):
@@ -5318,6 +5350,8 @@ class Sim:
             targets = SpatialIndex(self.ships.values())
             max_radius = max(o.radius for o in targets.items)
         for r in list(self.rockets.values()):
+            if r.id not in self.rockets:
+                continue
             t = self.ships.get(r.target)
             fwd = V.norm(V.sub(r.vel, r.base_vel))
             if r.fuel > 0:
@@ -5383,6 +5417,8 @@ class Sim:
         modules (a disruptor). `weapon`: what fired it (fight statistics)."""
         if not target.in_space:
             return None
+        if self.drills.hurt(target, attacker):
+            return None                  # (a test of a station's defenses is its own affair)
         if attacker != target.id and self.treaties.spared(target, attacker):
             return None
         if attacker != target.id and self._no_combat(target, attacker):
@@ -5481,6 +5517,8 @@ class Sim:
                     self._end_practice(target.id, "lost")   # beaten: put back, not destroyed
                     return
                 self._end_practice(target.id, "interrupted", restore=False)
+            if target.kind == STARBASE and self.drills.fell(target):
+                return
             self._destroy(target, attacker or 0)
 
     @staticmethod

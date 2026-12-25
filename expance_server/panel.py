@@ -153,6 +153,15 @@ def op(sim, pid: int, msg: P.PanelOp) -> P.Panel | None:
         return None
     ui = _ui(sim, pid)
     key = msg.key
+    if msg.panel == PanelId.STATION and (test := sim.drills.reporting(pid)) is not None:
+        if key == PanelKey.CLOSE:                # between two waves of a test (drill.py)
+            sim.drills.stop(pid)
+        else:
+            ui.panel = PanelId.STATION
+            if (shown := sim.drills.op(test, msg)) is not None:
+                return shown
+            ui.tab, ui.sel = len(_tabs(sim, s)) - 1, 0
+            return build(sim, pid)
     if key == PanelKey.CLOSE:
         ui.panel = PanelId.NONE
         sim.treaties.closed(pid)
@@ -609,6 +618,9 @@ def _rows_station(sim, pid, s, ui) -> list[Row]:
     stn = _berth(sim, s)[1]
     owner = stn.owned_by(st.name)
     rows = [Row(HEAD, f"{stn.name}: {stn.owner}'s")]
+    if stn.opened:
+        rows.append(Row(0, "Test defenses", ("test",),
+                        "[enter]: waves of ships attack it.|You watch. All damage is undone after."))
     rows.append(Row(GOOD if ui.give_cr else 0, f"Give credits|{_fmt(stn.credits)}|"
                     f"{_fmt(ui.give_cr) if ui.give_cr else ''}", ("give_cr",),
                     f"[+][-] {_fmt(GIVE_STEP)} cr, [enter] gives.|"
@@ -897,6 +909,8 @@ def _keys_station(sim, pid, s, st, ui, row, key, text) -> str:
                 ui.give_steel = 0
                 return _changed(sim, stn, f"Gave {n} steel plates.", refit=False)
             return ""
+        if act == ("test",):
+            return sim.drills.start(pid, stn) if key == PanelKey.ENTER else ""
         if act == ("slot",) and key == PanelKey.ENTER:
             return _changed(sim, stn, stn.buy_slot(), refit=False)
         if act[0] == "fit" and key == PanelKey.ENTER:

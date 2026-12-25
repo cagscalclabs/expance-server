@@ -989,6 +989,13 @@ rounds (− marks rounds to take aboard, ENTER takes them: free for the
 owner, half price for members) and its daily supply budget (the owner's
 + / − and ENTER), which the server spends on rounds once a day.
 
+The Station tab's "Test defenses" (server only, no new messages): while a
+wave attacks, STATUS has flag 0x02 (docked) clear and shows the station's
+hull, shields, weapons and power for the ship's, and VIEW is of the station from outside; the
+left and right / up and down keys of INPUT turn it, and ACTION 9 ends the
+test. After each wave comes a STATUS with the flag set again, then panel 1
+with flag 0x04: how the station stands; ENTER on its rows goes on or ends it.
+
 Panel 2 is the cargo hold (tabs Systems, Cargo; the client shows its own
 Systems screen for tab 0). Panel 3 comes with flag 0x04 as the answer to
 ACTION 9 with nothing in range: found a station there (a text row: its
