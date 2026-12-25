@@ -551,6 +551,15 @@ def _rows_stock(sim, st, s, ui, stn) -> list[Row]:
     else:
         rows.append(Row(DIM, f"Daily supply|{_fmt(stn.budget)}|cr/day|", ("budget",),
                         "The owner sets what the pool spends|on rounds each day."))
+    if owner:
+        k, have_pt = sim.book.deals_of(st.name), st.points["diplomacy"] > 0
+        top = k >= SN.SUPPLY_DEALS
+        rows.append(Row(DIM if top or not have_pt else GOOD,
+                        f"Supply discount|{SN.SUPPLY_OFF * k:.0%}|{k}/{SN.SUPPLY_DEALS}|", ("deal",),
+                        ("As low as prices go," if top else
+                         f"[enter]: 1 diplomacy point, {SN.SUPPLY_OFF:.0%} off" if have_pt else
+                         f"1 diplomacy point takes {SN.SUPPLY_OFF:.0%} off")
+                        + "|for good, at every station you own."))
     if stn.budget and stn.restock_at:
         h = max(0.0, stn.restock_at - sim.book.now()) / 3600
         rows.append(Row(DIM, f"Next run in {h:.0f} h" if h >= 1 else "Next run within the hour"))
@@ -790,7 +799,7 @@ def _keys_store(sim, pid, s, st, ui, row, key) -> str:
         ui.take.clear()
         ui.budget = None
         return "Moves cleared."
-    if row.act and row.act[0] in ("budget", "take"):
+    if row.act and row.act[0] in ("budget", "take", "deal"):
         return _keys_stock(sim, pid, s, st, ui, row, key)
     if not row.act or row.act[0] != "store":
         return ""
@@ -842,6 +851,8 @@ def _keys_store(sim, pid, s, st, ui, row, key) -> str:
 
 def _keys_stock(sim, pid, s, st, ui, row, key) -> str:
     stn = _berth(sim, s)[1]
+    if row.act == ("deal",):
+        return SN.buy_deal(sim, pid) if key == PanelKey.ENTER and stn.owned_by(st.name) else ""
     if row.act == ("budget",):
         if not stn.owned_by(st.name):
             return "!Only the owner sets the supply."

@@ -987,7 +987,8 @@ slots, fit and upgrade; only the owner downgrades, detaches, edits the
 members or renames. Its Store tab also lists the station's stock of
 rounds (− marks rounds to take aboard, ENTER takes them: free for the
 owner, half price for members) and its daily supply budget (the owner's
-+ / − and ENTER), which the server spends on rounds once a day.
++ / − and ENTER), which the server spends on rounds once a day,
+and the owner's supply discount (ENTER spends a diplomacy point).
 
 The Station tab's "Test defenses" (server only, no new messages): while a
 wave attacks, STATUS has flag 0x02 (docked) clear and shows the station's

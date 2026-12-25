@@ -103,6 +103,8 @@ CALLSIGN_MAX = 16
 SUPPLY_DAY_S = 86_400         # s between runs (real time)
 SUPPLY_STEP = 500             # cr a press when the owner sets the budget
 SUPPLY_MAX = 100_000          # cr a day at most
+SUPPLY_OFF = 0.15             # off a run's prices for each diplomacy point the owner has put in ...
+SUPPLY_DEALS = 3              # ... this many at most (more would make rounds worth buying to sell)
 MEMBER_PRICE = 0.5            # what members pay for stock: this x the item's price
 STOCK_BASE_KG = 20_000        # what the stock holds without cargo-hold modules
 # destroyed: what it drops, and to whom
@@ -306,9 +308,9 @@ class Station:
             return 0
         return max(1, round(ITEMS[item].price * MEMBER_PRICE))
 
-    def restock(self, capacity_kg: int, now: float) -> tuple[dict[int, int], int]:
+    def restock(self, capacity_kg: int, now: float, deals: int = 0) -> tuple[dict[int, int], int]:
         """The supply run: up to the budget from the pool, split evenly over
-        SUPPLY_ITEMS at full price (what is left over buys one more of
+        SUPPLY_ITEMS at the owner's price (supply_price; what is left over buys one more of
         each in turn while it can), into the stock up to capacity_kg.
         Returns (bought, cr spent); the next run is a day on."""
         self.restock_at = now + SUPPLY_DAY_S
@@ -318,27 +320,27 @@ class Station:
         if spend <= 0 or room <= 0 or not SUPPLY_ITEMS:
             return bought, 0
         left = spend
+        cost = {it: supply_price(it, deals) for it in SUPPLY_ITEMS}
         share = spend // len(SUPPLY_ITEMS)
         for it in SUPPLY_ITEMS:
-            n = min(share // ITEMS[it].price, room // ITEMS[it].mass_kg)
+            n = min(share // cost[it], room // ITEMS[it].mass_kg)
             if n > 0:
                 bought[it] = n
-                left -= n * ITEMS[it].price
+                left -= n * cost[it]
                 room -= n * ITEMS[it].mass_kg
         more = True
         while more:
             more = False
             for it in SUPPLY_ITEMS:
-                if ITEMS[it].price <= left and ITEMS[it].mass_kg <= room:
+                if cost[it] <= left and ITEMS[it].mass_kg <= room:
                     bought[it] = bought.get(it, 0) + 1
-                    left -= ITEMS[it].price
+                    left -= cost[it]
                     room -= ITEMS[it].mass_kg
                     more = True
-        cost = spend - left
-        self.credits -= cost
+        self.credits -= spend - left
         for it, n in bought.items():
             self.stock[it] = self.stock.get(it, 0) + n
-        return bought, cost
+        return bought, spend - left
 
     def _module(self, k: int) -> list:
         if not 0 <= k < len(self.modules):
@@ -426,6 +428,11 @@ def stock_kg(stock: dict[int, int]) -> int:
     return sum(ITEMS[i].mass_kg * n for i, n in stock.items() if i in ITEMS)
 
 
+def supply_price(item: int, deals: int) -> int:
+    """cr a round costs a supply run whose owner has `deals` (StationBook.deals)."""
+    return max(1, round(ITEMS[item].price * (1.0 - SUPPLY_OFF * deals)))
+
+
 def module_price(part: int) -> tuple[int, int]:
     """(cr, steel plates) to fit one `part` on a station."""
     return PARTS[part].cost, max(1, round(build_plates(part) * MODULE_STEEL_SHARE))
@@ -441,6 +448,7 @@ class StationBook:
         self.next_id = 1
         self.dirty = False
         self.notices: dict[str, list[str]] = {}   # callsign (lower) -> news for when they launch
+        self.deals: dict[str, int] = {}           # callsign (lower) -> diplomacy points put into cheaper supply runs
         self.on_notice = None                     # (callsign, text, key) of each: the PDA has it too
         if self.path and self.path.is_file():
             try:
@@ -451,6 +459,10 @@ class StationBook:
                         kept = [x[:120] for x in v if isinstance(x, str)][-MAX_NOTICES:]
                         if kept:
                             self.notices[k.lower()[:CALLSIGN_MAX]] = kept
+                deals = raw.get("deals")
+                for k, v in (deals.items() if isinstance(deals, dict) else ()):
+                    if isinstance(v, int) and not isinstance(v, bool) and v > 0:
+                        self.deals[k.lower()[:CALLSIGN_MAX]] = min(SUPPLY_DEALS, v)
                 for d in raw.get("stations", ()):
                     try:
                         st = Station.from_json(d)
@@ -467,6 +479,9 @@ class StationBook:
 
     def of_owner(self, name: str) -> Station | None:
         return next((s for s in self.stations.values() if s.owned_by(name)), None)
+
+    def deals_of(self, name: str) -> int:
+        return self.deals.get(name.lower(), 0)
 
     def finished_of(self, name: str) -> int:
         """How many finished stations `name` owns."""
@@ -529,6 +544,10 @@ class StationBook:
         self.notices.pop(new.lower(), None)          # (for whoever had it before)
         if news:
             self.notices[new.lower()] = news
+        deals = self.deals.pop(low, 0)
+        self.deals.pop(new.lower(), None)
+        if deals:
+            self.deals[new.lower()] = deals
         self.dirty = True
 
     def take_notices(self, name: str) -> list[str]:
@@ -547,7 +566,7 @@ class StationBook:
         self.dirty = False
         body = json.dumps({"v": 1, "next": self.next_id,
                            "stations": [s.to_json() for s in self.stations.values()],
-                           "notices": self.notices})
+                           "notices": self.notices, "deals": self.deals})
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".stations.")
@@ -1174,17 +1193,35 @@ def tick(sim) -> None:
         elif not st.done_at or now < st.done_at:
             st.opened = False
         if st.opened and st.budget and now >= st.restock_at:
-            bought, cost = st.restock(stock_capacity(sim, st), now)
+            deals = sim.book.deals_of(st.owner)
+            bought, cost = st.restock(stock_capacity(sim, st), now, deals)
             sim.book.dirty = True
             if bought:
                 n = sum(bought.values())
                 where = sim.galaxy.nearest_station(st.sx, st.sy)[2].name or "Waypoint"
-                tell_friends(sim, st, f"{st.name}: {n} rounds in from {where}, {cost:,} cr.")
+                tell_friends(sim, st, f"{st.name}: {n} rounds in from {where}, {cost:,} cr"
+                                      + (f" ({SUPPLY_OFF * deals:.0%} off)." if deals else "."))
             elif st.budget:
-                why = "the stock is full" if st.credits >= min(ITEMS[i].price
+                why = "the stock is full" if st.credits >= min(supply_price(i, deals)
                                                                for i in SUPPLY_ITEMS) \
                     else "the pool is empty"
                 tell_friends(sim, st, f"{st.name}: no supply run today: {why}.")
+
+
+def buy_deal(sim, pid: int) -> str:
+    """A diplomacy point for SUPPLY_OFF off the daily supply of every station
+    this pilot owns, now or later, for good. The panel's note."""
+    st, book = sim.players[pid], sim.book
+    had = book.deals_of(st.name)
+    if had >= SUPPLY_DEALS:
+        return "!That is the best price there is."
+    if st.points["diplomacy"] < 1:
+        return "!Needs 1 diplomacy point."
+    sim.award(pid, "diplomacy", -1)
+    book.deals[st.name.lower()] = had + 1
+    book.dirty = True
+    book.save()                                      # (now: the point goes with the pilot's next save)
+    return f"Daily supply: {SUPPLY_OFF * (had + 1):.0%} off from now on."
 
 
 def save_hulls(sim) -> None:

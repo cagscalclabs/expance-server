@@ -689,7 +689,9 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
   100,000): once a day (real time; the first run as soon as it is set)
   the pool spends up to that at the nearest Waypoint's prices, split
   evenly over the five kinds of round (whatever is left buys one more of
-  each in turn), into the stock: 20 t, plus what its cargo-hold modules
+  each in turn; a **supply discount** row, for the owner: a diplomacy point takes
+  15 % off, three times at most (45 %), for good and at every station they own,
+  now or later), into the stock: 20 t, plus what its cargo-hold modules
   carry. The owner takes rounds from it free; members pay half price, into
   the pool.
 - **A siege**: a station is built to last: 3,000 structure a section

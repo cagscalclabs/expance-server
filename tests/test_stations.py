@@ -683,6 +683,38 @@ def test_the_daily_supply_buys_rounds_from_the_pool_once_a_day(world, clock):
     assert any("pool is empty" in m.text for m in world.drain(pid) if isinstance(m, P.Msg))
 
 
+def test_diplomacy_points_make_the_daily_supply_cheaper(tmp_path, clock):
+    path = tmp_path / "stations.json"
+    world = S.Sim(Galaxy(7470), stations=SN.StationBook(path, clock))
+    pid, s, st = owned_station(world, clock, credits=50_000)
+    me = world.players[pid]
+    open_station(world, pid, 0)
+    i = row_of(world, pid, "Supply discount")
+    assert key(world, pid, PanelId.STATION, PanelKey.ENTER, i).note.startswith("!Needs 1")
+    me.points["diplomacy"] = 5
+    for k in (1, 2, 3):
+        p = key(world, pid, PanelId.STATION, PanelKey.ENTER, i)
+        assert len(p.note) <= 52 and all(len(x) <= 38 for x in p.detail.split("|"))
+        assert f"{15 * k}% off" in p.note and me.points["diplomacy"] == 5 - k
+    assert key(world, pid, PanelId.STATION, PanelKey.ENTER, i).note.startswith("!")
+    assert me.points["diplomacy"] == 2 and me.record_dirty
+    st.set_budget(5000, clock.t)
+    world.drain(pid)
+    for _ in range(S.CK.TICK_RATE):
+        world.step()
+    spent = 50_000 - st.credits
+    assert spent <= 5000 and spent == sum(SN.supply_price(i, 3) * n for i, n in st.stock.items())
+    assert sum(SH.ITEMS[i].price * n for i, n in st.stock.items()) > 1.7 * spent
+    assert any("(45% off)" in m.text for m in world.drain(pid) if isinstance(m, P.Msg))
+    # never so cheap that rounds are bought to be sold
+    assert all(SN.supply_price(i, SN.SUPPLY_DEALS) > int(SH.ITEMS[i].price * SH.SELL_RATE) for i in SN.SUPPLY_ITEMS)
+    # kept at once, whatever becomes of the station, and with a new callsign
+    again = SN.StationBook(path, clock)
+    assert again.deals_of("ANN") == 3
+    again.rename("Ann", "Zoe")
+    assert again.deals_of("zoe") == 3 and again.deals_of("Ann") == 0
+
+
 def test_the_stock_is_free_to_its_owner_and_half_price_to_members(world, clock):
     pid, s, st = owned_station(world, clock)
     st.members = ["Bob"]
