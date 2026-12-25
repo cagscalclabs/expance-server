@@ -7,6 +7,8 @@ waypoint list. The owner brings STATION_STEEL steel plates to it; once all
 of them are delivered it takes STATION_BUILD_S to finish (real time, so a
 restart does not lose the work). A finished station:
 
+* takes starlight like a ship: near a star it comes with the radiators that
+  keep it cool, at a higher price;
 * is a dock for its owner and the members the owner names (anyone else is
   refused), with refits, storage (see panel.py) and repairs;
 * has STATION_SLOTS module slots (up to STATION_MAX_SLOTS bought), filled
@@ -72,6 +74,11 @@ STATION_RADIUS = 300.0        # m (drawn, docked at, hit)
 STATION_FOE_S = 60            # s it remembers who attacked it
 STATION_REPAIR = 0.02         # fraction of its hull a second, once STATION_CALM_S unhurt
 STATION_CALM_S = 30
+# starlight: a finished pilot's station takes a star's heat as ships do. Near a
+# star it is founded with the radiators to carry this many times that heat
+HEAT_MARGIN = 1.25
+MAX_FIRST_RADIATORS = STATION_SLOTS - 1      # (the first generator has a slot too)
+HOT_ALARM, HOT_CALM = 60.0, 30.0             # a section's heat: its friends are told; told again after
 STATION_DOCK = 600.0          # m beyond its radius: docking range
 MAX_MEMBERS = 12
 NAME_MAX = 12                 # a station's name (it goes on the chart: SECTOR)
@@ -136,6 +143,7 @@ class Station:
     defenders: dict[int, int] = field(default_factory=dict)  # runtime: friend -> tick they hit a foe
     alarm: int = 0                  # runtime: ALARMS announced so far
     warned: int = -10_000           # runtime: tick the owner was last told of an attack
+    hot: bool = False               # runtime: its friends have been told that it overheats
     opened: bool = False            # runtime: its finish has been seen (chart, free generator)
 
     # ---- who
@@ -519,6 +527,48 @@ class StationBook:
             self.dirty = True
 
 
+# ---- starlight
+def starlight(sim, sx: int, sy: int, pos) -> float:
+    """Heat a second from the stars on a station at `pos` (Sim._starlight)."""
+    from . import physics as PH
+    from . import vec as V
+    from .sim import HEAT_FLUX_K
+    info, where = sim.galaxy.sector(sx, sy), sim.where(sx, sy)
+    return sum(HEAT_FLUX_K * PH.exposure(PH.flux(info.bodies[i].lum, max(1.0, V.dist(pos, where[i])))) ** 2
+               for i in info.hot)
+
+
+def cooled(heat: float, cooling: float) -> bool:
+    """Can radiators of `cooling` heat a second in all carry this starlight? (What
+    falls on one side; the hull sheds some of it by itself.)"""
+    from .combat import HEAT_BASE_DISSIPATION
+    return heat * HEAT_MARGIN <= cooling + HEAT_BASE_DISSIPATION
+
+
+def radiators_for(heat: float) -> int | None:
+    """How many radiators a station there is founded with; None: too hot for any."""
+    each = PARTS[PartId.RADIATOR].tech.cooling
+    return next((n for n in range(MAX_FIRST_RADIATORS + 1) if cooled(heat, n * each)), None)
+
+
+def founding_cost(radiators: int) -> int:
+    """cr to found a station, with its radiators and the steel in them."""
+    cr, steel = module_price(PartId.RADIATOR)
+    return STATION_COST + radiators * (cr + steel * ITEMS[ItemId.STEEL].price)
+
+
+def needs(sim, st: Station, k: int, stat: int | None = None) -> bool:
+    """Does the starlight here call for module k (or for its last level of `stat`)?"""
+    if not 0 <= k < len(st.modules) or st.modules[k][0] != PartId.RADIATOR:
+        return False
+    def cooling(mods) -> float:
+        return sum(PARTS[p].tech.upgraded(lv).cooling for p, lv in mods if p == PartId.RADIATOR)
+    part, levels = st.modules[k]
+    less = [] if stat is None else [[part, {**levels, stat: max(0, levels.get(stat, 0) - 1)}]]
+    heat = starlight(sim, st.sx, st.sy, st.pos)
+    return heat > 0 and not cooled(heat, cooling(st.modules[:k] + less + st.modules[k + 1:]))
+
+
 # ---- in the sim (a station is a Ship of kind STARBASE; these take the Sim) ----------
 
 
@@ -707,6 +757,16 @@ def step(sim, ship) -> None:
         return
     sim._step_power(ship)
     sim._reload(ship)
+    info = sim.galaxy.sector(ship.sx, ship.sy)
+    if info.hot and st.opened and not st.faction:       # (a site is under its builders' shades)
+        sim._starlight(ship, info)
+        top = max(x.heat for x in ship.hull.sections)
+        if top >= HOT_ALARM and not st.hot:
+            st.hot = True
+            tell_friends(sim, st, f"{st.name} is overheating! It needs its radiators.",
+                         f"{st.name} was overheating ({_when(sim)}).", f"{st.name} was overheating")
+        elif top <= HOT_CALM:
+            st.hot = False
     calm = sim.ticks - ship.last_hit >= STATION_CALM_S * TICK_RATE
     if calm:
         ship.hull.repair_step(STATION_REPAIR * sim.dt, sim.dt)
@@ -864,7 +924,8 @@ def destroyed(sim, ship, killer: int) -> None:
     sim.book.remove(st.id)
     a = sim.ships.get(killer)
     who = sim.players[killer].name if killer in sim.players else \
-        "the Time-shifters" if a is not None and a.raid else "unknown"
+        "the Time-shifters" if a is not None and a.raid else \
+        "the heat" if ship.hull.cause.startswith("overheated") else "unknown"
     tell_friends(sim, st, f"{st.name} was destroyed by {who}.",
                  f"{st.name} was destroyed by {who} ({_when(sim)}).", f"{st.name} was ")
     for p in sim.players.values():
@@ -906,6 +967,9 @@ def tick(sim) -> None:
             st.opened = True
             if not st.modules:
                 st.modules.append([int(FIRST_GENERATOR), {}])
+                n = radiators_for(starlight(sim, st.sx, st.sy, st.pos))      # (paid for with it)
+                st.modules += [[int(PartId.RADIATOR), {}]
+                               for _ in range(MAX_FIRST_RADIATORS if n is None else n)]
                 refit(sim, st)
                 sim.book.dirty = True
                 for pid, p in sim.players.items():

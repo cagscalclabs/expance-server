@@ -631,9 +631,19 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
 - **Founding**: [y=] in empty space opens the station screen; "Found a
   station here" (a name, up to 12 characters) costs **50,000 cr** and puts a
   construction site 3 km ahead. The site must be 100 km from any other
-  station, out of a star's heat and an asteroid field's core, and where
+  station, out of an asteroid field's core, and where
   the pull is at most 2 m/s² (Earth: beyond about 14,000 km). One station a
   pilot.
+- **Near a star** a finished station takes starlight as ships do, for good. It
+  must carry `HEAT_MARGIN` (1.25) times that heat with radiators (8 heat/s
+  each) and what the hull sheds itself (3), so it is founded with up to
+  three, in its first slots, their price and steel (600 cr each) added to
+  the 50,000. By the Sun: 1 from about 76 ls in, 2 from about 39 ls, and
+  gravity ends it at about 27 ls. Around brighter stars the heat does ("Too
+  hot here, even with radiators"). A radiator it can't spare is not detached
+  or downgraded. Without any, a hull spreads and sheds up to about 18 heat/s,
+  so by the Sun it only runs warm (a fight then overheats it sooner); by a
+  brighter star it burns. Its friends hear of it at 60 heat.
 - **Building**: the site shows in space (contacts, the view) but not on the
   chart, the World Map or the waypoint list. The owner brings **250 steel
   plates** (24.5 t: three loads of a cargo hold) and delivers them from

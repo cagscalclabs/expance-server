@@ -902,6 +902,8 @@ def _keys_station(sim, pid, s, st, ui, row, key, text) -> str:
         if act[0] == "module" and key == PanelKey.DEL:
             if not owner:
                 return "!Only the owner detaches modules."
+            if SN.needs(sim, stn, act[1]):
+                return "!It needs that, this close to the star."
             return _changed(sim, stn, stn.detach(act[1]))
         if act[0] == "stat":
             if key == PanelKey.ADD or key == PanelKey.ENTER:
@@ -909,6 +911,8 @@ def _keys_station(sim, pid, s, st, ui, row, key, text) -> str:
             if key == PanelKey.SUB:
                 if not owner:
                     return "!Only the owner downgrades."
+                if SN.needs(sim, stn, act[1], act[2]):
+                    return "!It needs that, this close to the star."
                 return _changed(sim, stn, stn.downgrade(act[1], act[2]))
             if key == PanelKey.DEL:
                 return "![del] on the module detaches it." if owner else ""
@@ -1012,12 +1016,12 @@ def _rows_space(sim, s, st) -> list[Row]:
     stn = sim.book.of_owner(st.name)
     rows = []
     if stn is None:
-        why = site_problem(sim, s)
+        why, n, cost = site_problem(sim, s), site_radiators(sim, s), _fmt(site_cost(sim, s))
         rows.append(Row(TEXT | (DIM if why else 0),
-                        f"Found a station here|{_fmt(SN.STATION_COST)} cr", ("found",),
-                        (f"!{why}" if why else
-                         f"[enter], name it, [enter]: {_fmt(SN.STATION_COST)} cr.") +
-                        f"|Then {SN.STATION_STEEL} steel plates finish it."))
+                        f"Found a station here|{cost} cr", ("found",),
+                        (f"!{why}" if why else f"[enter], name it, [enter]: {cost} cr.") +
+                        (f"|{_plural(n, 'radiator')} included. Then {SN.STATION_STEEL} steel." if n else
+                         f"|Then {SN.STATION_STEEL} steel plates finish it.")))
         return rows
     ship = sim.ships.get(stn.ship)
     near = ship is not None and sim.near(s, ship.sx, ship.sy) and \
@@ -1041,7 +1045,6 @@ def _rows_space(sim, s, st) -> list[Row]:
 
 def site_problem(sim, s) -> str:
     """Why a station cannot be founded where s is ('' if it can)."""
-    from . import physics as PH
     from . import vec as V
     from .protocol import BodyKind
     st = sim.players.get(s.id)
@@ -1051,17 +1054,16 @@ def site_problem(sim, s) -> str:
         return "You have a station already."
     if s.warp or s.docked is not None or s.orbit is not None:
         return "Not in warp, orbit or docked."
-    if st.credits < SN.STATION_COST:
-        return f"It costs {_fmt(SN.STATION_COST)} cr."
     site = station_site(s)
+    cost = site_cost(sim, s)
+    if st.credits < cost:
+        return f"It costs {_fmt(cost)} cr."
     info = sim.galaxy.sector(s.sx, s.sy)
     where = sim.where(s.sx, s.sy)
     for i, b in enumerate(info.bodies):
         d = V.dist(site, where[i])
         if b.kind == BodyKind.STATION and d < SN.STATION_MIN_SEP:
             return f"Too near {b.name or 'a Waypoint'}."
-        if b.lum > 0 and d < PH.hot_radius(b.lum):
-            return "Too hot here (starlight)."
         if b.kind == BodyKind.ASTEROIDS and d < sim.field_core(info, i):
             return "Inside an asteroid field."
         if d < b.radius * 1.05 and b.kind in (BodyKind.PLANET, BodyKind.STAR,
@@ -1071,6 +1073,8 @@ def site_problem(sim, s) -> str:
         o = sim.ships.get(other.ship)
         if o is not None and V.dist(site, o.pos) < SN.STATION_MIN_SEP:
             return f"Too near {other.name}."
+    if SN.radiators_for(SN.starlight(sim, s.sx, s.sy, site)) is None:
+        return "Too hot here, even with radiators."
     probe = _Probe(s.sx, s.sy, site)
     pull, inside = sim.gravity(probe)
     if inside is not None or V.length(pull) > SN.STATION_G_MAX:
@@ -1084,6 +1088,15 @@ class _Probe:
     sy: int
     pos: tuple
     ref: int = -2
+
+
+def site_radiators(sim, s) -> int:
+    """The radiators a station founded where s is comes with (starlight)."""
+    return SN.radiators_for(SN.starlight(sim, s.sx, s.sy, station_site(s))) or 0
+
+
+def site_cost(sim, s) -> int:
+    return SN.founding_cost(site_radiators(sim, s))
 
 
 def station_site(s) -> tuple:
@@ -1111,7 +1124,7 @@ def space_op(sim, pid: int, msg: P.PanelOp) -> P.Panel | None:
         name = msg.text.strip()[:SN.NAME_MAX]
         if not name or not P.is_valid_text(name):
             return space_panel(sim, s, "!Name: 1-12 characters.", show=False)
-        st.credits -= SN.STATION_COST
+        st.credits -= site_cost(sim, s)
         st.credits_dirty = True
         stn = sim.book.found(name, st.name, s.sx, s.sy, station_site(s))
         SN.spawn(sim, stn)

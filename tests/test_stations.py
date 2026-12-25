@@ -139,6 +139,65 @@ def test_founding_charges_and_puts_a_site_in_space_but_not_on_the_chart(world):
     assert "already" in PN.site_problem(world, s)
 
 
+def by_the_sun(sim, s, ls):
+    info = sim.galaxy.sector(*HOME)
+    sun = next(i for i, b in enumerate(info.bodies) if b.kind == P.BodyKind.STAR)
+    out_in_space(sim, s)
+    s.pos = V.add(sim.body_pos(info, sun), (0.0, ls * LS, 0.0))
+    s.ref = -2
+
+
+@pytest.mark.parametrize("ls,radiators", [(160, 0), (100, 0), (72, 1), (28, 2)])
+def test_a_station_near_the_sun_comes_with_its_radiators_and_lasts(world, ls, radiators):
+    pid, s = pilot(world)
+    by_the_sun(world, s, ls)
+    c0 = world.players[pid].credits
+    assert PN.site_problem(world, s) == ""
+    st = found(world, pid, s)
+    cost = SN.STATION_COST + radiators * 600
+    assert c0 - world.players[pid].credits == cost
+    assert SN.starlight(world, st.sx, st.sy, st.pos) > 0 or ls > 158
+    s.pos = V.add(world.ships[st.ship].pos, (SN.STATION_RADIUS + 1000.0, 0.0, 0.0))
+    finish(world, world.book.clock, pid, s, st)
+    assert [m[0] for m in st.modules] == [SN.FIRST_GENERATOR] + [SH.PartId.RADIATOR] * radiators
+    ship = world.ships[st.ship]
+    for _ in range(S.CK.ticks(180)):
+        SN.step(world, ship)
+        ship.hull.step_heat(ship.eff(P.System.COOLING), world.dt)
+        world.ticks += world.n
+    assert max(x.heat for x in ship.hull.sections) < 5.0 and ship.hull.integrity == 1.0 and not st.hot
+    if radiators:
+        assert SN.needs(world, st, 1) and not SN.needs(world, st, 0)
+        st.modules.append([int(SH.PartId.RADIATOR), {}])
+        assert not SN.needs(world, st, 1)                 # (one to spare)
+
+
+def test_by_a_brighter_star_it_burns_without_them(world, monkeypatch):
+    pid, s = pilot(world)
+    by_the_sun(world, s, 28)
+    monkeypatch.setattr(S, "HEAT_FLUX_K", 12.0)
+    assert "Too hot" in PN.site_problem(world, s)               # more than three can carry
+    monkeypatch.setattr(S, "HEAT_FLUX_K", 9.3)
+    assert PN.site_problem(world, s) == ""
+    st = found(world, pid, s)
+    finish(world, world.book.clock, pid, s, st)
+    assert len(st.modules) == 4
+    ship = world.ships[st.ship]
+    for m in ship.hull.by_part[SH.PartId.RADIATOR]:
+        m.hp = 0.0
+    world.drain(pid)
+    s.pos = V.add(s.pos, (5e10, 5e11, 0.0))
+    ship.hull.repair_step = lambda *a, **k: None                # (kept shot up)
+    texts = []
+    for _ in range(S.CK.ticks(1800)):
+        world.step()
+        texts += [m.text for m in world.drain(pid) if isinstance(m, P.Msg)]
+        if world.book.of_owner("Ann") is None:
+            break
+    assert any("overheating" in x for x in texts)
+    assert any("destroyed by the heat" in x for x in texts)
+
+
 @pytest.mark.parametrize("where,why", [("waypoint", "Too near"), ("sun", "hot"),
                                        ("credits", "costs")])
 def test_a_site_is_refused_where_it_cannot_stand(world, where, why):
