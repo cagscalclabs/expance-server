@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import copy
 from collections import Counter
+import datetime
 import dataclasses
 import functools
 import heapq
@@ -63,6 +64,8 @@ from . import advanced as AD
 from . import pvp as DU
 from . import cloak as CL
 from . import endgame as EG
+from . import errands as ER
+from . import guide as GD
 from . import treaty as TY
 from . import gas as GA
 from . import glow as GL
@@ -79,7 +82,7 @@ from .store import POINTS, SharedBook
 from .ships import (ALLOYS, AMMO, BLUEPRINT_PAY, EMITTERS, LASERS, LAUNCHERS, MUNITIONS, SHIELDS, WEAPON_PARTS,
                     C, ENGINES, FRAMES, GENERATORS, ITEMS, PARTS, POD_RELOAD_TICKS,
                     POD_ROCKETS, REFUND_RATE, SECTION_NAMES, SELL_RATE, SENSOR_BASE,
-                    SENSOR_PER_ARRAY, START_CREDITS, VEX_DESIGN, WARP_DRAW_FACTOR, Design,
+                    SENSOR_PER_ARRAY, START_CREDITS, DAILY_CREDITS, DAILY_PER_STATION, VEX_DESIGN, WARP_DRAW_FACTOR, Design,
                     CUSTODIAN_DESIGN, GHOST_DESIGN, SHADE_DESIGN, UMBRA_DESIGN, VEX_CHAMPION_DESIGN, VEX_CORONA_DESIGN, ItemId,
                     MODULE_ITEM, PRACTICE_ITEM, STATION_MODULES, DesignError, ItemCat, PartId, amount,
                     Section, cargo_kg,
@@ -157,7 +160,12 @@ AP_STOP_POINT = 5000.0            # m from a point target
 AP_STATION_STOP = 300.0           # m beyond a station's radius (inside dock range)
 AP_STAR_STOP = 3.0                # star radii, at least
 STAR_STOP_G = 10.0                # m/s^2: ... and no closer than where the pull is this
-AP_BODY_CLEAR = 1.5               # radii: the autopilot keeps this far from a body it passes
+AP_BODY_CLEAR = 2.0               # radii: the autopilot keeps this far from a body it passes
+AP_GOAL_CLEAR = 2.4               # ... and from the one it is going to (it arrives 3 out)
+AP_LOW_CLEAR = 1.15               # ... and at the least, when the goal is low over it
+AP_ROUND_RATE = 0.08              # rad/s round it at most (its velocity trails its nose ~2 s)
+AP_ROUND_TURN = 0.5               # ... and at most this share of the ship's turn rate
+AP_TANGENT = 1.1                  # it passes a body this far beyond that clearance
 AP_DETOUR = 1.25                  # it rounds what is in the way this far beyond its edge
 WELL_EXIT = 0.25                  # dropped out at a well: slowed to stop in this share of the way down
 AP_SURFACE = 0.5                  # the autopilot can always stop in this share of the way to a surface
@@ -446,6 +454,7 @@ class Course:
     follow: bool = False   # engaged (follow mode): stay on `ship` (never arrives), sublight only
     manual: bool = False   # engaged: the pilot's speed keys took the throttle (set_speed)
     guard: int = -1        # engaged, DEFENSE: the section kept toward the enemy
+    rounding: float = 0.0  # going round a body close by: m, its speed limit a rad/s, else 0
 
 
 @dataclass
@@ -572,6 +581,8 @@ class Ship:
     raid: int = 0           # HOSTILE: the station it is out to destroy (endgame.py)
     # treaties (treaty.py)
     ally: int = 0           # HOSTILE: a boss that flies with this pilot
+    errand: int = 0         # a planet mission's ship: the pilot whose it is (errands.py)
+    peaceful: bool = False  # ... one that does not fight unless it is shot at
     parley: int = 0         # HOSTILE: it holds its fire on this pilot, for now
     unpaid: bool = False    # HOSTILE: nothing to be had for destroying it
     peace: frozenset[str] = frozenset()   # a pilot's: the sectors (treaty.land_key) that are friends
@@ -846,6 +857,10 @@ class PlayerState:
     feats: set[str] = field(default_factory=set)         # FEATS done (each gives its point once)
     # treaty.land_key -> {"boss": whose boss flies with them, "back": unix time it is back}
     treaties: dict[str, dict] = field(default_factory=dict)
+    errand: ER.Errand | None = None      # the planet mission under way, and today's taken so far
+    errands_day: str = ""
+    errands_had: set[str] = field(default_factory=set)
+    daily: str = ""                      # the last day they had the daily pay (YYYY-MM-DD)
     advanced: dict[str, int] = field(default_factory=dict)   # branch -> rank (advanced.py)
     charted: set[tuple[int, int]] = field(default_factory=set)   # sectors entered (sensors.py)
     ui: object = None                    # the PANEL open and its carts (panel.UiState)
@@ -954,6 +969,9 @@ class Sim:
         self.duels = DU.Duels(self)               # fights between pilots, and their points
         self.voids = VD.Voids(self)               # void space's hunters
         self.treaties = TY.Treaties(self)         # who has been won over
+        self.errands = ER.Errands(self)           # planet missions
+        self.guide = GD.Guide(self)               # ... and where they lead
+        self.aims: dict[int, list[tuple[int, GD.Aim]]] = {}   # pid -> (colour, aim), the planet mission's first
         self.wakes = WK.Wakes(self)               # ... and those between the sectors
         self.starfield = VW.Starfield(VW.STARFIELD_SEED)
         self._where: dict[tuple[int, int, int], tuple[int, list[V.Vec]]] = {}
@@ -1241,10 +1259,12 @@ class Sim:
                 best = (t, i)
         return best
 
-    def _route(self, s: Ship, goal: V.Vec, target_body: int | None) -> V.Vec:
+    def _route(self, s: Ship, goal: V.Vec, target_body: int | None, sublight: bool = False) -> V.Vec:
         """Where the autopilot steers for `goal` (relative to s): straight
         at it, or past the edge of the gravity well (outside one: warp
-        cannot cross it) or the body (inside its well) in the way."""
+        cannot cross it) or the body (inside its well) in the way.
+        `sublight`: not going to warp, so wells are no obstacle, only what is
+        in them (and the heat and tides of stars and black holes)."""
         info = self.galaxy.sector(s.sx, s.sy)
         if not info.massive and not info.fields:
             return goal
@@ -1252,17 +1272,26 @@ class Sim:
         G2 = V.dot(goal, goal)
         if G2 <= 0:
             return goal
-        best = None
+        best, rounding = None, 0.0
         for i in info.massive:
             b = info.bodies[i]
             c = V.sub(where[i], s.pos)                   # the body, from the ship
             to_goal = V.dist(goal, c)
-            if V.length(c) > info.safe[i] and to_goal > info.safe[i]:
+            passing = V.length(c) > info.safe[i] and to_goal > info.safe[i] and (
+                not sublight or i in info.hot or i in info.holes)
+            if passing:
                 keep = info.safe[i]                      # passing by: around its well (or heat)
             else:
-                keep = b.radius * AP_BODY_CLEAR          # in it, or going there: its surface
-                if i == target_body or to_goal <= keep:
-                    continue
+                # in it, or going there: its surface. The body it is going to is
+                # in the way too when the arrival point is on its far side
+                keep = b.radius * (AP_GOAL_CLEAR if i == target_body else AP_BODY_CLEAR)
+                low = AP_LOW_CLEAR
+                if to_goal <= b.radius * low:
+                    if s.course is None or not s.course.ship or to_goal <= b.radius:
+                        continue                         # (a star: straight at it)
+                    low = 0.5 + 0.5 * to_goal / b.radius      # a ship skimming the ground
+                # something low over it (a station, a ship): as low as that takes
+                keep = max(b.radius * low, min(keep, to_goal * 0.8))
             t = V.dot(c, goal) / G2
             if not 0.0 < t < 1.0:
                 continue
@@ -1273,7 +1302,10 @@ class Sim:
             side = V.sub(near, c)
             if V.length(side) < 1e-6 * keep:
                 side = V.cross(c, s.frame.up)
-            best = (t, V.add(c, V.mul(V.norm(side, s.frame.right), keep * AP_DETOUR)))
+            best = (t, self._past(c, V.norm(side, s.frame.right), keep, passing))
+            # (passing at `keep`, its bearing turns at v keep / r^2: far out it need not slow)
+            r = V.length(c)
+            rounding = 0.0 if passing else max(r, r * r / (2.0 * keep))
         for i in info.fields:                   # and around the rocky cores of fields
             core = self.field_core(info, i)
             c = V.sub(where[i], s.pos)
@@ -1289,7 +1321,26 @@ class Sim:
             if V.length(side) < 1e-6 * core:
                 side = V.cross(c, s.frame.up)
             best = (t, V.add(c, V.mul(V.norm(side, s.frame.right), core * AP_DETOUR)))
+            rounding = 0.0
+        if s.course is not None:
+            s.course.rounding = rounding
         return goal if best is None else best[1]
+
+    @staticmethod
+    def _past(c: V.Vec, side: V.Vec, keep: float, passing: bool) -> V.Vec:
+        """Where to steer to pass a body at `c` (from the ship) on its `side`
+        (a unit vector), `keep` from its centre: well past the edge of a
+        gravity well; close to a body, along the tangent of the sphere to
+        stay out of, and up out of it from inside."""
+        if passing:
+            return V.add(c, V.mul(side, keep * AP_DETOUR))
+        r = V.length(c)
+        down = V.norm(c)
+        along = V.norm(V.sub(side, V.mul(down, V.dot(side, down))), side)
+        sin = keep * AP_TANGENT / r if r > 0 else 2.0
+        if sin < 1.0:
+            return V.add(V.mul(down, math.sqrt(1.0 - sin * sin)), V.mul(along, sin))
+        return V.sub(along, V.mul(down, min(1.0, 3.0 * (sin - 1.0))))
 
     def _field_speed(self, s: Ship, c: Course, a: float) -> float:
         """The autopilot's limit for asteroid fields: the field's safe speed
@@ -1458,13 +1509,14 @@ class Sim:
                 else f"Gravity: {name} at {share * 100:.0f}%. [graph]")
         self.send(s.id, P.Msg(Channel.ALERT, text))
 
-    def collision_ahead(self, s: Ship, info: SectorInfo) -> tuple[float, int] | None:
-        """(distance, body) where s's current velocity runs into the surface
-        of a planet, moon or star in its sector, or None."""
-        v = V.length(s.vel)
+    def collision_ahead(self, s: Ship, info: SectorInfo, way: V.Vec | None = None) -> tuple[float, int] | None:
+        """(distance, body) where s's current velocity (or `way`) runs into
+        the surface of a planet, moon or star in its sector, or None."""
+        way = s.vel if way is None else way
+        v = V.length(way)
         if v <= 0 or not info.massive:
             return None
-        u = V.mul(s.vel, 1.0 / v)
+        u = V.mul(way, 1.0 / v)
         where = self.where(s.sx, s.sy)
         best = None
         for i in info.massive:
@@ -1535,7 +1587,6 @@ class Sim:
         st = hull.stats
         s.capacitor = st.capacitor
         s.shield = st.shields
-        s.warp_set = max(WARP_MIN, st.warp)
         self._arm(s)
         return s
 
@@ -1831,7 +1882,7 @@ class Sim:
         self._step_reinforce(pilots)
         self._step_bosses(pilots)
         for v in self.ships.values():
-            if v.is_player or v.training or v.destroyed or v.raid or v.ally or v.parley:
+            if v.is_player or v.training or v.destroyed or v.raid or v.ally or v.parley or v.errand:
                 continue
             awake = any(self.near(v, p.sx, p.sy) and V.length(self.rel(v, p)) <= w
                         for p, w in pilots)
@@ -1879,7 +1930,8 @@ class Sim:
                    stored: dict[str, dict[int, int]] | None = None, unlocked=(),
                    blueprints=(), points: dict[str, int] | None = None, feats=(),
                    kept=(), advanced: dict[str, int] | None = None, charted=(),
-                   treaties: dict[str, dict] | None = None) -> int:
+                   treaties: dict[str, dict] | None = None, daily: str = "",
+                   errands: dict | None = None) -> int:
         """Register a player (in the shipyard, no ship in space yet)."""
         pid = self._alloc_id()
         self.players[pid] = PlayerState(name, credits)
@@ -1891,11 +1943,23 @@ class Sim:
         self.players[pid].blueprints = set(blueprints) - set(self.shared.parts)
         self.players[pid].points.update(points or {})
         self.players[pid].feats = set(feats)
+        self.players[pid].daily = daily
+        if errands:
+            st, had = self.players[pid], errands.get("had")
+            st.errand = ER.Errand.from_json(errands.get("now"), self)
+            st.errands_day = str(errands.get("day", ""))
+            st.errands_had = {x for x in had if isinstance(x, str)} if isinstance(had, list) else set()
         self.players[pid].kept = tuple(kept)
         self.players[pid].advanced = dict(advanced or {})
         self.players[pid].charted = set(charted)
         self.players[pid].treaties = {k: dict(v) for k, v in (treaties or {}).items()}
         return pid
+
+    def errands_saved(self, pid: int) -> dict:
+        """What to save of a pilot's planet missions."""
+        st = self.players[pid]
+        return {"now": st.errand.to_json() if st.errand is not None else None,
+                "day": st.errands_day, "had": sorted(st.errands_had)}
 
     def _spawn_point(self, info: SectorInfo, station: SBody) -> tuple[V.Vec, V.Vec]:
         """(position, facing) for a ship leaving a station: on the far side
@@ -2202,6 +2266,8 @@ class Sim:
         st = self.players.get(pid)
         self.duels.left(pid)
         self.treaties.left(pid)
+        self.errands.left(pid)
+        self.guide.left(pid)
         if st is not None and st.fight is not None:
             self.end_fight(pid, "left", tell=False)
         for d in [o for o in self.ships.values() if o.training and o.owner == pid]:
@@ -2343,6 +2409,22 @@ class Sim:
         self.send(pid, P.Msg(Channel.MISSION if reason == CreditReason.MISSION
                              else Channel.SYSTEM, text))
 
+    def daily_pay(self, pid: int) -> None:
+        """Once a day (the server's calendar day, as the nightly restart's
+        clock has it) a pilot is paid DAILY_CREDITS, and DAILY_PER_STATION for
+        each finished starbase they own. Days they were not on are not made
+        up. `daily` is saved in the same write as the credits."""
+        st = self.players[pid]
+        today = datetime.date.fromtimestamp(self.book.now()).isoformat()
+        if today <= st.daily:                    # (or the clock was set back)
+            return
+        st.daily = today
+        st.record_dirty = True
+        n = self.book.finished_of(st.name)
+        amount = DAILY_CREDITS + n * DAILY_PER_STATION
+        self.pay(pid, amount, CreditReason.DAILY, f"Daily pay: {amount} cr" + (
+            f" ({n} starbase{'' if n == 1 else 's'})." if n else "."))
+
     # ------------------------------------------------------------- inputs
     def set_input(self, pid: int, seq: int, controls: int, sent_ms: int | None = None,
                   at: float = 0.0) -> None:
@@ -2390,8 +2472,7 @@ class Sim:
             s.weapon_none = False
         s.course = None
         if s.ap_warp is not None and s.warp:
-            s.warp = False
-            self.send(s.id, P.Event(EventKind.WARP_DROPPED, WarpDrop.AUTOPILOT, 0))
+            self._drop_warp(s, WarpDrop.AUTOPILOT)
         s.ap_warp = None
         s.set_speed = min(s.speed, self.sublight_cap(s))    # keep cruising
         if text:
@@ -2741,6 +2822,8 @@ class Sim:
             return refuse("Warp unavailable: docked.")
         if s.hull.stats.warp <= 0:
             return refuse("No warp-capable engine.")
+        if self.errands.holds(s):
+            return refuse("A gravity trap holds you: destroy the raiders.")
         cap = self.warp_cap(s)
         if cap < WARP_MIN:
             return refuse("Warp drive offline or unpowered.")
@@ -2755,7 +2838,8 @@ class Sim:
         self._leave_orbit(s)
         s.fall = V.ZERO
         s.warp = True
-        s.warp_set = max(WARP_MIN, min(cap, s.warp_set))
+        if not quiet:
+            s.warp_set = WARP_MIN      # by hand: from the lowest, and [+] winds it up
         self.send(s.id, P.Event(EventKind.WARP_ENGAGED, int(round(self._warp_now(s) * 10)), 0))
         return True
 
@@ -3471,6 +3555,9 @@ class Sim:
                                        Color.RED if t.kind == HOSTILE and not t.ally else Color.GREEN,
                                        SHIP_MIN_PX if V.length(rt) <= SHIP_GROW_RANGE else 0.0):
                     flags |= VW.VIEW_TARGET_ON_SCREEN
+        for color, r, size in self.guide.marks(s):       # where the missions lead
+            with dl.sliding(cam.slide(r)):
+                VW.mission_mark(dl, cam, r, size, color)
         # 2. weapons fire goes here, on top of everything: rendered last
         # (step 6) so ship and station meshes get the sprite budget first
         fire_at = len(dl.prims)
@@ -3730,6 +3817,8 @@ class Sim:
                 SN.step(self, s)
                 if s.rewinds:
                     TM.step_base(self, s)
+            elif s.errand:
+                self.errands.fly(s)
             elif s.raid:
                 self.endgame.fly(s)          # whether a pilot is there or not
             elif s.ally:
@@ -3764,6 +3853,8 @@ class Sim:
             self.treaties.step()             # (first: it keeps the others off those it talks with)
             self.voids.step()
             self.wakes.step()
+            self.errands.step()
+            self.guide.step()
             self.endgame.step()
             SN.tick(self)                    # stations finished, and where they are
         self._step_vex_respawn(near)
@@ -3905,11 +3996,12 @@ class Sim:
         if s.is_player:
             if changed:
                 self.arrived(s)
-            if rim:
+            # a course always ends inside: turning onto it from the rim, the ship
+            # slides along the edge (_wrap) rather than losing the course to it
+            if rim and s.course is None:
                 if s.warp:
                     self._drop_warp(s, WarpDrop.RIM)
                 s.set_speed = 0.0
-                s.course = None
                 self.send(s.id, P.Msg(Channel.SYSTEM, "Galactic rim: nothing beyond."))
 
     def arrived(self, s: Ship) -> None:
@@ -3957,6 +4049,7 @@ class Sim:
             hint = {BodyKind.STATION: " [y=] dock.", BodyKind.PLANET: " [y=] orbit."}
             self.send(s.id, P.Msg(Channel.SYSTEM, "Autopilot: arrived." + hint.get(kind, "")))
             return
+        c.rounding = 0.0
         aim = self._route(s, rel, c.body if c.body != 0xFF else None) if d > 1.0 else s.frame.fwd
         s.frame.turn_toward(aim, math.radians(self._turn_rate(s)) * self.dt)
         ang = math.degrees(V.angle_between(s.frame.fwd, aim))
@@ -3966,10 +4059,14 @@ class Sim:
         a = self._accel(s) * (sum(s.hull.capability(e) for e in ENGINES) / drives
                                   if drives else 0.0)
         reach = brake_speed(max(0.0, remaining) * AP_MARGIN, a)   # fastest we may go
-        want = min((reach + pace) * align, self.surface_speed(s),
+        # (near a surface too: no way on until the nose is off the planet)
+        want = min((reach + pace) * align, self.surface_speed(s) * align,
                    self._field_speed(s, c, a))
+        if c.rounding:                   # no faster than it can steer round it
+            want = min(want, c.rounding * min(AP_ROUND_RATE, AP_ROUND_TURN
+                                              * math.radians(self._turn_rate(s))))
         sub = min(self.sublight_cap(s), self.sustainable_sublight(s))
-        cap = min(self.warp_cap(s), s.warp_set, self.sustainable_warp(s)) \
+        cap = min(self.warp_cap(s), self.sustainable_warp(s)) \
             if s.hull.stats.warp > 0 else 0.0
         if cap >= WARP_MIN and want >= 2.0 ** WARP_MIN * C * 1.2:
             n = max(WARP_MIN, min(cap, math.floor(math.log2(want / C) * 10) / 10))
@@ -4022,7 +4119,8 @@ class Sim:
         and selects the strongest weapon that bears (none if none does).
         Held steering keys override the turn; the speed keys take the
         throttle (Course.manual). Needs the lock and sensors above half
-        strength; warp ends it."""
+        strength; warp ends it. With a planet between them it goes round it
+        first (_follow_round), nose ahead."""
         if s.target != t.id:
             return self._cancel_course(s, "Disengaged: lock lost.")
         if s.eff(System.SENSORS) <= FOLLOW_SENSORS:
@@ -4040,7 +4138,12 @@ class Sim:
         sec, speed = self.follow_mount(s)
         if mode == DEFENSE:
             sec, speed = self._guard_section(s, c), 0.0
-        if mode != ATK_EZ80 and not s.controls & 0x3F:
+        c.rounding = 0.0
+        aim = self._route(s, rel, None, sublight=True) if d > 1.0 else rel
+        steer = not s.controls & 0x3F                      # (held keys win)
+        if aim is not rel:
+            return self._follow_round(s, c, rel, aim, steer)
+        if mode != ATK_EZ80 and steer:
             aim = self._lead_dir(rel, t.vel, speed) if speed and d <= LASER_RANGE * 1.5 \
                 else los
             s.frame.turn_axis_toward(A.SECTION_AXES[sec], aim,
@@ -4048,6 +4151,8 @@ class Sim:
         s.ap_warp = None
         if c.manual:
             s.ap_speed = min(s.set_speed, self.sublight_cap(s))
+            if mode != ATK_EZ80 and steer:                 # (the nose is not in the pilot's hands)
+                self._follow_brake(s)
             return
         # its speed along our heading, plus closing the gap to where it sits
         # follow_dist() off the mount (it changes with the selected weapon);
@@ -4058,6 +4163,36 @@ class Sim:
         want = V.dot(t.vel, fwd) + FOLLOW_K * V.dot(gap, fwd)
         facing = 1.0 if mode == ATK_EZ80 else max(0.0, V.dot(A.mount_axis(s.frame, sec), los))
         s.ap_speed = max(0.0, min(self.sublight_cap(s), want * (0.3 + 0.7 * facing)))
+        self._follow_brake(s)
+
+    def _follow_round(self, s: Ship, c: Course, rel: V.Vec, aim: V.Vec, steer: bool) -> None:
+        """Engaged, with a body in the way of the target: fly `aim`, round
+        it, no faster than the ship can steer and stop there."""
+        if steer:
+            s.frame.turn_toward(aim, math.radians(self._turn_rate(s)) * self.dt)
+        ang = V.angle_between(s.frame.fwd, aim)
+        align = max(0.0, math.cos(ang)) ** 8 if ang < math.pi / 3 else 0.0
+        want = min(self.sublight_cap(s), self.sustainable_sublight(s), self.surface_speed(s),
+                   s.set_speed if c.manual else FOLLOW_K * V.length(rel))
+        if c.rounding:
+            want = min(want, c.rounding * min(AP_ROUND_RATE, AP_ROUND_TURN
+                                              * math.radians(self._turn_rate(s))))
+        s.ap_warp = None
+        s.ap_speed = want * (align if steer else 1.0)
+        self._follow_brake(s)
+
+    def _follow_brake(self, s: Ship) -> None:
+        """Engaged: no faster than lets the ship stop short of a planet, moon
+        or star that its nose or its way points at."""
+        info = self.galaxy.sector(s.sx, s.sy)
+        hits = [h[0] for w in (s.vel, s.frame.fwd) if (h := self.collision_ahead(s, info, w)) is not None]
+        if not hits:
+            return
+        drives = sum(s.design.count(e) for e in ENGINES)
+        a = self._accel(s) * sum(s.hull.capability(e) for e in ENGINES) / drives if drives else 0.0
+        a = max(0.0, a - V.length(s.g))                    # (some of it holds the ship up)
+        lim = min(brake_speed(min(hits) * AP_MARGIN, a), self.surface_speed(s))
+        s.ap_speed = 0.0 if s.speed > lim * 1.02 else min(s.ap_speed, lim)
 
     @staticmethod
     def weapon_strength(w: Weapon) -> float:
@@ -4722,7 +4857,7 @@ class Sim:
             held.sort(key=lambda r: r.cat)
             return P.Market(0xFF, credits, cap, used, held[:24], text or "Not docked.")
         rows = []
-        for it in ITEMS.values():
+        for it in (i for i in ITEMS.values() if i.price):      # (not a mission's crates)
             room = (cap - used) // it.mass_kg + (int(GA.room(s) + 1e-6) if it.cat == ItemCat.GAS else 0)
             price = AD.item_price(st, it)
             rows.append(P.MarketItem(it.id, it.name, it.mass_kg, price,
@@ -5334,12 +5469,15 @@ class Sim:
             self.send(target.id, P.Msg(Channel.SYSTEM,
                                        f"Ship lost: {target.hull.cause}. Insurance "
                                        f"covers a new one."))
+            self.errands.pilot_down(target.id)
             return
         del self.ships[target.id]
         CL.forget(self, target.id)
         for s in self.ships.values():
             if s.target == target.id:
                 s.target = 0
+        if target.errand and self.errands.down(target):
+            return
         if target.ally:
             self.treaties.lost(target)
             return
@@ -5370,6 +5508,7 @@ class Sim:
             self.pay(killer, amount, CreditReason.BOUNTY,
                      f"{target.name} destroyed: {amount} cr{got}.")
             self._credit_kill(killer, target)
+            self.errands.killed(killer, target)
 
     def _boss_down(self, v: Ship, killer: int) -> None:
         """A boss destroyed: back in BOSS_RESPAWN_TICKS; its bounty and its
@@ -5491,6 +5630,11 @@ class Sim:
         self.send(pid, P.Msg(Channel.MISSION,
                              f"PATROL ORDERS: Destroy {need} Vex at {body_name(info, g[2])}, "
                              f"sector {g[0]},{g[1]}, for about {pay} cr. Set course on the map."))
+
+    @staticmethod
+    def patrol_rate(g) -> float:
+        """What a patrol pays for one Vex of garrison g."""
+        return MISSION_PAY_PER_LEVEL * (g.level if g is not None else 1.0)
 
     def _credit_kill(self, pid: int, vex: Ship) -> None:
         st = self.players[pid]

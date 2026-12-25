@@ -12,7 +12,8 @@ redeemed at the pilot's own station), "blueprints": [part id] (aboard, not redee
 "kept": [[part, alloy, [[stat, level]]]] (improved modules off the ship: ships.Kept),
 "points": {"diplomacy" | "combat" | "stealth": int}, "feats": [str] (what gave a
 point that can be earned once only), "treaties": {"x,y": {"boss": str, "back": unix
-time}} (whom they have won over: treaty.py), "callsign": str (account records)}.
+time}} (whom they have won over: treaty.py), "daily": "YYYY-MM-DD" (the last day they
+had the daily pay), "errands": {"now": errands.Errand | null, "day", "had"}, "callsign": str (account records)}.
 Pre-1.3 files stored the design itself as the record; those still load
 (with the starting credits).
 """
@@ -76,6 +77,16 @@ class PilotStore:
             return max(0, int(self._record(name).get("credits", START_CREDITS)))
         except (TypeError, ValueError):
             return START_CREDITS
+
+    def errands(self, name: str) -> dict:
+        """The pilot's planet mission and those they have had today (Sim.errands_saved)."""
+        raw = self._record(name).get("errands")
+        return raw if isinstance(raw, dict) else {}
+
+    def daily(self, name: str) -> str:
+        """The last day ("YYYY-MM-DD") the pilot had the daily pay, or ""."""
+        raw = self._record(name).get("daily")
+        return raw if isinstance(raw, str) and re.fullmatch(r"\d{4}-\d\d-\d\d", raw) else ""
 
     def cargo(self, name: str) -> dict[int, int]:
         """Items in the pilot's hold: {item id: count} (unknown items dropped)."""
@@ -176,7 +187,8 @@ class PilotStore:
             stored: dict[str, dict[int, int]] | None = None, unlocked=None,
             blueprints=None, points: dict[str, int] | None = None, feats=None,
             ship: dict | None | bool = False, kept=None, advanced=None, charted=None,
-            treaties: dict[str, dict] | None = None) -> None:
+            treaties: dict[str, dict] | None = None, daily: str | None = None,
+            errands: dict | None = None) -> None:
         """Save what is given, in one write. `ship`: as put_ship() (False:
         leave it as it is)."""
         rec = dict(self._record(name))
@@ -184,6 +196,10 @@ class PilotStore:
             rec.pop("ship", None)
         elif ship is not False:
             rec["ship"] = ship
+        if daily is not None:
+            rec["daily"] = daily
+        if errands is not None:
+            rec["errands"] = errands
         if points is not None:
             rec["points"] = {k: int(points.get(k, 0)) for k in POINTS}
         if feats is not None:

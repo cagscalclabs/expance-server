@@ -1115,6 +1115,9 @@ def draw_explosion(dl: DrawList, cam: Camera, pos: V.Vec, kind: int, size_m: flo
         dl.sprite(pl)
 
 
+MARK_MAX_PX = 45.0             # a mission's place this large needs no mark
+
+
 def bracket_or_arrow(dl: DrawList, cam: Camera, pos: V.Vec, radius: float,
                      color: int, min_px: float = 0.0) -> bool:
     """Target marker. Returns True if the target is on screen. `min_px`:
@@ -1131,6 +1134,15 @@ def bracket_or_arrow(dl: DrawList, cam: Camera, pos: V.Vec, radius: float,
     ang = math.atan2(-c[1], c[0]) if (c[0] or c[1]) else 0.0
     dl.add(Prim(Op.ARROW, (color, int(round(ang * 256 / math.tau)) & 0xFF)))
     return False
+
+
+def mission_mark(dl: DrawList, cam: Camera, pos: V.Vec, radius: float, color: int) -> None:
+    """bracket_or_arrow for a place or ship a mission leads to; nothing once it
+    fills a good part of the view."""
+    c = cam.to_cam(pos)
+    p = project(c)
+    if p is None or not _on_view(p[0], p[1]) or FOCAL * radius / c[2] <= MARK_MAX_PX:
+        bracket_or_arrow(dl, cam, pos, radius, color)
 
 
 def crosshair(dl: DrawList, cam: Camera, pos: V.Vec, frame: V.Frame, third: bool,

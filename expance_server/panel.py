@@ -23,6 +23,10 @@ Panels and their tabs ([left]/[right] on the calculator):
     upgrade levels, members, the name (stations.py has the rules).
 * CARGO (Systems [left]/[right]): Systems | Cargo; the hold,
   the blueprints aboard and the pilot's points.
+* MISSIONS (sensors [left]/[right]): Sector | Tactical | Missions; the patrol,
+  the planet mission under way, and in orbit what the planet offers (else which
+  planets have work). [enter] sets a course or takes a job, [del] twice gives
+  the mission up (errands.py).
 * SPACE ([y=] in space with nothing in range, PANEL_SHOW): found a
   station, or deliver steel to your construction site.
 
@@ -36,6 +40,7 @@ import textwrap
 from dataclasses import dataclass, field
 
 from . import advanced as AD
+from . import errands as ER
 from . import gas as GA
 from . import protocol as P
 from . import stations as SN
@@ -82,6 +87,7 @@ class UiState:
     budget: int | None = None                     # Store: the daily budget being set
     give_cr: int = 0
     give_steel: int = 0
+    sure: bool = False                            # Missions: [del] was pressed once
     where: object = None                          # the berth these carts are for
 
 
@@ -152,13 +158,16 @@ def op(sim, pid: int, msg: P.PanelOp) -> P.Panel | None:
         sim.treaties.closed(pid)
         return None
     if key == PanelKey.OPEN:
-        if msg.panel not in (PanelId.STATION, PanelId.CARGO, PanelId.SPACE):
+        if msg.panel not in (PanelId.STATION, PanelId.CARGO, PanelId.SPACE, PanelId.MISSIONS):
             return None
         if ui.panel != msg.panel:
             ui.sel = 0
         ui.panel = msg.panel
+        ui.sure = False
         if msg.panel == PanelId.CARGO:
             ui.tab = 1
+        elif msg.panel == PanelId.MISSIONS:
+            ui.tab = 2
         elif msg.panel == PanelId.STATION and (ui.tab >= len(_tabs(sim, s)) or msg.tab == 0xFF):
             ui.tab = 0
         if msg.panel == PanelId.SPACE:
@@ -168,8 +177,10 @@ def op(sim, pid: int, msg: P.PanelOp) -> P.Panel | None:
         return build(sim, pid, "!That screen is closed.") if ui.panel else None
     if ui.panel == PanelId.SPACE:
         return space_op(sim, pid, msg)
+    if key != PanelKey.DEL:
+        ui.sure = False
     if key == PanelKey.TAB:
-        n = len(_tabs(sim, s)) if ui.panel == PanelId.STATION else \
+        n = 3 if ui.panel == PanelId.MISSIONS else len(_tabs(sim, s)) if ui.panel == PanelId.STATION else \
             2 if ui.panel == PanelId.CARGO else 1
         if 0 <= msg.tab < n:
             ui.tab, ui.sel = msg.tab, 0
@@ -214,7 +225,11 @@ def build(sim, pid: int, note: str = "", flags: int = 0) -> P.Panel:
         return P.Panel(PanelId.STATION, 0, [], 0, 0, "Not docked", "", "", note="!Not docked.")
     rows = _rows(sim, pid)
     ui.sel = _selectable(rows, ui.sel, 1) if rows else 0
-    if ui.panel == PanelId.CARGO:
+    if ui.panel == PanelId.MISSIONS:
+        tabs = ["Sector", "Tactical", "Missions"]
+        title, cols, heads = "Missions", [92, 0], "Mission|How hard|Pay"
+        keys = "[enter] take / course  [del] give up|[<][>] tabs  [clear] back"
+    elif ui.panel == PanelId.CARGO:
         tabs = ["Systems", "Cargo"]
         title, cols, heads = "Cargo hold", [104, 0], "Item|Qty|kg"
         keys = "[<][>] tabs  [clear] back"
@@ -286,6 +301,8 @@ def _rows(sim, pid: int) -> list[Row]:
     ui = st.ui
     if ui.panel == PanelId.CARGO:
         return _rows_cargo(sim, s)
+    if ui.panel == PanelId.MISSIONS:
+        return _rows_missions(sim, pid, s)
     if ui.panel != PanelId.STATION or _berth(sim, s) is None:
         return []
     tabs = _tabs(sim, s)
@@ -305,8 +322,90 @@ def _step(item: int) -> int:
 def _item_detail(it) -> str:
     if it.cat == ItemCat.GAS:
         return f"A fusion reactor runs {GA.KINDS[it.id].minutes:.0f} min on 1 kg.|10 kg a press; the tank fills first."
+    if it.id == ItemId.FREIGHT:
+        return f"{it.mass_kg} kg each. A planet mission's:|not yours to sell."
     what = "explosive" if it.explosive else "not explosive"
     return f"{it.mass_kg} kg each, {what}.|Sells back at half price."
+
+
+SURE = "!Give it up? Press [del] again."
+
+
+def _wrap(text: str) -> str:
+    """For `detail`: two lines, as wide as the screen."""
+    return "|".join(textwrap.wrap(text, 39)[:2])
+
+
+def _rows_missions(sim, pid: int, s) -> list[Row]:
+    from .sim import body_name, patrol_pay
+    st = sim.players[pid]
+    er = sim.errands
+    rows = [Row(HEAD, "Patrol, from the Waypoint")]
+    m = st.mission
+    if m is None:
+        rows.append(Row(DIM, "New orders soon.", ()))
+    else:
+        info = sim.galaxy.sector(*m.sector)
+        g = next((g for g in info.garrisons if g.body == m.body), None)
+        pay = patrol_pay(sim.patrol_rate(g) * m.required, *m.sector)
+        rows.append(Row(0, f"Destroy {m.required} at {body_name(info, m.body)[:14]}|{m.progress}/{m.required}|{pay:,} cr",
+                        ("patrol",), f"Sector {m.sector[0]},{m.sector[1]}.|[enter] sets a course there."))
+    rows.append(Row(HEAD, "Planet mission"))
+    e = st.errand
+    if e is None:
+        rows.append(Row(DIM, "None. Take one below.", ()))
+    else:
+        left = f"{int(e.left) // 60}:{int(e.left) % 60:02d}" if e.limit else er.rating(e)
+        rows.append(Row(GOOD, f"{ER.KINDS[e.kind].title}|{left}|{e.pay:,} cr", ("errand",), _wrap(er.says(e))))
+        rows.append(Row(DIM, er.progress(e, pid)[:P.PANEL_CELL], ("errand",), _wrap(er.says(e))))
+    i = er.orbiting(s)
+    if i is not None:
+        info = sim.galaxy.sector(s.sx, s.sy)
+        rows.append(Row(HEAD, f"{body_name(info, i)} has today"))
+        jobs = er.open_offers(st, s.sx, s.sy, i)
+        rows += [Row(0, f"{ER.KINDS[o.kind].title}|{er.rating(o)}|{o.pay:,} cr", ("take", o), _wrap(er.says(o, s)))
+                 for o in jobs]
+        if not jobs:
+            rows.append(Row(DIM, "Nothing more. Ask again tomorrow.", ()))
+        return rows
+    info = sim.galaxy.sector(s.sx, s.sy)
+    where = sim.where(s.sx, s.sy)
+    there = sorted(((k, n) for k in ER.givers(info) if (n := len(er.open_offers(st, s.sx, s.sy, k)))),
+                   key=lambda x: ((where[x[0]][0] - s.pos[0]) ** 2 + (where[x[0]][1] - s.pos[1]) ** 2))
+    rows.append(Row(HEAD, "Planets with work, nearest first"))
+    rows += [Row(0, f"{body_name(info, k)}||{n} job{'' if n == 1 else 's'}", ("goto", k),
+                 "[enter] sets a course. Orbit it ([y=])|to see what they need.") for k, n in there]
+    if not there:
+        rows.append(Row(DIM, "None in this sector today.", ()))
+    return rows
+
+
+def _act_missions(sim, pid: int, ui: UiState, row: Row, key: int) -> str:
+    st, s = sim.players[pid], sim.ships.get(pid)
+    what = row.act[0]
+    if key == PanelKey.DEL and what == "errand":
+        if not ui.sure:
+            ui.sure = True
+            return SURE
+        ui.sure = False
+        return sim.errands.give_up(pid)
+    ui.sure = False
+    if key != PanelKey.ENTER:
+        return ""
+    if s.destroyed:
+        return "!Not without a ship."
+    if what == "take":
+        note = sim.errands.take(pid, row.act[1])
+        if st.errand is not None and not note.startswith("!"):
+            ui.sel = next(i for i, r in enumerate(_rows_missions(sim, pid, s)) if r.act == ("errand",))
+        return note
+    if what == "errand":
+        return sim.errands.course(pid) if st.errand is not None else ""
+    if what == "goto":
+        return "Course set." if sim.set_course(pid, s.sx, s.sy, row.act[1]) else "!Course refused."
+    if what == "patrol" and st.mission is not None:
+        return "Course set." if sim.set_course(pid, *st.mission.sector, st.mission.body) else "!Course refused."
+    return ""
 
 
 def _rows_cargo(sim, s) -> list[Row]:
@@ -383,7 +482,7 @@ def _rows_sell(sim, pid, s, ui) -> list[Row]:
     cat = None
     for it in ORDERED_ITEMS:
         have = s.cargo.get(it.id, 0)
-        if have <= 0:
+        if have <= 0 or it.id == ItemId.FREIGHT:           # (somebody else's)
             continue
         if it.cat != cat:
             cat = it.cat
@@ -412,7 +511,7 @@ def _rows_store(sim, pid, s, ui) -> list[Row]:
     rows = []
     for it in ORDERED_ITEMS:
         have, kept = s.cargo.get(it.id, 0), stored.get(it.id, 0)
-        if have <= 0 and kept <= 0:
+        if have <= 0 and kept <= 0 or it.id == ItemId.FREIGHT:
             continue
         m = ui.moves.get(it.id, 0)
         move = f"+{m}" if m > 0 else str(m) if m < 0 else ""
@@ -563,6 +662,8 @@ def _act(sim, pid: int, ui: UiState, row: Row, key: int, text: str) -> str:
     st = sim.players[pid]
     if ui.panel == PanelId.CARGO:
         return ""
+    if ui.panel == PanelId.MISSIONS:
+        return _act_missions(sim, pid, ui, row, key) if row.act else ""
     kind = _tabs(sim, s)[ui.tab][0]
     if kind == "buy":
         return _keys_buy(sim, pid, s, st, ui, row, key)

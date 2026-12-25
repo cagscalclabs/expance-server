@@ -428,6 +428,11 @@ class StationBook:
     def of_owner(self, name: str) -> Station | None:
         return next((s for s in self.stations.values() if s.owned_by(name)), None)
 
+    def finished_of(self, name: str) -> int:
+        """How many finished stations `name` owns."""
+        now = self.now()
+        return sum(1 for s in self.stations.values() if s.owned_by(name) and s.complete(now))
+
     def in_sector(self, sx: int, sy: int) -> list[Station]:
         return sorted((s for s in self.stations.values() if (s.sx, s.sy) == (sx, sy)),
                       key=lambda s: s.id)

@@ -44,7 +44,7 @@ log = logging.getLogger("expance.render")
 MAX_WORKERS = 8
 MAX_PENDING = 2              # a player's views queued at a worker before the next is skipped
 # the parts of the world a view is drawn from (Sim attributes)
-WORLD_FIELDS = ("ticks", "ships", "bolts", "rockets", "effects")
+WORLD_FIELDS = ("aims", "ticks", "ships", "bolts", "rockets", "effects")
 
 
 MiB = 1 << 20

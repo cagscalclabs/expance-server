@@ -359,6 +359,45 @@ def test_warp_factor_limits(world):
     assert s.warp_set == pytest.approx(S.WARP_MIN)
 
 
+def test_warp_by_hand_starts_at_factor_1_every_time(world):
+    clear_vex(world)
+    pid, s = pilot(world, RACER)
+    undock(world, pid, s)
+    assert world.status_msg(pid).warp_set == 10
+    for _ in range(2):                                 # the last factor is not kept either
+        world.drain(pid)
+        world.action(pid, Action.WARP)
+        assert events(world.drain(pid), EventKind.WARP_ENGAGED)[0].a == 10
+        run(world, 100)
+        assert s.warp and s.speed <= 2 * C * 1.001
+        for _ in range(30):
+            world.action(pid, Action.SPEED_UP)
+        assert s.warp_set == pytest.approx(4.0)
+        world.action(pid, Action.WARP)
+        assert not s.warp
+
+
+def test_the_autopilot_warps_past_1_and_taking_over_drops_out(world):
+    clear_vex(world)
+    pid, s = pilot(world, RACER)
+    undock(world, pid, s)
+    world.action(pid, Action.WARP)                     # (a tap by hand leaves the setting at 1)
+    world.action(pid, Action.WARP)
+    world.set_course(pid, s.sx + 1, s.sy, 0xFF)
+    for _ in range(1600):
+        world.step()
+        if s.warp and world._warp_now(s) > 3.0:
+            break
+    assert s.warp and world._warp_now(s) > 3.0
+    run(world, 60)
+    assert s.speed > 2 * C
+    world.drain(pid)
+    world.action(pid, Action.SPEED_DOWN)               # taken over: out of warp, and its speed gone
+    assert s.course is None and not s.warp
+    assert events(world.drain(pid), EventKind.WARP_DROPPED)[0].a == WarpDrop.AUTOPILOT
+    assert s.speed <= world.sublight_rating(s) * 1.001
+
+
 @pytest.mark.parametrize("setup,text", [
     ("docked", "docked"),
     ("no_warp", "No warp"),
@@ -439,8 +478,8 @@ def test_capacitor_buffers_then_blackout(world):
     clear_vex(world)
     pid, s = pilot(world)
     undock(world, pid, s)
-    s.warp_set = 2.0
-    world.action(pid, Action.WARP)          # Patrol: warp 2 draws more than the reactor
+    world.action(pid, Action.WARP)
+    s.warp_set = 2.0                        # Patrol: warp 2 draws more than the reactor
     assert s.warp
     world.step()
     assert s.ratio == 1.0 and s.capacitor < s.hull.stats.capacitor
@@ -1627,7 +1666,7 @@ def test_buy_and_sell_rockets_when_docked(world):
     assert st.credits == c0 - 5 * 50 and m.credits == st.credits
     assert (m.hold_kg, m.cargo_kg) == (SH.HOLD_KG, 300)
     # every item, module and service is for sale, grouped by category
-    assert sorted(r.item for r in m.items) == sorted(list(SH.ITEMS) + [
+    assert sorted(r.item for r in m.items) == sorted([i for i in SH.ITEMS if i != SH.ItemId.FREIGHT] + [
         SH.MODULE_ITEM | p for p in SH.STATION_MODULES] + [SH.PRACTICE_ITEM])
     cats = [r.cat for r in m.items]
     assert cats == sorted(cats) and cats[-1] == SH.ItemCat.SERVICES

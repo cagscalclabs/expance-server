@@ -538,6 +538,7 @@ def test_leaving_warp_keeps_no_more_than_sublight_speed():
     place(s, V.add(sim.body_pos(info, i), (300 * LS, 200 * LS, 0.0)), (1.0, 0.0, 0.0))
     s.ref = sim.frame_at(s.sx, s.sy, s.pos)
     sim.action(pid, Action.WARP)
+    s.warp_set = 7.0
     run(sim, ticks(3))
     assert s.warp and s.speed > 10 * S.C
     sim.action(pid, Action.WARP)                            # dropped at speed: not 10c on
@@ -644,3 +645,70 @@ def test_the_collision_warning_repeats_while_it_lasts():
     assert collisions(sim, pid) == []
     run(sim, ticks(2))
     assert len(collisions(sim, pid)) == 1
+
+
+# ---- the autopilot and the body it is going to (it flew into Mercury) --------------------
+
+def lowest(sim, pid, s, body, seconds=600):
+    """Fly the course set to its end; the lowest s came over `body`, in radii."""
+    info = sim.galaxy.sector(*HOME)
+    low = math.inf
+    for _ in range(ticks(seconds)):
+        sim.step()
+        assert not s.destroyed, s.hull.cause
+        low = min(low, V.dist(s.pos, sim.body_pos(info, body)) / info.bodies[body].radius)
+        if s.course is None:
+            return low
+    raise AssertionError(f"never arrived ({low:.2f} radii at the lowest)")
+
+
+@pytest.mark.parametrize("name", ["Mercury", "Moon", "Jupiter"])
+@pytest.mark.parametrize("out,off", [(40.0, 0.0), (40.0, 0.5), (3.0, 0.0), (1.3, 0.0)])
+@pytest.mark.parametrize("design", [PATROL, WARDEN], ids=["patrol", "warden"])
+def test_the_autopilot_goes_round_the_body_it_is_going_to(name, out, off, design):
+    """The arrival point is on the far side: not through the planet to it."""
+    sim, pid, s = sol(design=design)
+    info, i = idx(sim, name)
+    c, r = sim.body_pos(info, i), info.bodies[i].radius
+    away = V.norm(V.sub(c, sim.body_arrival(info, i)))
+    side = V.norm(V.cross(away, (0.0, 0.0, 1.0)))
+    place(s, V.add(c, V.add(V.mul(away, out * r), V.mul(side, off * r))), V.mul(away, -1.0))
+    s.ref = sim.frame_at(s.sx, s.sy, s.pos)
+    assert sim.set_course(pid, *HOME, i)
+    low = lowest(sim, pid, s, i)
+    assert low > min(out, S.AP_GOAL_CLEAR) - 0.3        # (3 out, nose on it: it dips a little)
+    assert V.dist(s.pos, sim.body_arrival(info, i)) < S.AP_STOP_POINT + S.AP_DONE + 50
+
+
+def test_the_autopilot_leaves_orbit_clear_of_the_planet_it_is_at():
+    sim, pid, s = sol()
+    info, i = idx(sim, "Mercury")
+    _, j = idx(sim, "Earth")
+    c, r = sim.body_pos(info, i), info.bodies[i].radius
+    away = V.norm(V.sub(c, sim.body_pos(info, j)))         # Mercury between it and Earth
+    place(s, V.add(c, V.mul(away, 3.0 * r)), V.mul(away, -1.0))
+    s.ref = sim.frame_at(s.sx, s.sy, s.pos)
+    assert sim.set_course(pid, *HOME, j)
+    assert lowest(sim, pid, s, i) > S.AP_BODY_CLEAR - 0.2
+
+
+@pytest.mark.parametrize("design", [PATROL, RACER], ids=["patrol", "racer"])
+@pytest.mark.parametrize("at,fwd", [((-1, -1, -0.04), (-0.91, -0.39, 0.15)),
+                                    ((1, 0.58, 0.33), (0.99, 0.07, 0.07)),
+                                    ((-0.24, 0.92, 1), (-0.13, 0.47, 0.87)),
+                                    ((1, -1, -0.16), (0.98, -0.13, -0.15))])
+def test_a_course_set_at_the_rim_leads_back_in(design, at, fwd):
+    """Turning round at the edge touched it again, which ended the course."""
+    sim, pid, s = sol(design=design)
+    info, i = idx(sim, "Earth")
+    place(s, V.mul(tuple(map(float, at)), S.SECTOR_HALF), V.norm(tuple(map(float, fwd))))
+    s.ref = -1
+    s.vel = V.mul(s.frame.fwd, 0.2 * S.C)                      # still drifting out
+    sim.step()
+    assert any("Galactic rim" in t for t in texts(sim.drain(pid)))
+    far = V.dist(s.pos, sim.body_pos(info, i))
+    assert sim.set_course(pid, *HOME, i)
+    run(sim, ticks(60))
+    assert s.course is not None and s.warp
+    assert V.dist(s.pos, sim.body_pos(info, i)) < far - 30 * LS
+    assert not any("Galactic rim" in t for t in texts(sim.drain(pid)))

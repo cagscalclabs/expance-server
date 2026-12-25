@@ -143,7 +143,8 @@ and luminosity, densities).
   warp clear of the Sun's heat", EVENT 8 reason 6). The Sun's is 70 ls of
   well inside 158 ls of heat.
 - The **autopilot** routes around wells and safe spheres (and around bodies
-  at 1.5 radii), slows near surfaces and in asteroid fields, keeps its
+  at 2 radii; the one it is going to at 2.4, when its arrival point, 3 radii
+  out, is on the far side), slows near surfaces and in asteroid fields, keeps its
   sublight cruise at what the generator can sustain, and stops by a star
   where a ship can idle: outside its safe sphere, where the drive holds
   against the pull (10 m/s²) and clear of its tides (1.5 × where they would
@@ -381,7 +382,10 @@ it: the autopilot follows it at the selected weapon's full-damage range
 the ship can. Again, it disengages and keeps the lock. Engaged, steering
 stays the pilot's (held keys override the turn) and the speed keys take the
 throttle without letting go; warp, a course, a new lock or sensors at 50 %
-end it. Keys 1–3 pick the **combat mode**, kept between engagements:
+end it. With a planet, moon or star between the two it goes round that first,
+nose ahead, in every mode (`Sim._follow_round`), and it slows in time for any
+its nose or its way points at (`_follow_brake`), except where the pilot has
+both the steering and the throttle. Keys 1–3 pick the **combat mode**, kept between engagements:
 **ATK Z80** turns the selected weapon's mount onto the target's lead point;
 **ATK eZ80** leaves the steering to the pilot, selects the strongest weapon
 that bears each tick (or none) and fires all that bear; **DEFENSE** turns
@@ -399,6 +403,11 @@ their total (setting it shares a total out by the facets' pools).
 
 **Credits (cr)** are the currency. New pilots start with **15,000 cr**.
 
+- **Daily pay**: once a day every pilot gets **2,500 cr**, and **500 cr** more
+  for each finished starbase they own (`ships.py DAILY_CREDITS`,
+  `DAILY_PER_STATION`). It comes the first time they fly that day, or at
+  midnight (the server's local time) if they are flying then; days away are
+  not made up.
 - The shipyard prices every part and frame. Commissioning a design charges
   the difference from your saved design: new parts at full price, removed
   parts refunded at 50 %. Relaunching the same design is free.
@@ -553,6 +562,58 @@ moves in steps of 24 degrees in a turn and settles when the turn ends
   there (a Moon raider is level 0.4, a Neptune one 2.7), at least 1,000 cr,
   and 25 % more for each ring out.
 - Only kills from that garrison count. Training drones never count.
+
+## Planet missions
+
+`errands.py`. Besides the patrol a pilot may fly **one planet mission** at a
+time. Every planet, dwarf planet and moon of 1,000 km radius or more (Pluto,
+where a boss lives, excepted) offers **three a day**, picked by the date, the
+sector and the planet: the same for every pilot, and after a restart. They are
+taken in orbit, on the chart's Missions page (`panel.py`, PANEL 4). The same
+offer may be taken by several pilots, each with their own ships and progress.
+A pilot takes each offer once a day. Giving up is free, but that planet has
+nothing more for them until the next day (UTC). The mission and what is done
+of it are saved with the pilot (`Errand.to_json`).
+
+| Kind | What is to be done |
+|---|---|
+| Gas run | Collect gas and bring it |
+| Supplies | Bring plates |
+| Freight | Take crates (250 kg each) to another planet; lost with the ship |
+| Urgent delivery | Orbit another planet in time |
+| Survey | Orbit another planet for a while |
+| Relay tour | Visit several places, in any order |
+| Time trial | Reach another planet in time (1.25 × what the autopilot needs) |
+| Hunt | Destroy so many of the sector's hostiles |
+| Bounty | Destroy one strong, named hostile |
+| Convoy strike | Destroy a hauler and deal with its guard |
+| Hold off a raid | Three waves over the planet (below) |
+| Escort | A freighter flies along. Halfway a gravity trap stops them: no warp until the raider is gone (or 250 km behind). Two more wait at the far end |
+| Rescue | Find a drifting ship before its air runs out, take the crew off (within 3 km), bring them back |
+| Salvage | The same with crates from a wreck, which somebody guards |
+| Reconnaissance | Stay near a hostile post for a while without firing |
+| Star reading | Hold still close to the star |
+
+- **Hold off a raid**: waves of 1, 2 and 3 of the sector's hostiles, at 0.8,
+  1.0 and 1.25 of its level, 25 s apart. A pilot who is destroyed, or leaves,
+  is paid for the waves they beat; one who beats all three is paid for all of
+  them and a bonus of 60 %.
+- **Pay** (`Errands._pay`): 350 cr for each minute of the way (at most 20), and
+  what the work is worth: a fight by the level and might of the hostiles, as
+  patrols pay. 6,000 cr more where a boss lives, and 25 % more for each ring.
+  In the home sector that is about 1,200 cr for a short freight run and up to
+  43,000 cr for the hardest raid.
+- Time limits are reckoned from the warp the pilot's ship can hold when they
+  take the mission, so a slow ship gets longer.
+- **Where to go** (`guide.py`): a line in the HUD says what the mission needs
+  next ("Helium-3 at Jupiter: 402 ls, 12/60", "Wave 2/3: 2 left"), and a cyan
+  bracket in the view, or an arrow at its edge, marks the place or the ship:
+  the gas to collect, the station that sells the plates, the wreck, the raider.
+  The patrol's mark is yellow, and its line shows when there is no planet
+  mission. The chart and Tactical color the same body and ship.
+- A mission's ships (`Ship.errand`) are there for one pilot: they leave when
+  the pilot goes 250 km away or signs off, and are there again when the pilot
+  comes back. Kills pay the usual bounties.
 
 ## Player stations
 

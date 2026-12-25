@@ -138,6 +138,7 @@ class ItemId(IntEnum):
     DEUTERIUM = 12
     HELIUM3 = 13
     EXOTIC_GAS = 14      # void space's
+    FREIGHT = 15         # a planet mission's crates (errands.py)
 
 
 @dataclass(frozen=True)
@@ -430,6 +431,9 @@ ITEMS: dict[int, Item] = {i.id: i for i in (
     Item(ItemId.DEUTERIUM, "Deuterium", 1, 6, stocked=False, cat=ItemCat.GAS),
     Item(ItemId.HELIUM3, "Helium-3", 1, 12, stocked=False, cat=ItemCat.GAS),
     Item(ItemId.EXOTIC_GAS, "Exotic gas", 1, 40, stocked=False, cat=ItemCat.GAS),
+    # a planet mission's crate, somebody else's: worth nothing to a station. A
+    # loaded half pallet, 1.2 x 0.5 x 1 m: 250 kg
+    Item(ItemId.FREIGHT, "Freight crate", 250, 0, stocked=False, cat=ItemCat.MATERIALS),
 )}
 
 
@@ -574,6 +578,8 @@ FRAMES: dict[int, HullFrame] = {f.id: f for f in (
 
 MAX_SLOTS = 4                 # per section, wire limit (hardpoint kits stop there)
 START_CREDITS = 15_000
+DAILY_CREDITS = 2_500            # every pilot, once a day
+DAILY_PER_STATION = 500          # ... and for each finished starbase they own
 REFUND_RATE = 0.5             # removed parts / old frame are bought back at half price
 BASE_TURN = 25.0              # deg/s with no RCS
 RCS_TURN_K = PARTS[PartId.RCS].tech.turn_k       # deg/s * t per RCS cluster

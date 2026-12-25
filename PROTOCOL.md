@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.27
+# ExpanCE wire protocol, version 1.28
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -41,6 +41,7 @@ here and lands in both repos together.
 | 1.25 | Turning and what is near the ship: VIEW `slide` runs say how far each primitive moves when the client pans for the pilot's own turn; they replace `own_at` / `own_n` |
 | 1.26 | The cloaking device: ACTION 15, STATUS `flags2` 0x40 / 0x80, part 27; part 28, the Slipstream drive; readings that fail in void space (255 in CONTACTS `hull`, STATUS `target_hull` and LONGSCAN `hostiles`); PART upgrades go past level 3, and `cost` may be stealth points. SYSTEMS tells hardpoints (`slot_jobs`, `slot_section`, `slot_left`; SYSTEMS_OP 8) from the other jobs. Reactor gas: STATUS `gas`, POWER `gas` and `gas_minutes`, items 11–14. LONGSCAN lists only the sectors the pilot has been in; weapons fire in warp at a ship in the same warp field. The light of what shines nearby: VIEW flag 0x08 and its glow block, ten palette entries kept for it; part 29, the Auto-repair module, stat 19 (repair rate) |
 | 1.27 | The QI Drive: ACTION 16, part 30, stat 20 (precision). Sectors may be of ring 10, which opens while the server runs. The glow's rings are a sprite: VIEW's glow block is only colours (a 1.26 client shows it right too) |
+| 1.28 | Planet missions: PANEL 4 (Missions), which the server also sends unasked while it is open; item 15, freight crates; HINT (0xA9) and the marks of missions in VIEW |
 
 ## Transport
 
@@ -205,8 +206,8 @@ STATUS `flags2` 0x02 is set while a volley is under way. Ordinary fire
 (controls 0x0100) still works meanwhile.
 
 COURSE engages the autopilot: the ship turns toward the target, picks its own
-sublight speed or warp factor (never above the pilot's limits and what the
-engines and power allow), drops out of warp near the target and stops
+sublight speed or warp factor (never above what the engines and
+power allow), drops out of warp near the target and stops
 nearby: about 5 km from a ship-sized point, at docking range of a station,
 or in high orbit of a planet or star. Pitch, yaw, roll, speed and warp
 inputs cancel the course. EVENT 9 reports arrival.
@@ -419,6 +420,7 @@ ASSET_MANIFEST replaces the earlier one; an asset is kept until replaced.
 | 0xA6 | SYSTEMS       | every part's alloy and health, the plates in the hold and the workshop jobs, answer to SYSTEMS_OP (below) |
 | 0xA7 | PART          | one part's stats, upgrades and munitions, answer to SYSTEMS_OP ops 4–6 (below) |
 | 0xA8 | PANEL         | a list screen laid out by the server (station tabs, the hold, founding a station), answer to PANEL_OP and to ACTION 9 with nothing in range (below) |
+| 0xA9 | HINT          | what the pilot's mission needs next: `u8 color, u8 sx, u8 sy, u8 body, u16 ship, str text` (1.28, below) |
 
 WELCOME flags: `0x01` the player has a saved design (TEMPLATES carries it).
 
@@ -539,7 +541,7 @@ u32   speed         // m/s, saturating at 0xFFFFFFFF (about 14.3c; in warp
                     // the speed is 2^(warp_now/10) c)
 u32   set_speed     // sublight set speed, m/s
 u32   max_speed     // current sublight limit, m/s (rating x engine health x power)
-u8    warp_set      // warp factor x10 (used while in warp and when engaging)
+u8    warp_set      // warp factor x10 (engaging by hand sets it to 1.0)
 u8    warp_max      // x10, 0 = no working warp engine
 u8    warp_now      // x10, the factor actually flown while in warp (brownout
                     // lowers it below warp_set), 0 when not in warp
@@ -632,7 +634,7 @@ cargo hold while the hold has its ammo.
 | 7 | launched | — | — |
 | 8 | dropped out of warp | reason: 0 pilot, 1 power, 2 engine damage, 3 autopilot, 4 galactic rim, 5 gravity well, 6 star heat (stopped where the starlight is safe) | — |
 | 9 | course complete | body index or 0xFF | — |
-| 10 | credits | amount gained (saturating) | reason: 1 bounty, 2 mission, 3 refit refund (4 was a credit cache, no longer sent) |
+| 10 | credits | amount gained (saturating) | reason: 1 bounty, 2 mission, 3 refit refund (4 was a credit cache, no longer sent), 5 daily pay |
 | 11 | your shot hit | target id | as kind 1 (section, damage flags); only to the pilot who fired |
 
 Kind 1 goes to every pilot near the ship that was hit; a client logs the ones
@@ -936,7 +938,7 @@ renderer covers every station screen; the client sends the keys pressed
 as PANEL_OP and the server answers each with a new PANEL.
 
 ```
-u8  panel           // 1 station (docked), 2 cargo hold, 3 space (nothing in range)
+u8  panel           // 1 station (docked), 2 cargo hold, 3 space (nothing in range), 4 missions
 u8  tab             // the tab shown
 u8  ntabs           // <= 6
 ntabs × str tab     // tab names (<= 10 chars)
@@ -993,9 +995,31 @@ ACTION 9 with nothing in range: found a station there (a text row: its
 name; 50,000 credits) or deliver steel plates to one being built. While somebody
 hails the pilot, ACTION 9 is answered with that talk instead, wherever the ship is.
 
+Panel 4 (1.28) is the chart's third page (tabs Sector, Tactical, Missions;
+the client draws the first two itself, and sends key 9 when it goes to
+them). It lists the patrol, the pilot's planet mission, and what the planet
+the ship is in orbit of offers, or else the planets of the sector that have
+work. ENTER takes an offer; on the patrol, the mission or a planet it sets
+the course. DEL on the mission, twice, gives it up. While it is open the
+server sends it again, unasked and without flag 0x04, when what it says has
+changed (every 2 s at most).
+
 Within 20 km of a Waypoint there is no combat: no damage is done to or by
 a ship there (training and practice drones excepted), and the Vex leave
 ships there alone.
+
+### HINT
+
+What the pilot's planet mission needs next, or else their patrol (1.28).
+Sent when it changes, once a second at most. `text` (≤ 38 characters, ""
+for nothing to show) goes in the flight HUD in `color`: 8 (cyan) for a planet
+mission, 4 (yellow) for a patrol. `sx`, `sy`, `body` (0xFF: none) is the place
+and `ship` (0: none) the CONTACTS id of the ship to go to: the client shows
+them in that color in the chart's and the tactical lists.
+
+The server marks the same places in the VIEW, with a BRACKET or an ARROW in
+those colors. A BRACKET or ARROW in red or green is the locked target's: only
+that one gets the target's label. A VIEW has at most one mark of each mission.
 
 ### MARKET (legacy)
 

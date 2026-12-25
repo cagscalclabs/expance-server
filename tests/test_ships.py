@@ -116,7 +116,7 @@ def test_every_item_and_part_has_a_mass():
     assert all(p.mass > 0 for p in SH.PARTS.values())
     assert all(f.mass > 0 for f in SH.FRAMES.values())
     for it in SH.ITEMS.values():
-        assert it.mass_kg > 0 and it.price > 0 and 1 <= len(it.name) <= 16
+        assert it.mass_kg > 0 and (it.price > 0) == (it.id != SH.ItemId.FREIGHT) and 1 <= len(it.name) <= 16
     assert SH.ITEMS[SH.ItemId.ROCKET].mass_kg == 60
     assert SH.cargo_kg({SH.ItemId.ROCKET: 10}) == 600
     assert set(SH.AMMO.values()) <= set(SH.ITEMS)

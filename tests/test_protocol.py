@@ -144,6 +144,8 @@ VECTORS = [
      frame(0xA5, struct.pack("<BIIIB", 2, 900, 10_000, 1_200, 1) + bytes([1, 3]) + b"Rkt"
            + struct.pack("<HHHHHB", 60, 50, 25, 20, 18, 3) + bytes([2]) + b"Hi")),
     (P.Market(), frame(0xA5, struct.pack("<BIIIB", 0xFF, 0, 0, 0, 0) + b"\x00")),
+    (P.Hint(8, 128, 127, 7, 0x0102, "Orbit Io: 3 ls"),
+     frame(0xA9, bytes([8, 128, 127, 7, 2, 1, 14]) + b"Orbit Io: 3 ls")),
     (P.Panel(P.PanelId.STATION, 1, ["Buy", "Sell"], 2, P.PANEL_SEL, "Waypoint", "9 cr", "Cart",
              [40, 0], "Item|Qty|Cr", 3, 0,
              [P.PanelRow(P.PANEL_ROW_HEAD, "Ammo"), P.PanelRow(0, "Torpedo|4|800")],
@@ -181,7 +183,7 @@ def test_type_codes_match_spec():
               "NOTICE": 0x9B, "CHAT": 0x9C, "PARTS": 0xA0,
               "DESIGN_RESULT": 0xA1, "FRAMES": 0xA2, "TEMPLATES": 0xA3,
               "ASSET_RESULT": 0xA4, "MARKET": 0xA5,
-              "SYSTEMS": 0xA6, "PART": 0xA7, "PANEL": 0xA8}
+              "SYSTEMS": 0xA6, "PART": 0xA7, "PANEL": 0xA8, "HINT": 0xA9}
     assert {m.name: m.value for m in P.MsgType} == expect
     assert set(P.REGISTRY) == set(expect.values())
 
@@ -366,7 +368,7 @@ def test_frame_too_long():
 # ---- 1.1+ specifics ---------------------------------------------------------
 
 def test_version_constants():
-    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 27)
+    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 28)
     assert (P.Hello(name="x").major, P.Hello(name="x").minor) == P.PROTO_VERSION
 
 

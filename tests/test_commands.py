@@ -330,6 +330,8 @@ def test_grants_to_a_pilot_in_the_game(provider, tmp_path):        # noqa: F811
         b = await join(server, port, "Ace", "a", launch=True)
         st, key = server.sim.players[b.sess.pid], account_key("a")
         ship = server.sim.ships[b.sess.pid]
+        while not st.daily or st.credits_dirty:          # the day's pay is in, and saved
+            await asyncio.sleep(0.01)
         had, steel = st.credits, ship.cargo.get(SH.ItemId.STEEL, 0)
         assert f"+1,000 cr, now {had + 1000:,}" in await say(a, "/grant Ace credits 1000")
         assert "From an admin: +1,000 cr" in await say(b, "/id")

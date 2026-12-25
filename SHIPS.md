@@ -237,6 +237,7 @@ every part, frame and item has one.
 | Steel plate | 98 kg | 25 cr | 12 cr | repairs, rebuilds | 1 m × 0.5 m × 25 mm of structural steel (7,850 kg/m³) |
 | Titanium plate | 55 kg | 150 cr | 75 cr | repairs, rebuilds | the same plate in Ti-6Al-4V (4,430 kg/m³) |
 | Durasteel plate | 100 kg | not sold | 200 cr | repairs, rebuilds | the same plate in maraging / armor steel (about 8,000 kg/m³); Vex salvage only |
+| Freight crate | 250 kg | not sold | — | planet missions | a loaded pallet box: a 1.2 m × 1 m pallet carries up to about 1.5 t, a mixed load a few hundred kilograms. It belongs to the planet that sent it |
 
 - Cargo lives in **Cargo holds** (10 t each, any section). Capacity counts
   only working holds; when a hold is knocked out, cargo beyond what the rest

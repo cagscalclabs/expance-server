@@ -828,6 +828,8 @@ class Session:
                 self.send(m)
         if not self.launched or self.pid not in sim.ships:
             return
+        if sim.every(TICK_RATE, self.pid):
+            sim.daily_pay(self.pid)              # (saved with save_dirty below)
         self.contacts_due |= sim.every(CONTACTS_EVERY, self.pid)
         self.power_due |= sim.every(POWER_EVERY, self.pid + 2)
         # A calculator pays per packet (10-15 ms each, whatever is in it). One
@@ -866,6 +868,7 @@ class Session:
                                   unlocked=st.unlocked, blueprints=st.blueprints,
                                   points=st.points, feats=st.feats, kept=st.kept,
                                   advanced=st.advanced, charted=st.charted, treaties=st.treaties,
+                                  daily=st.daily, errands=sim.errands_saved(self.pid),
                                   # with the workshop's queue: what a job took and the
                                   # job itself must never be saved one without the other
                                   ship=(sim.ship_state(self.pid, leaving=False)
@@ -1115,7 +1118,9 @@ class GameServer:
                                    self.store.kept(session.key),
                                    self.store.advanced(session.key),
                                    self.store.charted(session.key),
-                                   self.store.treaties(session.key))
+                                   self.store.treaties(session.key),
+                                   self.store.daily(session.key),
+                                   self.store.errands(session.key))
 
     def leave(self, session: Session) -> None:
         if session.pid is not None:

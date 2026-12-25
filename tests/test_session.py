@@ -547,7 +547,9 @@ def test_warp_flow():
         c.send(P.ActionMsg(Action.WARP))
         ev, _ = await c.until(lambda m: isinstance(m, P.Event)
                               and m.kind == EventKind.WARP_ENGAGED)
-        assert ev.a >= 10
+        assert ev.a == 10                   # from the lowest factor
+        for _ in range(5):
+            c.send(P.ActionMsg(Action.SPEED_UP))
         st, _ = await c.until(lambda m: isinstance(m, P.Status)
                               and m.flags & StatusFlags.WARPING and m.speed > 2 * SH.C)
         assert st.warp_max == 30

@@ -18,7 +18,7 @@ from . import clock
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 27
+PROTO_MINOR = 28
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = clock.TICK_RATE   # ticks (and VIEWs) a second
@@ -126,6 +126,7 @@ class MsgType(IntEnum):
     SYSTEMS = 0xA6
     PART = 0xA7
     PANEL = 0xA8
+    HINT = 0xA9
 
 
 class RejectReason(IntEnum):
@@ -278,6 +279,7 @@ class CreditReason(IntEnum):
     MISSION = 2
     REFUND = 3
     SALVAGE = 4          # a credit cache picked up
+    DAILY = 5            # the daily pay
 
 
 class Channel(IntEnum):
@@ -1149,6 +1151,26 @@ class Msg(Message):
 
 
 @dataclass
+class Hint(Message):
+    """HINT (0xA9): what the pilot's mission needs next, for the HUD and the
+    maps (1.28). Body 0xFF: no place; ship 0: none; no text: nothing to show."""
+    TYPE: ClassVar[int] = MsgType.HINT
+    color: int = 0
+    sx: int = 0
+    sy: int = 0
+    body: int = 0xFF
+    ship: int = 0
+    text: str = ""
+
+    def write(self, w):
+        w.u8(self.color).u8(self.sx).u8(self.sy).u8(self.body).u16(self.ship).str(self.text)
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.u8(), r.u8(), r.u8(), r.u8(), r.u16(), r.str())
+
+
+@dataclass
 class ChatSend(Message):
     """CHAT (0x1A), client to server: a line for everyone on the server."""
     TYPE: ClassVar[int] = MsgType.CHAT_SEND
@@ -1722,6 +1744,7 @@ class PanelId(IntEnum):
     STATION = 1       # [y=] docked
     CARGO = 2         # [window], the Cargo tab
     SPACE = 3         # [y=] in space with nothing to dock with: build a station
+    MISSIONS = 4      # sensors, the third tab: the patrol and the planets' missions
 
 
 class PanelKey(IntEnum):

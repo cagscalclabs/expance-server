@@ -76,3 +76,14 @@ def test_forget_drops_the_record(tmp_path):
     s.forget("KAI")
     assert s.credits("Kai") == SH.START_CREDITS and PilotStore(path).credits("kai") == SH.START_CREDITS
     s.forget("nobody")                                        # no record: no error
+
+
+def test_the_day_of_the_daily_pay_persists(tmp_path):
+    path = tmp_path / "p.json"
+    s = PilotStore(path)
+    assert s.daily("a") == ""
+    s.put("a", credits=5, daily="2026-12-24")
+    s.put("a", credits=6)
+    assert PilotStore(path).daily("A") == "2026-12-24"
+    s.data["a"]["daily"] = ["x"]
+    assert s.daily("a") == ""

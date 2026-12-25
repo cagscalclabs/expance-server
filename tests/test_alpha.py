@@ -343,6 +343,6 @@ def test_market_sells_every_round(alpha):
     pid, s = pilot(alpha)
     dock(alpha, s)
     m = alpha.trade(pid, 0, 0)
-    assert {r.item for r in m.items} == set(SH.ITEMS) | {
+    assert {r.item for r in m.items} == set(SH.ITEMS) - {SH.ItemId.FREIGHT} | {
         SH.MODULE_ITEM | p for p in SH.STATION_MODULES} | {SH.PRACTICE_ITEM}
     assert alpha.trade(pid, SH.ItemId.TORPEDO, 1).text.startswith("Bought 1")

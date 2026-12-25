@@ -208,7 +208,7 @@ CAT_NAMES = {ItemCat.MATERIALS: "Ship materials", ItemCat.MODULES: "Ship modules
 
 def items() -> str:
     rows = []
-    for it in sorted(ITEMS.values(), key=lambda i: (i.cat, i.price)):
+    for it in sorted((i for i in ITEMS.values() if i.price), key=lambda i: (i.cat, i.price)):
         price = cr(it.price) if it.stocked else "not sold"
         rows.append([f"<strong>{escape(it.name)}</strong>", CAT_NAMES[it.cat], price,
                      cr(it.price * SH.SELL_RATE), f"{it.mass_kg:,} kg"])

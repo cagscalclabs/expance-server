@@ -85,7 +85,7 @@ def land_key(sx: int, sy: int) -> str:
 
 def land(v: Ship) -> str:
     """The sector a hostile belongs to ("": to none: Ghosts, Time-shifters, drones)."""
-    if v.training or v.practice or v.raid or v.ally or v.clan not in SWARMS:
+    if v.training or v.practice or v.raid or v.ally or v.errand or v.clan not in SWARMS:
         return ""
     return land_key(*(v.post[:2] if v.post else (v.sx, v.sy)))
 
