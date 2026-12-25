@@ -47,6 +47,7 @@ from .policy import AssetPolicy
 from .sprites import SpriteCache
 from .spatial import MIN_ENTITIES, SpatialIndex
 from . import workshop as WS
+from . import spar as SQ
 from . import stations as SN
 from . import panel as PN
 from .clock import fticks, ticks
@@ -454,6 +455,7 @@ class Course:
     follow: bool = False   # engaged (follow mode): stay on `ship` (never arrives), sublight only
     manual: bool = False   # engaged: the pilot's speed keys took the throttle (set_speed)
     guard: int = -1        # engaged, DEFENSE: the section kept toward the enemy
+    seek: bool = False     # an intercept that needs no contact: a spar's (spar.py)
     rounding: float = 0.0  # going round a body close by: m, its speed limit a rad/s, else 0
 
 
@@ -583,6 +585,7 @@ class Ship:
     ally: int = 0           # HOSTILE: a boss that flies with this pilot
     errand: int = 0         # a planet mission's ship: the pilot whose it is (errands.py)
     peaceful: bool = False  # ... one that does not fight unless it is shot at
+    spar: int = 0           # a pilot's opponent in the dogfight they agreed to, while it is on (spar.py)
     parley: int = 0         # HOSTILE: it holds its fire on this pilot, for now
     unpaid: bool = False    # HOSTILE: nothing to be had for destroying it
     peace: frozenset[str] = frozenset()   # a pilot's: the sectors (treaty.land_key) that are friends
@@ -970,6 +973,7 @@ class Sim:
         self.voids = VD.Voids(self)               # void space's hunters
         self.treaties = TY.Treaties(self)         # who has been won over
         self.errands = ER.Errands(self)           # planet missions
+        self.spars = SQ.Spars(self)               # dogfights agreed to
         self.guide = GD.Guide(self)               # ... and where they lead
         self.aims: dict[int, list[tuple[int, GD.Aim]]] = {}   # pid -> (colour, aim), the planet mission's first
         self.wakes = WK.Wakes(self)               # ... and those between the sectors
@@ -2073,11 +2077,20 @@ class Sim:
         it returns the ship as it was before the practice."""
         s = self.ships.get(pid)
         st = self.players.get(pid)
-        if s is None or st is None or s.destroyed:
+        if s is None or st is None:
+            return None
+        if leaving:                              # (a spar: both ships as before it)
+            if pid in self.spars.back:
+                s.destroyed_ticks = 0
+                self._respawn(s)
+            self.spars.left(pid)
+        if s.destroyed and pid not in self.spars.back:
             return None
         if leaving:
             if st.practice is not None:
                 self._end_practice(pid, "cancelled")
+        elif (snap := self.spars.saved(pid)) is not None:
+            return self._state_of(s, snap.hull, sum(snap.facets.values()), snap.capacitor, snap.weapons, st)
         elif st.practice is not None and st.practice.snapshot is not None:
             hull, shield, cap, weapons, _cargo = st.practice.snapshot
             return self._state_of(s, hull, shield, cap, weapons, st)
@@ -2264,6 +2277,7 @@ class Sim:
 
     def remove_player(self, pid: int) -> None:
         st = self.players.get(pid)
+        self.spars.left(pid)
         self.duels.left(pid)
         self.treaties.left(pid)
         self.errands.left(pid)
@@ -2657,6 +2671,7 @@ class Sim:
         st = self.station_at(info, idx)
         s.berth = st.id if st is not None else 0
         s.dock_req = None
+        self.spars.docked(s.id)                  # (before anything can be sold here)
         s.docked = idx
         s.vel = s.fall = V.ZERO
         s.set_speed = 0.0
@@ -2952,6 +2967,13 @@ class Sim:
             self.send(pid, P.Msg(Channel.ALERT, "Not enough gas for the whole trip."))
         return True
 
+    def seek(self, s: Ship, t: Ship, stop: float) -> None:
+        """The autopilot to a ship, wherever it is and whether s has it on its
+        sensors or not (a pilot who agreed to be found: spar.py)."""
+        self._leave_orbit(s)
+        s.docked, s.berth = None, 0
+        s.course = Course(t.sx, t.sy, 0xFF, t.pos, stop, ship=t.id, seek=True)
+
     def set_target(self, pid: int, target: int, intercept: bool = False,
                    follow: bool = False) -> bool:
         """Lock a ship on sensors (0 clears the lock); with intercept, also
@@ -3244,6 +3266,8 @@ class Sim:
             return HOSTILE if stn is not None and (stn.faction or SN.is_foe(self, stn, viewer.id)) \
                 else STARBASE
         st = self.players.get(viewer.id)
+        if viewer.spar == o.id:
+            return HOSTILE
         if st is not None and self.ticks - st.attacked_by.get(o.id, -10_000) <= FOE_MEMORY:
             return HOSTILE
         return o.kind
@@ -3854,6 +3878,7 @@ class Sim:
             self.voids.step()
             self.wakes.step()
             self.errands.step()
+            self.spars.step()
             self.guide.step()
             self.endgame.step()
             SN.tick(self)                    # stations finished, and where they are
@@ -4016,7 +4041,8 @@ class Sim:
         pace = 0.0                    # intercept: the speed of the ship followed
         if c.ship:
             t = self.ships.get(c.ship)
-            if t is None or not t.in_space or not self.near(s, t.sx, t.sy) or not CL.sees(s, t):
+            if t is None or not t.in_space or not c.seek and (
+                    not self.near(s, t.sx, t.sy) or not CL.sees(s, t)):
                 self._cancel_course(s, "Disengaged: contact lost." if c.follow
                                     else "Intercept: contact lost.")
                 return
@@ -4388,6 +4414,7 @@ class Sim:
             w.cooldown = 0
         self.activate_around(s.sx, s.sy)
         self._cargo_changed(s)
+        self.spars.respawned(s)                  # (after a spar: the ship it was)
         self.send(s.id, P.Event(EventKind.RESPAWN, 0, 0))
         if changed:
             SE.enter(self, s)
@@ -4732,6 +4759,8 @@ class Sim:
         a = self.ships.get(attacker)
         if a is None or target.training or target.practice or a.training or a.practice:
             return False                 # (no ship behind it: not combat)
+        if a.spar and a.spar == target.id:
+            return False                 # (agreed, and it does no harm: spar.py)
         return self.in_safe_zone(target) or self.in_safe_zone(a)
 
     def _player_within(self, sx: int, sy: int, pos: V.Vec, d: float) -> bool:
@@ -4990,7 +5019,7 @@ class Sim:
             design = FRAMES[s.design.frame].name + ":" + "+".join(
                 f"{n}x{k}" if n > 1 else k for k, n in sorted(weapons.items()))
             st.fight = Fight(self.ticks, self.ticks, design,
-                             practice=st.practice is not None and st.practice.state == "active")
+                             practice=s.spar != 0 or st.practice is not None and st.practice.state == "active")
         return st.fight
 
     def _fight_shot(self, s: Ship, part: int) -> None:
@@ -5130,7 +5159,8 @@ class Sim:
             hull, shield, cap, weapons, cargo = pr.snapshot
             s.hull, s.shield, s.capacitor, s.weapons = hull, shield, cap, weapons
             if s.cargo != cargo:
-                s.cargo = cargo
+                s.cargo.clear()                  # (the same dict as the PlayerState's)
+                s.cargo.update(cargo)
                 self._cargo_changed(s)
         if pr.state != "active":
             return
@@ -5154,6 +5184,8 @@ class Sim:
         shoots back at those who did (stations.py). The Vex leave it be."""
         if a is b:
             return False
+        if a.spar and a.spar == b.id:
+            return True
         if (got := self.treaties.fight(a, b)) is not None:
             return got
         if a.kind == STARBASE:
@@ -5169,6 +5201,8 @@ class Sim:
 
     def _round_meets(self, r: Rocket, o: Ship) -> bool:
         """Does a round go off at o? Not at its own side."""
+        if o.spar and o.spar == r.owner:
+            return True
         if not (r.side or o.ally):
             return self._hostile_kind(r.faction, o)
         ours, theirs = r.side or (r.owner if r.faction == PLAYER else 0), TY.side(o)
@@ -5341,7 +5375,10 @@ class Sim:
             return None
         if target.kind == STARBASE and not SN.attacked(self, target, attacker):
             return None                  # its owner's or a member's: friendly fire does nothing
-        if target.is_player and self.station_ships:
+        if self.spars.hurt(target, attacker):
+            return None                  # the rest of a spar that is over
+        spar = target.spar != 0 and target.spar == attacker
+        if target.is_player and self.station_ships and not spar:
             SN.defended(self, attacker, target.id)
         by = self.ships.get(attacker)
         if by is not None and by.might != 1.0:
@@ -5350,9 +5387,10 @@ class Sim:
         sec = section_hit(body)
         target.last_hit = self.ticks
         if target.is_player and attacker in self.players and attacker != target.id \
-                and dmg.total > 0:
+                and dmg.total > 0 and not spar:
             self.duels.hit(attacker, target.id)
-        self._provoked(target, attacker)
+        if not spar:
+            self._provoked(target, attacker)
         if attacker in self.players and attacker != target.id:
             self.players[attacker].combat["hits"] += 1
         if target.is_player and target.id in self.players:
@@ -5426,6 +5464,18 @@ class Sim:
                 self._end_practice(target.id, "interrupted", restore=False)
             self._destroy(target, attacker or 0)
 
+    @staticmethod
+    def _wreck(s: Ship) -> None:
+        """A pilot's ship is gone, until it respawns."""
+        s.destroyed_ticks = RESPAWN_TICKS
+        s.vel = s.fall = V.ZERO
+        s.set_speed = 0.0
+        s.warp = False
+        s.course = None
+        s.docked, s.berth = None, 0
+        s.orbit = None
+        s.dock_req = None
+
     def _destroy(self, target: Ship, killer: int) -> None:
         by = self.ships.get(killer)
         if by is not None and by.ally:       # an ally's kills are its pilot's
@@ -5436,6 +5486,10 @@ class Sim:
         self.broadcast_near(target, P.Event(EventKind.DESTROYED, target.id, killer & 0xFFFF))
         if target.kind == STARBASE:
             SN.destroyed(self, target, killer)
+            return
+        if target.spar:                      # beaten in a spar: nothing is lost
+            self._wreck(target)
+            self.spars.beaten(target)
             return
         if killer in self.players and killer != target.id:
             self.players[killer].combat["kills"] += 1
@@ -5449,14 +5503,7 @@ class Sim:
                 self.end_fight(target.id, "lost")
         if target.is_player:
             self.duels.down(target.id)
-            target.destroyed_ticks = RESPAWN_TICKS
-            target.vel = target.fall = V.ZERO
-            target.set_speed = 0.0
-            target.warp = False
-            target.course = None
-            target.docked, target.berth = None, 0
-            target.orbit = None
-            target.dock_req = None
+            self._wreck(target)
             p = self.players.get(target.id)
             if p is not None and p.blueprints:   # and so do its blueprints
                 self.send(target.id, P.Msg(Channel.ALERT, f"Blueprints lost with the ship: "

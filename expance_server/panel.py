@@ -173,6 +173,9 @@ def op(sim, pid: int, msg: P.PanelOp) -> P.Panel | None:
         if msg.panel == PanelId.SPACE:
             return space_panel(sim, s, show=False)
         return build(sim, pid)
+    if s.spar and key in (PanelKey.ENTER, PanelKey.DEL, PanelKey.TEXT):    # (the hold is put back after it)
+        note = "!Not during a dogfight."
+        return space_panel(sim, s, note, show=False) if ui.panel == PanelId.SPACE else build(sim, pid, note)
     if msg.panel != ui.panel:
         return build(sim, pid, "!That screen is closed.") if ui.panel else None
     if ui.panel == PanelId.SPACE:

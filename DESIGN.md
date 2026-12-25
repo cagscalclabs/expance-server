@@ -360,6 +360,15 @@ SHIPS.md.
   60 s quiet) the ship is restored exactly as it launched, so practice
   damage is never permanent. Beaten by the drone, the pilot is not
   destroyed; killed by anything else during practice, they are.
+- **Sparring** (`/spar NAME`, `accept`, `reject`; spar.py): a dogfight two
+  pilots agree to. The challenger's autopilot flies to the other, sensors or
+  no. At 10 km, or at the first hit, both ships and holds are noted. When
+  either is destroyed (by a planet too) its pilot respawns and both are put
+  back as noted, so damage from before the spar stays. The two may fight in
+  the no-combat zone and with PvP off; it earns no points, is no attack, and
+  the workshop, planet missions and gas collecting wait. Docking, warp, 50 km,
+  2 min quiet, signing off or a third ship calls it off, both put back; only
+  then does the third ship's hit land. Saves meanwhile are of the ships as noted.
 - **Combat cues**: the crosshair turns red while the selected weapon has a
   firing solution (lasers: the locked target inside the mounts' swivel cone
   and range; launchers: a hostile inside lock range and cone). A round

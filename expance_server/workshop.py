@@ -263,7 +263,7 @@ def start(sim: Sim, s: Ship, st: PlayerState, op: int, section: int, slot: int,
         st.jobs.remove(job)
         _refund(sim, s, st, job)
         return f"Stopped work on {what}."[:60]
-    if st.fight is not None:
+    if st.fight is not None or s.spar:
         return "Not during a fight."
     if s.destroyed:
         return "Not now."
@@ -373,7 +373,7 @@ def step(sim: Sim, s: Ship, st: PlayerState) -> None:
         st.jobs.clear()
         return
     job = st.jobs[0]
-    if st.fight is not None:
+    if st.fight is not None or s.spar:
         if not job.paused:
             job.paused = True
             _say(sim, s, "Workshop: work paused for the fight.")
@@ -588,7 +588,7 @@ def _upgrade(sim: Sim, s: Ship, st: PlayerState, section: int, slot: int, stat: 
         return "That stat cannot be upgraded."
     if s.docked is None:
         return "Dock at a station to upgrade."
-    if st.fight is not None:
+    if st.fight is not None or s.spar:
         return "Not during a fight."
     queued = sum(1 for j in st.jobs if j.kind == UPGRADE and (j.section, j.slot, j.alloy)
                  == (section, slot, stat))

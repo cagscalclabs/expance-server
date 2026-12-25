@@ -2,7 +2,7 @@
 never reaches the chat. Its answer goes to that pilot alone. They work from the
 PDA too (pda.py), where Remote stands in for the pilot's game session.
 
-Everyone has /help, /id, /who and /msg. The rest are for admins: the accounts
+Everyone has /help, /id, /who, /msg and /spar. The rest are for admins: the accounts
 listed in --admins (EXPANCE_ADMINS), by account id, which /id tells. A server
 without sign-in has no admins, for there anyone can play under any callsign.
 COMMANDS (below) is the list; README.md describes them.
@@ -49,6 +49,7 @@ COMMANDS: dict[str, tuple[str, bool]] = {
     "id": ("/id", False),
     "who": ("/who", False),
     "msg": ("/msg NAME TEXT", False),
+    "spar": ("/spar NAME|accept|reject", False),
     "say": ("/say TEXT", True),
     "kick": ("/kick NAME [TIME]", True),
     "ban": ("/ban NAME [TIME]", True),
@@ -357,6 +358,26 @@ class Commands:
                 return ("Nobody of that callsign is online." if srv.oidc is None
                         else "Nobody has that callsign.")
         return f"Usage: {usage}"
+
+    def do_spar(self, s: Session, args: str, usage: str) -> str:
+        """A dogfight that costs nothing (spar.py)."""
+        spars, low = self.server.sim.spars, _plain(args)
+        me = self.online(s.key)
+        if me is None or me.pid not in self.server.sim.ships:
+            return "Launch your ship first."
+        verb, _, name = low.partition(" ")
+        if low in ("reject", "cancel"):
+            return spars.reject(me.pid)
+        if verb != "accept" and self.server.blocks.get("mute", s.key):
+            return "You are muted."
+        pilots = {_plain(x.name): x.pid for x in self.server.playing()}
+        if low == "accept" or verb == "accept" and name in pilots:
+            return spars.accept(me.pid, pilots.get(name))
+        if not low:
+            return f"Usage: {usage}"
+        if low not in pilots:
+            return "Nobody of that callsign is online."
+        return spars.ask(me.pid, pilots[low])
 
     # ---- admins'
     def do_say(self, s: Session, args: str, usage: str) -> str:

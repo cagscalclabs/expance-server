@@ -863,7 +863,7 @@ class Session:
             ship = sim.ships.get(self.pid) if st.design_dirty else None
             st.credits_dirty = st.cargo_dirty = st.design_dirty = st.record_dirty = False
             self.server.store.put(self.key, design=ship.design if ship else None,
-                                  credits=st.credits, cargo=st.cargo,
+                                  credits=st.credits, cargo=sim.spars.cargo(self.pid),
                                   missions=st.missions_done, stored=st.stored,
                                   unlocked=st.unlocked, blueprints=st.blueprints,
                                   points=st.points, feats=st.feats, kept=st.kept,

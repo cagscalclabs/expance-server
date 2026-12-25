@@ -189,7 +189,7 @@ def gas_of(info, b) -> int | None:
 
 def _practising(sim: Sim, s: Ship) -> bool:
     st = sim.players.get(s.id)
-    return st is not None and st.practice is not None and st.practice.state == "active"
+    return s.spar != 0 or st is not None and st.practice is not None and st.practice.state == "active"
 
 
 def step(sim: Sim, s: Ship) -> None:

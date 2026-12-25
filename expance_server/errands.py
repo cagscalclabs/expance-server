@@ -779,7 +779,7 @@ class Errands:
             if s is None:
                 continue
             e = st.errand
-            if e is not None and st.practice is None:
+            if e is not None and st.practice is None and not s.spar:
                 if e.limit:
                     e.left -= 1.0
                     if int(e.left) % 30 == 0:

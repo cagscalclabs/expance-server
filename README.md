@@ -46,7 +46,7 @@ expance_server/
   news.py       what happened in the world, for the PDA and the RSS feed (news.json)
   mail.py       private messages and station alerts, kept 30 days (mail.json)
   pda.py        the pilots' web app: its API, sign-in (pda_sessions.json) and the RSS feed
-  commands.py   chat commands (/msg, and the admins' /kick, /ban, /grant ...); bans.json
+  commands.py   chat commands (/msg, /spar, and the admins' /kick, /ban, /grant ...); bans.json
   policy.py     takedown strikes / repeat-infringer records + operator CLI
   web.py        website on HTTP: serves site/ (home, world map, pilot's guide, legal) and
                 the contact form
@@ -409,6 +409,8 @@ and the pilot need not be online unless it says so. TIME is `30m` (or just
 | `/id` | Your account id |
 | `/who` | Who is online |
 | `/msg NAME TEXT` | A private message to a pilot. One who is away gets it later (without sign-in on the server, only to who is online) |
+| `/spar NAME` | Ask a pilot for a dogfight. They answer `/spar accept` or `/spar reject` (within 2 minutes) |
+| `/spar reject` | Also takes your own request back, and calls off a dogfight agreed or under way |
 
 | Admins | |
 |---|---|
@@ -432,6 +434,13 @@ and the pilot need not be online unless it says so. TIME is `30m` (or just
 | `/invasion open` | Open ring 10 now. This can't be undone |
 | `/restart [MINUTES]`, `/restart cancel` | Warn the pilots, save and start again (default: 1 minute; no films are made) |
 
+- **A dogfight** (`/spar`): once accepted, the challenger's autopilot flies to
+  the other pilot, from any distance. It begins when they are 10 km apart (or
+  one hits the other), and ends when either ship is destroyed. That pilot
+  respawns, and both ships and holds are as they were when it began. It works
+  anywhere, near a Waypoint too, and gives no points. Docking, warp, more than
+  50 km between them, 2 minutes without a hit, or anyone else joining in calls
+  it off, with both ships put back the same way.
 - **Admins** are listed by account id in `--admins` (`EXPANCE_ADMINS`),
   separated by commas: type `/id` in the game for yours. This needs sign-in;
   without it anyone can use any callsign, so nobody is an admin. Admins

@@ -191,7 +191,7 @@ class Treaties:
 
     def _clear(self, s: Ship) -> bool:
         st = self.sim.players.get(s.id)
-        return st is not None and s.in_space and s.docked is None and not s.warp and st.practice is None \
+        return st is not None and s.in_space and s.docked is None and not s.warp and st.practice is None and not s.spar \
             and not self.sim.in_safe_zone(s)
 
     # ---- once a second
@@ -388,7 +388,7 @@ class Treaties:
     def _fly_out(self, s: Ship, st: PlayerState) -> None:
         """The pilot's allies are in space when the pilot is."""
         sim, wing = self.sim, self.wing.setdefault(s.id, {})
-        want = s.in_space and s.docked is None and not s.warp and st.practice is None
+        want = s.in_space and s.docked is None and not s.warp and st.practice is None and not s.spar
         t = self.talks.get(s.id)
         for k, (where, pact) in enumerate(sorted(st.treaties.items())):
             v = wing.get(where)
