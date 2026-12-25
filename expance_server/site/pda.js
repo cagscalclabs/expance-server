@@ -46,6 +46,13 @@
     el('time', '', li, clock(x.t));
     while (box.children.length > MAX_SHOWN) box.firstChild.remove();
   }
+  // a command and its answer: on this screen only, never in the chat
+  function answered(text, reply) {
+    const box = $('chat'), t = Date.now() / 1000 + skew;
+    line(box, { t, text }, 'own', 'You');
+    line(box, { t, text: reply }, 'reply', 'Only you');
+    show('chat');
+  }
   function wipe(box) { box.replaceChildren(); delete box.dataset.day; }
   function chatLines(lines) {
     if (!lines.length) return;
@@ -225,7 +232,7 @@
       $(`${id}-text`).disabled = !may;
       $(`${id}-form`).querySelector('button').disabled = !may;
     }
-    $('chat-text').placeholder = may ? 'Hail every pilot' : me ? 'You are muted' : j.signin ? 'Sign in to talk' : 'Receive only';
+    $('chat-text').placeholder = may ? 'Hail every pilot, or /help' : me ? 'You are muted' : j.signin ? 'Sign in to talk' : 'Receive only';
   }
   function sheet(on) { $('sheet').hidden = !on; $('account').setAttribute('aria-expanded', on); }
   $('account').addEventListener('click', () => sheet($('sheet').hidden));
@@ -265,8 +272,10 @@
       const text = $(input).value.trim();
       if (!text) return;
       $(input).value = '';
-      const j = await post(path, { text, ...extra() });
+      const command = text.startsWith('/');       // (from Messages too: it is no message)
+      const j = await post(command ? '/pda/chat' : path, command ? { text } : { text, ...extra() });
       if (!j.ok) { toast(j.error); if (!$(input).value) $(input).value = text; }
+      else if (command) answered(text, j.reply);
       else if (j.to && open && j.to.toLowerCase() === open.toLowerCase()) { open = j.to; $('with').textContent = open; }
       poll();
     });

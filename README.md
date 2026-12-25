@@ -366,6 +366,9 @@ installs like an app (Android: Install; iPhone: Share, Add to Home Screen).
   bigger map, a blueprint shared with everyone, a boss destroyed, the invasion,
   `/say`) and what happened to the pilot's own station. The countdown to the
   invasion shows on top.
+- **Commands** work in Comms as in the game chat (*Chat commands*, below), admins'
+  too: the answer is shown to that pilot alone and is not kept. An admin's PDA that
+  is signed in can do all an admin can, so sign out of a device others may use.
 - Reading chat and news takes no account; both are public. To write, and for private
   messages, a pilot signs in with the account they play with, through the same device
   flow and client as the calculator's, so the provider needs no new settings. They

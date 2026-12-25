@@ -1,7 +1,7 @@
 // The PDA's service worker: keeps the app's own files, so that it opens
 // without a signal. Nothing a pilot reads or writes goes through it.
 'use strict';
-const CACHE = 'expance-pda-1';
+const CACHE = 'expance-pda-2';
 const SHELL = ['/pda', '/pda.css', '/pda.js', '/pda.webmanifest', '/assets/pda-192.png', '/assets/sky-tall.webp'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(SHELL)).then(() => self.skipWaiting()));

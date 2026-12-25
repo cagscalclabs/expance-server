@@ -16,7 +16,7 @@ POST also needs the X-Expance-Chat header, which another site cannot send.
     POST /pda/login                 a sign-in begins: the code, and where to enter it
     POST /pda/login/check  id=      has the pilot entered it? If so, the cookie
     POST /pda/logout
-    POST /pda/chat         text=
+    POST /pda/chat         text=    a line of chat, or a command ("/who"): its `reply` is theirs alone
     POST /pda/msg          to=, text=
     POST /pda/read         from=    the messages of that pilot are read
 """
@@ -37,7 +37,7 @@ from xml.sax.saxutils import escape
 
 from . import chat as CH
 from . import protocol as P
-from .commands import network
+from .commands import Remote, network
 from .mail import MAX_TEXT
 from .oidc import LoginError, LoginPending
 from .store import _write, account_key
@@ -314,7 +314,9 @@ class Pda:
             return got
         key, text = got
         if text.startswith("/"):
-            return no(400, "Commands work in the game only. For a private message, use Messages.")
+            who = Remote(key, self.server.store.callsign(key), req.ip)
+            self.server.commands.run(who, text)
+            return answer(200, ok=True, reply="\n".join(who.said) or "Done.")
         srv, name = self.server, self.server.store.callsign(key)
         log.info("chat %s (PDA): %s", name, text)
         there = next((s for s in srv.playing() if s.key == key), None)
@@ -326,6 +328,8 @@ class Pda:
         if isinstance(got, Response):
             return got
         key, text = got
+        if text.startswith("/"):                 # (a mistyped /ban is not for the other pilot to read)
+            return no(400, "Commands go in Comms.")
         to = self.server.store.callsign_owner(form.get("to", "").strip())
         if to is None:
             return no(404, "No pilot has that callsign.")

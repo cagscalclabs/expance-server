@@ -202,6 +202,55 @@ def test_other_sites_cannot_post(provider):                       # noqa: F811
     game(provider, t)
 
 
+def test_commands_work_on_the_pda(provider, monkeypatch):           # noqa: F811
+    async def t(server, port):
+        ace = await join(server, port, "Ace", "id-ace")
+        for sub, name in (("id-bee", "Bee"), ("id-admin", "Boss")):
+            server.store.claim(account_key(sub), name)
+        provider.accounts = ["id-bee", "id-admin"]
+        b, boss = Browser(server), Browser(server, "9.9.9.9")
+        assert "Sign in" in (await b.post("/pda/chat", text="/who"))["error"]
+        await b.sign_in()
+        await boss.sign_in()
+
+        async def cmd(who, text):
+            server.pda.buckets.clear()                             # (not the rate limit)
+            j = await who.post("/pda/chat", text=text)
+            assert j["ok"], j
+            return j["reply"]
+        # a pilot has a pilot's commands
+        assert "Ace" in await cmd(b, "/who") and "id-bee" in await cmd(b, "/id")
+        assert "/ban" not in await cmd(b, "/help") and "/ban" in await cmd(boss, "/help")
+        for line in ("/kick Ace", "/grant Bee credits 5", "/say hi", "/restart"):
+            assert "No such command" in await cmd(b, line)
+        # /msg reaches the pilot, and nothing of all this the chat
+        assert await cmd(b, "/msg Ace hi there") == "To Ace: hi there"
+        m, _ = await ace.until(lambda m: isinstance(m, P.Chat))
+        assert (m.sender, m.text) == ("Bee", "[PM] hi there")
+        assert (await b.feed())["chat"] == []
+        # an admin has all of them, with no ship in space
+        had = server.store.credits(account_key("id-bee"))
+        assert "+500 cr" in await cmd(boss, "/grant Bee credits 500")
+        assert server.store.credits(account_key("id-bee")) == had + 500
+        assert await cmd(boss, "/say welcome") == "Done."
+        assert [x["text"] for x in (await b.feed())["chat"]] == ["welcome"]
+        assert "muted" in await cmd(boss, "/mute Ace 10m") and server.blocks.get("mute", account_key("id-ace"))
+        assert "is an admin" in await cmd(boss, "/ban Boss")
+        # not their own address
+        server.last_ip[account_key("id-bee")] = "9.9.9.9"
+        assert "/ban works" in await cmd(boss, "/ip-ban Bee")
+        assert "kicked" in await cmd(boss, "/kick Ace")
+        await ace.until(lambda m: isinstance(m, P.Reject))
+        # taken off the list: at once a pilot like any other
+        monkeypatch.setattr(server, "admins", frozenset())
+        assert "No such command" in await cmd(boss, "/bans")
+        # and a command is never sent as a private message
+        server.pda.buckets.clear()
+        assert "Comms" in (await boss.post("/pda/msg", to="Bee", text="/ban Bee"))["error"]
+        assert not server.mail.of(account_key("id-bee"))[1:]       # (only the one to Ace)
+    game(provider, t)
+
+
 def test_blocks_and_limits_hold_on_the_pda(provider):             # noqa: F811
     async def t(server, port):
         key = account_key("id-bee")
@@ -213,7 +262,7 @@ def test_blocks_and_limits_hold_on_the_pda(provider):             # noqa: F811
         assert "muted" in (await b.post("/pda/chat", text="hi"))["error"] and (await b.feed())["muted"]
         assert "muted" in (await b.post("/pda/msg", to="Bee", text="hi"))["error"]
         server.blocks.lift(key)
-        assert "game only" in (await b.post("/pda/chat", text="/ban Ace"))["error"]
+        assert "No such command" in (await b.post("/pda/chat", text="/ban Ace"))["reply"]
         sent = [(await b.post("/pda/chat", text=f"n{i}"))["ok"] for i in range(6)]
         assert True in sent and sent[-1] is False and b.last.status == 429
         server.blocks.add("ban", key, None, "Bee", "BOSS")

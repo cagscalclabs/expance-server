@@ -1,5 +1,6 @@
 """Chat commands: a pilot's chat line that starts with "/" is a command, and
-never reaches the chat. Its answer goes to that pilot alone.
+never reaches the chat. Its answer goes to that pilot alone. They work from the
+PDA too (pda.py), where Remote stands in for the pilot's game session.
 
 Everyone has /help, /id, /who and /msg. The rest are for admins: the accounts
 listed in --admins (EXPANCE_ADMINS), by account id, which /id tells. A server
@@ -218,6 +219,20 @@ def _plain(name: str) -> str:
     return " ".join(name.split()).lower()
 
 
+class Remote:
+    """A signed-in pilot who gives a command on the PDA: what `run` needs of a
+    Session. `said` is the answer."""
+
+    def __init__(self, key: str, name: str, ip: str) -> None:
+        self.key, self.name, self.ip = key, name, ip
+        self.peer = f"{ip} (PDA)"
+        self.said: list[str] = []
+
+    def send(self, msg) -> None:
+        if isinstance(msg, P.Msg):
+            self.said.append(msg.text)
+
+
 class Commands:
     def __init__(self, server: GameServer) -> None:
         self.server = server
@@ -260,8 +275,8 @@ class Commands:
             raise CommandError(f"{t.name} is an admin.")
 
     # ---- run
-    def run(self, s: Session, line: str) -> None:
-        """A line that starts with "/", from a pilot in the game."""
+    def run(self, s: Session | Remote, line: str) -> None:
+        """A line that starts with "/", from a pilot in the game or on the PDA."""
         verb, _, args = line[1:].partition(" ")
         verb = verb.lower()
         usage, admins = COMMANDS.get(verb, ("", False))
@@ -392,7 +407,7 @@ class Commands:
             raise CommandError(f"{t.name} comes from a local address, which others may share. "
                                "/ban works.")
         there = [x for x in self.server.playing() if network(x.ip) == net]
-        if any(self.is_admin(x.key) for x in there):
+        if network(s.ip) == net or any(self.is_admin(x.key) for x in there):
             raise CommandError(f"An admin is on from the same address as {t.name}. /ban works.")
         self.server.blocks.add("ip", net, seconds, t.name, s.name, key=t.key)
         for x in there:
