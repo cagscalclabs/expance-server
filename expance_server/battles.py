@@ -638,7 +638,9 @@ class FilmMaker:
         self.stopping = threading.Event()
         self.child: subprocess.Popen | None = None
         self.made = 0
-        self.nightly = nightly            # films wait for render_queue()
+        self.nightly = nightly            # films wait for render_queue() or render_now()
+        self.working = threading.Lock()   # held by whichever of the two is at work
+        self.handover = threading.Event() # the nightly restart takes over from render_now()
         self.limit = NIGHTLY_PENDING if nightly else MAX_PENDING
         self.thread = threading.Thread(target=self._run, name="battle-films", daemon=True)
 
@@ -686,15 +688,43 @@ class FilmMaker:
         """Nightly: make the films waiting, oldest first, for at most `window`
         seconds (one cut short waits for the next night). Returns (films
         made, recordings still waiting)."""
-        end, before = time.monotonic() + window, self.made
-        while not self.stopping.is_set() and (left := end - time.monotonic()) > 0:
-            try:
-                rec = self.jobs.get_nowait()
-            except queue.Empty:
-                break
-            if rec is not None and not self._film(rec, left):
-                break
-        return self.made - before, len(list(self.rec_dir.glob("*.rec.gz")))
+        end = time.monotonic() + window
+        self.handover.set()               # (render_now() stops after the film it is at)
+        if not self.working.acquire(timeout=window):
+            return 0, self.waiting()
+        try:
+            before = self.made
+            while not self.stopping.is_set() and (left := end - time.monotonic()) > 0:
+                try:
+                    rec = self.jobs.get_nowait()
+                except queue.Empty:
+                    break
+                if rec is not None and not self._film(rec, left):
+                    break
+            return self.made - before, self.waiting()
+        finally:
+            self.working.release()
+
+    def render_now(self) -> tuple[int, int]:
+        """An admin's /vidgennow: make the films waiting while the game goes on,
+        each once the container has the CPU and memory to spare. Returns as
+        render_queue() does."""
+        with self.working:
+            before = self.made
+            while not (self.stopping.is_set() or self.handover.is_set()):
+                if self.busy():
+                    self.stopping.wait(BUSY_WAIT)
+                    continue
+                try:
+                    rec = self.jobs.get_nowait()
+                except queue.Empty:
+                    break
+                if rec is not None and not self._film(rec):
+                    break
+            return self.made - before, self.waiting()
+
+    def waiting(self) -> int:
+        return len(list(self.rec_dir.glob("*.rec.gz")))
 
     def _film(self, rec: Path, limit: float = COMPOSE_TIMEOUT) -> bool:
         """One film. The recording is used up, made or failed, but not if the
@@ -719,6 +749,8 @@ class FilmMaker:
         self.child = subprocess.Popen(
             self.command + ["--backend", self.backend, str(rec), str(video), str(poster)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if self.stopping.is_set():        # (close() came before there was a child to end)
+            self.child.terminate()
         try:
             outs, errs = self.child.communicate(timeout=min(limit, COMPOSE_TIMEOUT))
         except subprocess.TimeoutExpired:

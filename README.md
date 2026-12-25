@@ -211,7 +211,7 @@ second) to a temporary file in `{data-dir}/battles/rec/`. When it is over
 (10 s without a shot or a hit, with no hostile left in its pilots' sensor
 range; or after 5 minutes, and the next film starts) its pilots are told "Battle over: press [sto]
 within 30 s to film it." If one of them presses [sto->] (ACTION 11) in
-time, it is queued for the nightly restart (below), or, on a server without
+time, it is queued for the nightly restart (below; an admin's `/vidgennow` makes the queue sooner), or, on a server without
 one, composed at once by a background thread, into a third-person video for the
 World Map page ("Battle films", under the map; `/battles.json`,
 `/battles/<id>.mp4` with byte ranges for seeking, `/battles/<id>.jpg`);
@@ -432,6 +432,7 @@ and the pilot need not be online unless it says so. TIME is `30m` (or just
 | `/invasion` | Where the invasion stands |
 | `/invasion start`, `/invasion cancel` | Start the week's countdown without the Relic's boss, or call it off. The map must have 9 rings. After the victory: `cancel` stops the white hole's clock, so nothing is reset; `start` begins its month again |
 | `/invasion open` | Open ring 10 now. This can't be undone |
+| `/vidgennow` | Make the battle films waiting for the nightly restart now, in the background with the game open. You are told when they are done |
 | `/restart [MINUTES]`, `/restart cancel` | Warn the pilots, save and start again (default: 1 minute; no films are made) |
 
 - **A dogfight** (`/spar`): once accepted, the challenger's autopilot flies to

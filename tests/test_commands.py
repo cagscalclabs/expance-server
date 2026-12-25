@@ -452,6 +452,40 @@ def test_an_asked_restart_makes_no_films(provider):                # noqa: F811
     game(provider, t)
 
 
+def test_an_admin_has_the_films_made_now(provider):               # noqa: F811
+    go = threading.Event()
+
+    class Films:
+        nightly, n = True, 2
+
+        def waiting(self):
+            return self.n
+
+        def render_now(self):
+            go.wait(10)
+            self.n = 0
+            return 2, 0
+
+        def close(self):
+            pass
+
+    async def t(server, port):
+        a = await join(server, port, "BOSS", "id-admin")
+        b = await join(server, port, "Bee", "b")
+        assert "off on this server" in await say(a, "/vidgennow")
+        server.films = Films()
+        assert "No such" in await say(b, "/vidgennow")
+        assert "Making 2 battle films now" in await say(a, "/vidgennow")
+        assert "Already at it: 2" in await say(a, "/vidgennow")
+        go.set()
+        m, _ = await a.until(lambda m: isinstance(m, P.Msg))
+        assert m.text == "Battle films: 2 made."
+        assert "No battle films" in await say(a, "/vidgennow")
+        server.films.nightly, server.films.n = False, 1
+        assert "films at once" in await say(a, "/vidgennow")
+    game(provider, t)
+
+
 # ---------------------------------------------------------------- website
 def test_whose_address_a_proxy_may_name():
     real = {"x-real-ip": "8.8.8.8"}

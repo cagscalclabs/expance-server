@@ -62,6 +62,7 @@ COMMANDS: dict[str, tuple[str, bool]] = {
     "webchat": ("/webchat on|off|unblock WHO", True),
     "expand": ("/expand [cancel]", True),
     "invasion": ("/invasion [start|open|cancel]", True),
+    "vidgennow": ("/vidgennow", True),
     "restart": ("/restart [MINUTES|cancel]", True),
 }
 
@@ -626,6 +627,38 @@ class Commands:
         if end.phase == WON:
             return end.greeting() or "The invasion is beaten. The white hole waits."
         return end.greeting()
+
+    # ---- /vidgennow
+    def do_vidgennow(self, s: Session, args: str, usage: str) -> str:
+        """The battle films waiting for the nightly restart, now: in the
+        background, with the game open."""
+        srv, films = self.server, self.server.films
+        if args:
+            raise CommandError(f"Usage: {usage}")
+        if films is None:
+            raise CommandError("Battle films are off on this server.")
+        n = films.waiting()
+        if srv.film_task is not None and not srv.film_task.done():
+            raise CommandError(f"Already at it: {n} film{'' if n == 1 else 's'} to go.")
+        if not n:
+            raise CommandError("No battle films are waiting.")
+        if not films.nightly:
+            raise CommandError(f"This server films at once: {n} to go.")
+        srv.film_task = asyncio.get_running_loop().create_task(self._films(s.key))
+        return f"Making {n} battle film{'' if n == 1 else 's'} now. The game stays open."
+
+    async def _films(self, key: str) -> None:
+        try:
+            made, left = await asyncio.get_running_loop().run_in_executor(
+                None, self.server.films.render_now)
+        except Exception:
+            log.exception("/vidgennow failed")
+            return
+        text = f"Battle films: {made} made" + (f", {left} still waiting." if left else ".")
+        log.info("/vidgennow: %s", text)
+        s = self.online(key)                     # (they may have left, or be on the PDA)
+        if s is not None:
+            self.tell(s, text)
 
     # ---- /restart
     def do_restart(self, s: Session, args: str, usage: str) -> str:

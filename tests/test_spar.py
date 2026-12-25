@@ -264,7 +264,7 @@ def test_the_command(provider):                                    # noqa: F811
         b = await join(server, port, "BOB 2", "id-b", launch=True)
         c = await join(server, port, "CAT", "id-c")
         assert "/spar NAME|accept|reject" in await say(a, "/help")
-        assert await say(a, "/spar") == "Usage: /spar NAME|accept|reject"
+        assert (await say(a, "/spar")).endswith("Usage: /spar NAME|accept|reject")   # (the daily pay may come first)
         assert "Nobody of that callsign" in await say(a, "/spar DAN")
         assert "CAT is not flying" in await say(a, "/spar cat")
         assert "Launch your ship" in await say(c, "/spar ace")

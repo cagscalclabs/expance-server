@@ -1023,6 +1023,7 @@ class GameServer:
         self.closed_text = ""                  # the game is closed (nightly.py): why
         self.recorder: Recorder | None = None
         self.films: FilmMaker | None = None
+        self.film_task: asyncio.Task | None = None       # an admin's /vidgennow at work
         self.film_library: FilmLibrary | None = None
         self.idle_timeout = idle_timeout
         self.handshake_timeout = handshake_timeout

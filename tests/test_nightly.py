@@ -146,6 +146,42 @@ def test_told_to_stop_while_the_nightly_films_are_made(tmp_path):
     assert got == [(0, 3)] and len(list(rec.glob("*.rec.gz"))) == 3
 
 
+def test_films_made_now_wait_for_spare_cpu_and_yield_to_the_restart(tmp_path, monkeypatch):
+    import threading
+    monkeypatch.setattr(B, "BUSY_WAIT", 0.01)
+    load = [True] * 5
+    m, lib, rec = maker(tmp_path, busy=lambda: bool(load and load.pop()))
+    assert m.render_now() == (3, 0) and not load and len(lib.films()) == 3
+    m.close()
+    # the nightly restart comes while one is made: it makes the rest, one at a time
+    (tmp_path / "b").mkdir()
+    m, lib, rec = maker(tmp_path / "b", "import time; time.sleep(0.5)\n" + FAKE_COMPOSER)
+    got = []
+    th = threading.Thread(target=lambda: got.append(m.render_now()))
+    th.start()
+    end = time.monotonic() + 10
+    while m.child is None and time.monotonic() < end:
+        time.sleep(0.01)
+    assert m.render_queue(60) == (2, 0)
+    th.join(10)
+    assert got == [(1, 2)] and len(lib.films()) == 3
+    m.close()
+
+
+def test_told_to_stop_while_films_are_made_now(tmp_path):
+    import threading
+    m, lib, rec = maker(tmp_path, SLOW)
+    got = []
+    th = threading.Thread(target=lambda: got.append(m.render_now()))
+    th.start()
+    end = time.monotonic() + 10
+    while m.child is None and time.monotonic() < end:
+        time.sleep(0.01)
+    m.close()
+    th.join(10)
+    assert got == [(0, 3)] and len(list(rec.glob("*.rec.gz"))) == 3
+
+
 def test_stopping_the_server_mid_film_keeps_its_recording(tmp_path):
     script = tmp_path / "slow.py"
     script.write_text(SLOW)
