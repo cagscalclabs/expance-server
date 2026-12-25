@@ -313,9 +313,9 @@ class Recorder:
                 for i, body in enumerate(info.bodies):
                     r = sim.rel_to(b.anchor, sx, sy, where[i])
                     d = V.length(r) - body.radius
-                    # suns and nebulae always; planets while they look bigger
+                    # what shines (glow.SOURCES) always; planets while they look bigger
                     # than a dot; stations nearby
-                    far_ok = body.kind in (BodyKind.STAR, BodyKind.NEBULA) or (
+                    far_ok = body.kind in (BodyKind.STAR, BodyKind.NEBULA, BodyKind.BLACK_HOLE) or (
                         body.kind == BodyKind.PLANET and not (dx or dy)
                         and body.radius / max(V.length(r), 1.0) > BODY_MIN_ANGLE)
                     if not far_ok and (dx or dy or d > BODY_RANGE):
@@ -325,7 +325,7 @@ class Recorder:
                     seed = (info.seed16 * 131 + i * 7919) & 0xFFFF
                     bodies.append({"kind": int(body.kind), "pos": _vec(r, 0),
                                    "radius": _r(body.radius, 0), "seed": seed,
-                                   "look": body.look})
+                                   "look": body.look, "lum": body.lum})
                     if (dx, dy) == (0, 0) and body.kind != BodyKind.NEBULA and d < near_d:
                         near_name, near_d = body_name(info, i), d
         return {"format": FORMAT, "id": b.id, "world": self.world,

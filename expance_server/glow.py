@@ -93,48 +93,78 @@ def body_seed(info, i: int) -> int:
     return (info.seed16 * 131 + i * 7919) & 0xFFFF
 
 
-def glow(sim: Sim, s: Ship, cam: VW.Camera) -> P.Glow | None:
-    """The light where s is, as `cam` sees it; None: dark."""
-    info = sim.galaxy.sector(s.sx, s.sy)
-    where = None
-    tint = [0.0, 0.0, 0.0]
-    best = None
-    for i, b in enumerate(info.bodies):
+def lights(bodies) -> list[tuple[float, tuple, float, V.Vec, int]]:
+    """What shines, of `bodies`: (body, its seed, the way to it in m) each. Returns
+    (level, colour, radius, way, kind) rows; a level under 0 is too far to tint space."""
+    out = []
+    for b, seed, rel in bodies:
         source = SOURCES.get(b.kind)
-        if source is None:
-            continue
-        where = sim.where(s.sx, s.sy) if where is None else where
-        rel = sim.rel_to(s, s.sx, s.sy, where[i])
-        d = max(1.0, V.length(rel))
-        level, rgb, radius = source(b, body_seed(info, i), d)
+        if source is not None:
+            level, rgb, radius = source(b, seed, max(1.0, V.length(rel)))
+            out.append((min(1.0, level), rgb, radius, rel, b.kind))
+    return out
+
+
+def _sector_lights(sim: Sim, s: Ship) -> list:
+    info = sim.galaxy.sector(s.sx, s.sy)
+    if not any(b.kind in SOURCES for b in info.bodies):
+        return []
+    where = sim.where(s.sx, s.sy)
+    return lights((b, body_seed(info, i), sim.rel_to(s, s.sx, s.sy, where[i]))
+                  for i, b in enumerate(info.bodies) if b.kind in SOURCES)
+
+
+def tint(shining, forward: V.Vec) -> tuple[tuple[int, int, int], tuple | None] | None:
+    """The colour of space (0..255) looking along `forward`, and the row of `shining`
+    (lights()) that has the halo, if one does. None: dark."""
+    rgb3 = [0.0, 0.0, 0.0]
+    best = None
+    for row in shining:
+        level, rgb, radius, rel, _ = row
         if level < MIN_LEVEL:
             continue
-        level = min(1.0, level)
-        c = cam.to_cam(rel)
-        facing = c[2] / max(1.0, V.length(c))
+        facing = V.dot(forward, rel) / max(1.0, V.length(rel))
         deep = _deep(rgb, AMBIENT_DEEP)
         share = level * (AMBIENT + AMBIENT_FACING * facing) + AMBIENT_NEAR * _near(level) * (radius > 0)
         for k in range(3):
-            tint[k] += share * deep[k]
+            rgb3[k] += share * deep[k]
         if radius and (best is None or level > best[0]):
-            best = (level, rgb, radius, c)
-    if best is None and not any(tint):
+            best = row
+    if best is None and not any(rgb3):
         return None
-    ambient = [DARK[k] + tint[k] for k in range(3)]
+    ambient = [DARK[k] + rgb3[k] for k in range(3)]
     over = max(1.0, max(ambient) / AMBIENT_MAX)          # (all three less, or the colour shifts)
-    ambient = tuple(int(round(c / over)) for c in ambient)
+    return tuple(int(round(c / over)) for c in ambient), best
+
+
+def halo_width(level: float) -> float:
+    """px of the calculator's view (VW.FOCAL), round the body."""
+    return HALO_PX + (HALO_PX_FULL - HALO_PX) * level + HALO_NEAR * _near(level)
+
+
+def core(level: float, rgb, ambient) -> tuple[int, int, int]:
+    """The halo's colour where it is deepest."""
+    k = 0.30 + 0.60 * level
+    return tuple(max(a, int(k * v)) for a, v in zip(ambient, _deep(rgb, CORE_DEEP)))
+
+
+def glow(sim: Sim, s: Ship, cam: VW.Camera) -> P.Glow | None:
+    """The light where s is, as `cam` sees it; None: dark."""
+    got = tint(_sector_lights(sim, s), cam.f.fwd)
+    if got is None:
+        return None
+    ambient, best = got
     if best is not None:
-        level, rgb, radius, c = best
+        level, rgb, radius, rel, _ = best
+        c = cam.to_cam(rel)
         p = VW.project(c)
         if p is not None:
             r0 = int(min(P.GLOW_R_MAX // 2, VW.FOCAL * radius / c[2])) & ~3
             r0 = max(k for k in HALO_STEPS if k <= r0)
-            r = r0 + int(HALO_PX + (HALO_PX_FULL - HALO_PX) * level + HALO_NEAR * _near(level) + 4) // 8 * 8
+            r = r0 + int(halo_width(level) + 4) // 8 * 8
             x, y = int(round(p[0])), int(round(p[1]))
             if -r < x < P.VIEW_W + r and -r < y < P.VIEW_H + r:
-                k = 0.30 + 0.60 * level
-                core = tuple(max(a, int(k * v)) for a, v in zip(ambient, _deep(rgb, CORE_DEEP)))
-                return P.Glow(x, y, r0, r, core, ambient)
+                return P.Glow(x, y, r0, r, core(level, rgb, ambient), ambient)
     return P.Glow(0, 0, 0, 0, ambient, ambient)
 
 
@@ -142,21 +172,19 @@ def starlight(sim: Sim, s: Ship) -> tuple[V.Vec, tuple, tuple] | None:
     """What lights the hulls round s: the way to it (world), and how much of r, g, b
     it lights and leaves in shadow (raster.lamp). The brightest thing in the
     sector, however far: eyes get used to little light. None: nothing here shines."""
-    info = sim.galaxy.sector(s.sx, s.sy)
-    where = best = None
+    return hull_light(_sector_lights(sim, s))
+
+
+def hull_light(shining) -> tuple[V.Vec, tuple, tuple] | None:
+    """starlight() from the rows of lights()."""
+    best = None
     haze = [0.0, 0.0, 0.0]
-    for i, b in enumerate(info.bodies):
-        source = SOURCES.get(b.kind)
-        if source is None:
-            continue
-        where = sim.where(s.sx, s.sy) if where is None else where
-        rel = sim.rel_to(s, s.sx, s.sy, where[i])
-        level, rgb, radius = source(b, body_seed(info, i), max(1.0, V.length(rel)))
-        level = max(0.0, min(1.0, level))
+    for level, rgb, radius, rel, kind in shining:
+        level = max(0.0, level)
         if not radius:
             for k in range(3):
                 haze[k] += NEBULA_FILL * level * rgb[k] / 255
-        elif (level > 0.0 or b.kind == BodyKind.STAR) and (best is None or level > best[0]):
+        elif (level > 0.0 or kind == BodyKind.STAR) and (best is None or level > best[0]):
             best = level, rgb, rel
     if best is None:
         return (None, (0.95,) * 3, tuple(0.22 + h for h in haze)) if any(haze) else None
@@ -228,4 +256,5 @@ def light_at(g: P.Glow | None, x: float, y: float) -> float:
     return 0.3 * rgb[0] + 0.59 * rgb[1] + 0.11 * rgb[2]
 
 
-__all__ = ["SOURCES", "body_seed", "glow", "halo", "lamps", "light_at", "starlight", "wire"]
+__all__ = ["SOURCES", "body_seed", "core", "glow", "halo", "halo_width", "hull_light", "lamps", "light_at",
+           "lights", "starlight", "tint", "wire"]

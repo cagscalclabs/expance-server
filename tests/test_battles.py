@@ -651,3 +651,41 @@ def test_a_shielded_hit_flares_across_the_ships_bubble(recording):
     assert np.allclose(g[0], pos - eye)                   # on the ship, riding with it
     assert g[1] == pytest.approx(BF._radius(tr) * BF.SHIELD_BUBBLE)
     assert np.linalg.norm(g[7]) == pytest.approx(1.0)     # toward where it was struck
+
+
+def test_what_shines_is_recorded_with_its_light(recording):
+    head, _, _ = read(recording)
+    sun = next(b for b in head["bodies"] if b["kind"] == P.BodyKind.STAR)
+    assert sun["lum"] == pytest.approx(3.828e26, rel=0.01)
+    old = {k: v for k, v in sun.items() if k != "lum"}               # recorded before it was
+    assert BF._body(old).lum == pytest.approx(sun["lum"], rel=0.5)
+
+
+LS = 299_792_458.0
+SHINING = [(P.BodyKind.STAR, "yellow", 499, 6.957e8, 3.828e26), (P.BodyKind.STAR, "yellow", 30, 6.957e8, 3.828e26),
+           (P.BodyKind.STAR, "blue giant", 300, 2.2e9, 7e30), (P.BodyKind.BLACK_HOLE, "", 3, 18_000.0, 0.0)]
+
+
+@pytest.mark.skipif(not _gl_ok(), reason="needs OpenGL 3.3 (moderngl) and ffmpeg")
+@pytest.mark.parametrize("kind,look,ls,radius,lum", SHINING)
+def test_a_film_shows_suns_and_their_light_however_far(recording, kind, look, ls, radius, lum):
+    rec = BF.load(str(recording))
+    rec.header["bodies"] = [{"kind": int(kind), "look": look, "pos": [ls * LS, 0.0, 0.0], "radius": radius,
+                             "seed": 1, "lum": lum}]
+    rec.tracks, rec.bolts, rec.rockets = {}, [[]] * rec.n, [[]] * rec.n
+    rec.effects = rec.effects[:0]
+    ctx, _, _ = BF.open_context("auto")
+    ren = BF.Renderer(ctx, (320, 180), rec)
+    ren._stars = type("None_", (), {"render": lambda *a: None})()       # (nothing else in the sky)
+    eye = np.zeros(3)
+
+    def look_at(x):
+        return ren.render(1.0, eye, BF.camera_basis(eye, np.array((x, 0.0, 0.0)), None), 0).astype(int)
+    to, away = look_at(1.0), look_at(-1.0)
+    mid = to[70:110, 140:180].sum(-1)
+    assert mid.max() > 3 * to[2, 2].sum() / 2 and mid.max() > 100         # the sun itself
+    ring = to[90, 160 + 6:].sum(-1)
+    assert ring[0] >= ring[20] >= ring[-1]                               # its halo, fading outward
+    assert to[2, 2].sum() >= away[2, 2].sum() >= sum(BF.GL.DARK)         # space is lit too
+    assert np.ptp(away.reshape(-1, 3), axis=0).max() == 0
+    ctx.release()

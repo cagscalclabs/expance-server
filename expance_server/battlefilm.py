@@ -41,12 +41,16 @@ import subprocess
 import sys
 import time
 from dataclasses import dataclass, field
+from types import SimpleNamespace
 
 import numpy as np
 
 from . import defaults as D
 from . import fx as FX
+from . import glow as GL
 from . import raster as R
+from . import view as VW
+from .galaxy import star_like
 from .protocol import BodyKind, Color
 
 FORMATS = (1, 2, 3)           # recording formats read (battles.FORMAT); 2 adds who died,
@@ -62,7 +66,7 @@ ASPECT = 16 / 9
 TAN_HALF_Y = math.tan(math.radians(FOV_Y) / 2)
 TAN_HALF_X = TAN_HALF_Y * ASPECT
 NEAR, FAR = 0.5, 2.0e5        # m: the battle pass
-FAR_NEAR, FAR_FAR = 50.0, 1.0e11   # m: scenery pass (planets, suns)
+FAR_NEAR, FAR_FAR = 50.0, 1.0e11   # m: the starfield
 MSAA = 4
 STARS = 3200
 IN_FRAME = 0.7               # the subject is kept within this share of the half-frame
@@ -854,7 +858,8 @@ void main() {
 _MESH_FS = """
 #version 330
 uniform vec3 light;
-uniform vec3 tint;
+uniform vec3 key;             // how much of its r, g, b a surface facing the light shows ...
+uniform vec3 fill;            // ... and one in shadow (glow.hull_light)
 uniform vec3 accent;
 uniform int dead;
 uniform int hot;
@@ -878,7 +883,7 @@ void main() {
     vec3 h = normalize(light + V);
     float sp = pow(max(dot(n, h), 0.0), 28.0) * v_mat.x;
     float rim = pow(1.0 - max(dot(n, V), 0.0), 3.0);
-    vec3 lit = base * (0.10 + 0.95 * lam * tint) + tint * sp + vec3(0.10, 0.14, 0.22) * rim;
+    vec3 lit = base * (fill + key * lam) + key / 0.95 * sp + vec3(0.10, 0.14, 0.22) * rim;
     if (v_mat.y > 0.0) lit = mix(lit, base * 1.15, v_mat.y);
     if (ishot) lit += vec3(1.0, 0.45, 0.1) * (0.35 + 0.25 * flick);
     color = vec4(lit, 1.0);
@@ -1039,6 +1044,11 @@ void main() {
                   * pow(1.0 - t, 2.0);
         outc = rgb * (lit + rim) * k + vec3(0.75, 0.9, 1.0) * hot * 0.7 * k;
         outc *= smoothstep(1.0, 0.96, r);
+    } else if (kind == 4) {                // the light round a star, from its edge (t) out
+        outc = rgb * pow(clamp((1.0 - r) / (1.0 - t), 0.0, 1.0), 1.6) * k;
+    } else if (kind == 5) {                // the hot disc round a black hole
+        float ring = smoothstep(0.0, 0.25, r) * pow(1.0 - r, 0.8);
+        outc = (rgb * 1.6 + vec3(0.5) * exp(-pow((r - 0.2) / 0.12, 2.0))) * ring * k;
     } else {                               // fireball
         float n = fbm(vec3(v_uv * 3.2, v_kind.z * 7.1 + t * 2.0));
         float front = 0.3 + 0.7 * (1.0 - pow(1.0 - t, 2.2));
@@ -1159,6 +1169,15 @@ def perspective(fov_y: float, aspect: float, near: float, far: float) -> np.ndar
     return m
 
 
+def _body(row: dict) -> SimpleNamespace:
+    """A body of the recording's header (one from before they had it: its light by its size)."""
+    b = SimpleNamespace(kind=row["kind"], pos=np.array(row["pos"], float), radius=float(row["radius"]),
+                        seed=row["seed"], look=row["look"], lum=row.get("lum"))
+    if b.lum is None:
+        b.lum = star_like(b.radius, b.look).lum if b.kind == BodyKind.STAR else 0.0
+    return b
+
+
 def _f4(m: np.ndarray) -> bytes:
     """A matrix for a GLSL uniform (column-major)."""
     return np.ascontiguousarray(m.T, dtype="f4").tobytes()
@@ -1226,14 +1245,22 @@ class Renderer:
         self._sphere_vao = self._sphere_mesh()
         self._stars = self._starfield(int(rec.header.get("id", "0")[:8] or "0", 16))
         self.flick = 0.0
-        hdr_bodies = rec.header.get("bodies", [])
-        star = next((b for b in hdr_bodies if b["kind"] == BodyKind.STAR), None)
-        self.sun = _norm(np.array(star["pos"], float)) if star else _norm(np.array((-0.4, 0.6, 0.5)))
-        self.sun_look = star["look"] if star else ""
-        # (sunlight and no star at all are white here: the ships are painted for it)
-        self.p_mesh["tint"].value = D.cast(D.STARS[self.sun_look].rgb) \
-            if self.sun_look in D.STARS and self.sun_look != "yellow" else (1.0, 1.0, 1.0)
-        self.bodies = hdr_bodies
+        self.bodies = [_body(b) for b in rec.header.get("bodies", [])]
+        star = min((b for b in self.bodies if b.kind == BodyKind.STAR), default=None,
+                   key=lambda b: float(np.linalg.norm(b.pos)))         # (the others are other sectors')
+        self.star = star
+        self.sun_look = star.look if star else ""
+        # the ships' light: the fight is small beside the way to a star, so one for all
+        lit = GL.hull_light(self._shining(np.zeros(3)))
+        way, key, fill = lit or (None, (R.DIFFUSE,) * 3, (R.AMBIENT,) * 3)
+        self.sun = _norm(np.array((-0.4, 0.6, 0.5) if way is None else way, float))
+        self.p_mesh["key"].value, self.p_mesh["fill"].value = tuple(key), tuple(fill)
+
+    def _shining(self, eye: np.ndarray) -> list:
+        """What gives light, nearest first (glow.lights)."""
+        rows = [(b, b.seed, tuple(float(x) for x in b.pos - eye)) for b in self.bodies]
+        rows.sort(key=lambda r: math.hypot(*r[2]))
+        return GL.lights(rows)
 
     # ---- one-off geometry
     def _sphere_mesh(self):
@@ -1304,8 +1331,11 @@ class Renderer:
         view = np.array([r, u, -f])               # world -> camera (OpenGL: looks down -z)
         self.flick = 0.5 + 0.5 * math.sin(frame_no * 1.7)
         self.fbo.use()
-        ctx.clear(0.0, 0.0, 0.012, 1.0)
-        # scenery: suns, planets, nebulae, the starfield
+        # the light that fills space here (glow.py), as the calculator shows it
+        lit = GL.tint(self._shining(eye), tuple(float(x) for x in f))
+        ambient, shines = lit or (GL.DARK, None)
+        ctx.clear(*(c / 255 for c in ambient), 1.0)
+        # scenery: the starfield, then nebulae, suns, black holes and planets
         ctx.enable(self.mgl.DEPTH_TEST | self.mgl.BLEND)
         ctx.blend_func = self.mgl.ONE, self.mgl.ONE
         self.fbo.depth_mask = False
@@ -1316,44 +1346,17 @@ class Renderer:
         ctx.enable(self.mgl.PROGRAM_POINT_SIZE)
         ctx.disable(self.mgl.DEPTH_TEST)          # (at the far plane: depth can't tell them apart)
         self._stars.render(self.mgl.POINTS)
-        ctx.enable(self.mgl.DEPTH_TEST)
-        glows = []
-        self.p_flat["proj"].write(_f4(self.proj_far))
-        for b in self.bodies:
-            if b["kind"] == BodyKind.NEBULA:
-                look = D.nebula(b["seed"])
-                self._flat(look, np.array(b["pos"], float) - eye, b["radius"])
-        ctx.disable(self.mgl.BLEND)
-        self.fbo.depth_mask = True
-        self.p_sphere["proj"].write(_f4(self.proj_far))
         stations = []
-        for b in self.bodies:
-            off = np.array(b["pos"], float) - eye
-            kind = b["kind"]
-            if kind == BodyKind.STATION:
-                stations.append((off, b["radius"]))
-            elif kind in (BodyKind.PLANET, BodyKind.STAR):
-                if float(np.linalg.norm(off)) < b["radius"] * 1.001:
-                    continue                      # (the camera is inside it)
-                look = D.star(b["seed"], b["look"]) if kind == BodyKind.STAR else D.planet(b["seed"], b["look"], self.sun_look)
-                self._sphere_tex(look).use(0)
-                p = self.p_sphere
-                p["tex"].value = 0
-                p["offs"].write(np.asarray(off, "f4").tobytes())
-                p["radius"].value = float(b["radius"])
-                p["light"].write(np.asarray(_norm(self.sun * 1e9 - np.array(b["pos"], float)),
-                                            "f4").tobytes())
-                p["self_lit"].value = 1 if kind == BodyKind.STAR else 0
-                atmo = look.atmosphere
-                p["atmo"].write(np.asarray(np.array(atmo or (0, 0, 0)) / 255.0, "f4").tobytes())
-                p["has_atmo"].value = 1.0 if atmo else 0.0
-                self._sphere_vao.render()
-                if kind == BodyKind.STAR:
-                    glows.append((off, b["radius"] * 2.6, tuple(c / 255 for c in D.star_kind(b["look"]).rgb), 0.9, 0, 0, 0))
-        if glows:
-            ctx.enable(self.mgl.BLEND)
-            self.fbo.depth_mask = False
-            self._glows(glows, self.proj_far)
+        # Farthest first, each over the last with a depth range of its own: one that
+        # held them all could not tell a sun from the far plane, and none was drawn
+        for b in sorted(self.bodies, key=lambda b: -float(np.linalg.norm(b.pos - eye))):
+            off = b.pos - eye
+            if b.kind == BodyKind.STATION:
+                stations.append((off, b.radius))
+            else:
+                halo = shines is not None and shines[4] == b.kind and np.allclose(shines[3], off)
+                self._scenery(b, off, (shines[0], shines[1], shines[2], ambient) if halo else None)
+        ctx.enable(self.mgl.DEPTH_TEST)
         # the battle itself, in front of all that: a fresh depth buffer
         ctx.disable(self.mgl.BLEND)
         self.fbo.depth_mask = True
@@ -1466,6 +1469,59 @@ class Renderer:
         img = np.frombuffer(raw, np.uint8).reshape(self.H, self.W, 3)
         return img[::-1].copy()
 
+    def _scenery(self, b, off: np.ndarray, halo) -> None:
+        """A nebula, sun, black hole or planet. `halo`: (level, colour, the shining
+        thing's radius, the colour of space) if space glows round it."""
+        ctx, d = self.ctx, float(np.linalg.norm(off))
+        disc = b.radius
+        if b.kind == BodyKind.BLACK_HOLE:
+            from .sim import ACCRETION_RADII
+            disc *= ACCRETION_RADII                   # the hot matter round it
+        near = max(1.0, (d - b.radius) * 0.5 if d > b.radius else d * 1e-3)
+        proj = perspective(FOV_Y, self.W / self.H, near, (d + disc) * 4.0)
+        ctx.enable(self.mgl.BLEND)
+        ctx.disable(self.mgl.DEPTH_TEST)
+        self.fbo.depth_mask = False
+        if b.kind == BodyKind.NEBULA:
+            self.p_flat["proj"].write(_f4(proj))
+            self._flat(D.nebula(b.seed), off, b.radius)
+            return
+        if halo is not None:
+            level, rgb, r0, ambient = halo
+            r = r0 + d * GL.halo_width(level) / VW.FOCAL
+            col = np.subtract(GL.core(level, rgb, ambient), ambient) / 255.0
+            self._glows([(off, r, col, 1.0, 4, r0 / r, 0)], proj, fade=False)
+        if b.kind == BodyKind.BLACK_HOLE:
+            self._glows([(off, disc, np.array(GL.HOLE_RGB) / 255.0, 1.0, 5, 0, 0)], proj, fade=False)
+            return
+        if d < b.radius * 1.001:
+            return                                    # (the camera is inside it)
+        if b.kind == BodyKind.STAR:
+            rgb = tuple(c / 255 for c in D.star_kind(b.look).rgb)
+            self._glows([(off, b.radius * 2.6, rgb, 0.9, 0, 0, 0)], proj, fade=False)
+        ctx.disable(self.mgl.BLEND)
+        ctx.enable(self.mgl.DEPTH_TEST)
+        self.fbo.color_mask = (False, False, False, False)
+        self.fbo.depth_mask = True
+        self.fbo.clear(depth=1.0)
+        self.fbo.color_mask = (True, True, True, True)
+        self.fbo.use()                                # (masks apply when it is bound)
+        star = b.kind == BodyKind.STAR
+        look = D.star(b.seed, b.look) if star else D.planet(b.seed, b.look, self.sun_look)
+        self._sphere_tex(look).use(0)
+        p = self.p_sphere
+        p["proj"].write(_f4(proj))
+        p["tex"].value = 0
+        p["offs"].write(np.asarray(off, "f4").tobytes())
+        p["radius"].value = float(b.radius)
+        way = _norm(self.star.pos - b.pos) if self.star is not None and not star else self.sun
+        p["light"].write(np.asarray(way, "f4").tobytes())
+        p["self_lit"].value = 1 if star else 0
+        atmo = look.atmosphere
+        p["atmo"].write(np.asarray(np.array(atmo or (0, 0, 0)) / 255.0, "f4").tobytes())
+        p["has_atmo"].value = 1.0 if atmo else 0.0
+        self._sphere_vao.render()
+
     def _shield_flare(self, row, eye: np.ndarray, tau: float, seed: float) -> tuple:
         """A flare across the struck ship's shield bubble: hex cells lit
         around the impact and a ripple running out over it (glow kind 3). It
@@ -1497,10 +1553,10 @@ class Renderer:
         p["hot"].value = int(hot)
         vao.render()
 
-    def _glows(self, glows, proj) -> None:
+    def _glows(self, glows, proj, fade: bool = True) -> None:
         # a blast right on the camera (a hit on the pilot it rides with) is
         # seen through, not as a wall of fire over the whole frame
-        data = np.array([[*g[0], g[1], *g[2], g[3] * _near_fade(g[0], g[1]), g[4], g[5], g[6],
+        data = np.array([[*g[0], g[1], *g[2], g[3] * (_near_fade(g[0], g[1]) if fade else 1.0), g[4], g[5], g[6],
                           *(g[7] if len(g) > 7 else (0.0, 0.0, 1.0))] for g in glows], "f4")
         inst = self.ctx.buffer(data.tobytes())
         p = self.p_glow

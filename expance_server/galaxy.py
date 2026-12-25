@@ -322,6 +322,11 @@ def _odd_star(seed: int, sx: int, sy: int) -> SBody | None:
     return None
 
 
+def star_like(radius: float, look: str) -> SBody:
+    """A star of that size (m) and look, with its light."""
+    return _lit(SBody(BodyKind.STAR, (0.0, 0.0, 0.0), radius, look=look))
+
+
 def _lit(b: SBody) -> SBody:
     """A star with its mass, its light, its look and (without its own) a name."""
     if (odd := ODD_STARS.get(b.look)) is not None:
