@@ -680,9 +680,9 @@ class Session:
                           None)
             if locked is not None:
                 raise SH.DesignError(f"{SH.PARTS[locked].name}: no blueprint.")
-            far = SH.sold_further_out(saved, d, ring_of(ship.sx, ship.sy) if ship is not None else 0)
+            far = SH.sold_further_out(saved, d, max(st.reach, ring_of(ship.sx, ship.sy) if ship is not None else 0))
             if far is not None:
-                raise SH.DesignError(f"{SH.PARTS[far].name}: sold from ring {SH.OUTER_PARTS[far]} outward.")
+                raise SH.DesignError(f"{SH.PARTS[far].name}: dock in ring {SH.OUTER_PARTS[far]} once first.")
         except SH.DesignError as e:
             ok_shape = d.frame in SH.FRAMES and SH.FRAMES[d.frame].player and _shape_ok(d)
             stats = SH.derive(d) if ok_shape else None
@@ -869,6 +869,7 @@ class Session:
                                   points=st.points, feats=st.feats, kept=st.kept,
                                   advanced=st.advanced, charted=st.charted, treaties=st.treaties,
                                   daily=st.daily, errands=sim.errands_saved(self.pid),
+                                  reach=st.reach, known=st.known,
                                   # with the workshop's queue: what a job took and the
                                   # job itself must never be saved one without the other
                                   ship=(sim.ship_state(self.pid, leaving=False)
@@ -913,7 +914,7 @@ def parts_msgs(unlocked=(), st=None) -> list[P.Message]:
     their PlayerState). Sent again when that changes."""
     wire = [P.WirePart(int(p.id), p.name, p.abbr, int(p.cat), AD.part_price(st, p.id), p.mass,
                        int(round(p.power * 10)), p.sections, p.blurb)
-            for p in SH.PARTS.values() if SH.buildable(p.id, unlocked)]
+            for p in SH.PARTS.values() if SH.buildable(p.id, unlocked) and p.id not in SH.BASE_PARTS]
     return [P.Parts(wire[i:i + PARTS_PER_FRAME], i, len(wire))
             for i in range(0, len(wire), PARTS_PER_FRAME)]
 
@@ -964,7 +965,8 @@ class GameServer:
         self.endgame = EG.Endgame(f"{data_dir}/endgame.json" if data_dir else None)
         self.galaxy = Galaxy(seed, world, ALPHA_EPOCH_UNIX if start is None else start,
                              self.growth.rings, tuple(self.growth.seeds), self.endgame.final(),
-                             self.endgame.phase == EG.WON, self.growth.odd_from)
+                             self.endgame.phase == EG.WON, self.growth.odd_from,
+                             self.growth.magnetar_from)
         self.news = News(f"{data_dir}/news.json" if data_dir else None)
         self.policy = AssetPolicy(f"{data_dir}/asset_policy.json" if data_dir else None)
         self.stations = StationBook(f"{data_dir}/stations.json" if data_dir else None)
@@ -1013,7 +1015,7 @@ class GameServer:
         self.world_cfg = WorldConfig(seed, world, training_drones, stock_only, self.sim.pvp,
                                      raster, self.galaxy.start, self.galaxy.rings,
                                      self.galaxy.seeds, self.galaxy.final, self.galaxy.hole,
-                                     self.galaxy.odd_from)
+                                     self.galaxy.odd_from, self.galaxy.magnetar_from)
         R.use(raster, warm=render_workers == 0)   # for views rendered here (no workers)
         self.pool: RenderPool | None = None
         # battle films (battles.py): set up in start()
@@ -1121,7 +1123,9 @@ class GameServer:
                                    self.store.charted(session.key),
                                    self.store.treaties(session.key),
                                    self.store.daily(session.key),
-                                   self.store.errands(session.key))
+                                   self.store.errands(session.key),
+                                   self.store.reach(session.key),
+                                   self.store.known(session.key))
 
     def leave(self, session: Session) -> None:
         if session.pid is not None:

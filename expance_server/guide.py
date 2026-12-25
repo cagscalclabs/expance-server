@@ -121,7 +121,7 @@ class Guide:
                    key=lambda o: sim.dist(s, o), default=None)
 
     def site(self, s: Ship, stn) -> Aim:
-        need = "being finished" if stn.done_at else f"{stn.steel_wanted()} steel to go"
+        need = "moving in" if stn.moving else "being finished" if stn.done_at else f"{stn.steel_wanted()} steel to go"
         o = self.sim.ships.get(stn.ship)
         if (s.sx, s.sy) != (stn.sx, stn.sy) or o is None:
             return Aim(f"Sector {stn.sx},{stn.sy}: {stn.name}"[:HINT_LEN], stn.sx, stn.sy)

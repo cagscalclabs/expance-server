@@ -1,10 +1,10 @@
 """Advanced Defense I / II and Advanced Combat I / II: bought once and for
-good with a pilot's points (store.POINTS) while docked at any station far
-enough out (its ring: sectors from the home sector). Each gives
+good with a pilot's points (store.POINTS) while docked at any station, once they
+have docked far enough out (`reach`). Each gives
 
 * LEVELS more upgrade levels to what the branch covers, on the pilot's ship
   and on the stations they upgrade (tech.max_level's `extra`): Defense the
-  shield emitters, Combat every weapon and launcher;
+  shield emitters and a sensor array's Intel resist, Combat every weapon and launcher and an array's Intel;
 * lower prices: Defense for shield emitters and their upgrades, Combat for
   rounds and weapon upgrades.
 
@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .galaxy import ring_of
-from .ships import MUNITIONS, PARTS
+from .ships import MUNITIONS, OUTER_ITEMS, OUTER_PARTS, PARTS
 from .tech import ADVANCED_RANKS, COMBAT, DEFENSE, LEVELS_PER_RANK, max_level, upgrade_cost
 
 RINGS = (3, 6)                 # the ring each rank is first sold in
@@ -35,8 +35,8 @@ class Branch:
 
 
 BRANCHES = {b.key: b for b in (
-    Branch(DEFENSE, "Advanced Defense", "diplomacy", "shields"),
-    Branch(COMBAT, "Advanced Combat", "combat", "weapons"),
+    Branch(DEFENSE, "Advanced Defense", "diplomacy", "shields + resist"),
+    Branch(COMBAT, "Advanced Combat", "combat", "weapons + intel"),
 )}
 
 
@@ -54,15 +54,15 @@ def _rank(st, branch: str) -> int:
 
 def top(st, part: int, stat: int, base: bool = False) -> int:
     """The highest level this pilot can take `stat` of a part to."""
-    return max_level(stat, base, LEVELS_PER_RANK * _rank(st, PARTS[part].tech.BRANCH))
+    return max_level(stat, base, LEVELS_PER_RANK * _rank(st, PARTS[part].tech.branch_of(stat)))
 
 
 def _off(price: int, rank: int) -> int:
     return max(1, round(price * (1.0 - DISCOUNT * rank))) if rank else price
 
 
-def upgrade_price(st, part: int, level: int) -> int:
-    return _off(upgrade_cost(PARTS[part].cost, level), _rank(st, PARTS[part].tech.BRANCH))
+def upgrade_price(st, part: int, stat: int, level: int) -> int:
+    return _off(upgrade_cost(PARTS[part].cost, level), _rank(st, PARTS[part].tech.branch_of(stat)))
 
 
 def part_price(st, part: int) -> int:
@@ -76,13 +76,41 @@ def item_price(st, item) -> int:
     return _off(item.price, _rank(st, COMBAT) if item.id in MUNITIONS else 0)
 
 
+# ---- how far out a pilot has got: what is first sold in ring N is sold to them at
+# every station, anywhere, from the first time they dock in ring N (or own a finished
+# starbase there)
+def sold(st, item) -> bool:
+    """Do stations sell this item (ships.Item) to this pilot?"""
+    return item.stocked or st is not None and st.reach >= OUTER_ITEMS.get(item.id, 1 << 30)
+
+
+def opened(old: int, new: int) -> list[str]:
+    """What getting from ring `old` to ring `new` opens."""
+    from .ships import ITEMS
+    got = [PARTS[p].name for p, r in OUTER_PARTS.items() if old < r <= new]
+    got += [ITEMS[i].name for i, r in OUTER_ITEMS.items() if old < r <= new]
+    return got + [f"Advanced training {ROMAN[k + 1]}" for k, r in enumerate(RINGS) if old < r <= new]
+
+
+def reached(sim, pid: int, sx: int, sy: int) -> None:
+    """The pilot is at a station in that sector, or owns one there."""
+    st, ring = sim.players[pid], ring_of(sx, sy)
+    if ring <= st.reach:
+        return
+    new, st.reach, st.record_dirty = opened(st.reach, ring), ring, True
+    if new:
+        from .protocol import Channel, Msg
+        sim.send(pid, Msg(Channel.SYSTEM, f"Ring {ring} reached. Every station has these for you now: "
+                                          f"{', '.join(new)}."))
+
+
 def blocked(st, branch: str, ring: int) -> str:
-    """Why the next rank cannot be bought here ('' if it can)."""
+    """Why the next rank cannot be bought by a pilot who has got to `ring` ('' if it can)."""
     b, rank = BRANCHES[branch], _rank(st, branch) + 1
     if rank > ADVANCED_RANKS:
         return "Nothing more to learn."
     if ring < RINGS[rank - 1]:
-        return f"Taught from ring {RINGS[rank - 1]} outward."
+        return f"Dock in ring {RINGS[rank - 1]} once to learn it."
     need = COSTS[rank - 1]
     if st.points[b.points] < need:
         return f"Needs {need} {b.points} points."
@@ -94,7 +122,7 @@ def unlock(sim, pid: int, branch: str) -> str:
     st, s = sim.players[pid], sim.ships.get(pid)
     if s is None or s.docked is None:
         return "!Not docked."
-    why = blocked(st, branch, ring_of(s.sx, s.sy))
+    why = blocked(st, branch, max(st.reach, ring_of(s.sx, s.sy)))
     if why:
         return "!" + why
     b, rank = BRANCHES[branch], _rank(st, branch) + 1
@@ -105,4 +133,4 @@ def unlock(sim, pid: int, branch: str) -> str:
 
 
 __all__ = ["BRANCHES", "COSTS", "DISCOUNT", "RINGS", "ROMAN", "blocked", "clean", "item_price",
-           "part_price", "ring_of", "top", "unlock", "upgrade_price"]
+           "opened", "part_price", "reached", "ring_of", "sold", "top", "unlock", "upgrade_price"]

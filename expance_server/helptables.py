@@ -12,12 +12,13 @@ from html import escape
 from . import ships as SH
 from .clock import seconds
 from .ships import ALLOYS, FRAMES, ITEMS, MUNITIONS, PARTS, SECTION_NAMES, TEMPLATES, ItemCat
-from .tech import (AIM_MAX, EFFICIENCY_RANGE, STATS, ArmorPlate, AutoRepair, Bridge, Capacitor, Drive, Emitter, Family, Generator, Hold,
+from .tech import (AIM_MAX, EFFICIENCY_RANGE, STATS, ArmorPlate, AutoRepair, Bridge, Capacitor, Drive, Emitter, Fabricator, Family, Generator, Hold,
                    Launcher, Radiator, Rcs, Sensor, Shield, StatId, upgrade_cost)
 
 DAMAGE_KIND = {Family.LASER: "Thermal", Family.PLASMA: "Thermal 70 % + explosive 30 %, heats the section",
                Family.DISRUPTOR: "Kinetic, half passes shields, jolts modules",
-               Family.SOLAR: "Heat 75 % + thermal 25 %, × the starlight"}
+               Family.SOLAR: "Heat 75 % + thermal 25 %, × the starlight",
+               Family.ELECTRIC: "Electric 70 % + thermal 30 %: knocks modules offline"}
 
 
 def _table(head: list[str], rows: list[list[str]], wrap: tuple[int, ...] = ()) -> str:
@@ -75,6 +76,8 @@ def effect(p: SH.Part) -> str:
     if isinstance(t, AutoRepair):
         return (f"Mends the ship's damaged modules, one at a time, {num(t.rate)} point a second for 1 PU a point; "
                 "sold only at stations in ring 1 and beyond.")
+    if isinstance(t, Fabricator):
+        return "Makes materials, rounds and gas from steel, for a starbase's stock; see Your own station."
     if isinstance(t, Capacitor):
         return f"Stores {num(t.charge)} PU more."
     if isinstance(t, Emitter):
@@ -93,7 +96,7 @@ def parts() -> str:
         if p.id in SH.BLUEPRINTS:
             shop += " + blueprint"
         rows.append([f"<strong>{escape(p.name)}</strong> <code>{p.abbr}</code>", shop,
-                     f"{p.mass} t", power, where(p.sections) + (" (1 aft)" if p.id in SH.WEAPON_PARTS else ""), str(p.hp) if p.hp else "—",
+                     f"{p.mass} t", power, (where(p.sections) if p.sections else "starbases only") + (" (1 aft)" if p.id in SH.WEAPON_PARTS else ""), str(p.hp) if p.hp else "—",
                      effect(p)])
     return _table(["Part", "Price", "Mass", "Power (PU/s)", "Sections", "HP", "What it does"], rows,
                   wrap=(6,))
@@ -193,12 +196,13 @@ def alloys() -> str:
     rows = []
     for a in ALLOYS.values():
         it = ITEMS[a.item]
-        get = cr(it.price) + " a plate" if it.stocked else "Vex salvage only"
+        get = cr(it.price) + " a plate" if it.stocked else \
+            f"{cr(it.price)}, once you have docked in ring {SH.OUTER_ITEMS[a.item]}" if a.item in SH.OUTER_ITEMS else "Vex salvage only"
         rows.append([f"<strong>{escape(a.name)}</strong>", f"× {num(a.strength)}",
                      f"× {num(a.thermal)}", f"× {num(a.kinetic)}", f"× {num(a.explosive)}",
-                     f"× {num(a.density)}", get])
+                     f"× {num(a.electric)}", f"× {num(a.density)}", get])
     return _table(["Alloy", "Strength (HP, armor)", "Thermal taken", "Kinetic taken",
-                   "Explosive taken", "Density", "Plates"], rows)
+                   "Explosive taken", "Electric taken", "Density", "Plates"], rows)
 
 
 CAT_NAMES = {ItemCat.MATERIALS: "Ship materials", ItemCat.MODULES: "Ship modules",
@@ -209,7 +213,8 @@ CAT_NAMES = {ItemCat.MATERIALS: "Ship materials", ItemCat.MODULES: "Ship modules
 def items() -> str:
     rows = []
     for it in sorted((i for i in ITEMS.values() if i.price), key=lambda i: (i.cat, i.price)):
-        price = cr(it.price) if it.stocked else "not sold"
+        price = cr(it.price) + ("" if it.stocked else f" (ring {SH.OUTER_ITEMS[it.id]})") \
+            if it.stocked or it.id in SH.OUTER_ITEMS else "not sold"
         rows.append([f"<strong>{escape(it.name)}</strong>", CAT_NAMES[it.cat], price,
                      cr(it.price * SH.SELL_RATE), f"{it.mass_kg:,} kg"])
     return _table(["Item", "Buy tab heading", "Price", "Station pays", "Mass"], rows)
@@ -222,7 +227,7 @@ LESS_NAMES = {StatId.RATE: "Cooldown", StatId.EFFICIENCY: "Energy a shot",
 def upgrades() -> str:
     by_stats: dict[tuple[int, ...], list[str]] = {}
     for p in PARTS.values():
-        if p.tech.upgrades:
+        if p.tech.upgrades and p.id not in SH.BASE_PARTS:
             by_stats.setdefault(p.tech.upgrades, []).append(p.name)
     rows = []
     for stats, names in by_stats.items():

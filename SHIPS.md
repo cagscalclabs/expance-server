@@ -82,6 +82,7 @@ draws.
 | Plasma cannon | 2,200 | 12 t | −1 | any (1 aft) | 22 | slow hot slug: thermal + explosive, heats the section; 9 PU per shot |
 | Disruptor bank | 2,000 | 9 t | −0.8 | any (1 aft) | 20 | kinetic bolt, half pierces shields, jolts modules; 7 PU per shot |
 | Solar pulse | 4,800 + blueprint | 13 t | −1.2 | any (1 aft) | 24 | mostly heat, stronger near a star; 10 PU per shot |
+| Arc cannon | 5,200 + blueprint | 12 t | −1.2 | any (1 aft) | 22 | mostly electric, knocks modules offline; 11 PU per shot |
 | Rocket pod | 1,000 | 8 t | −0.5 | any (1 aft) | 20 | 4-round magazine; reloads 1 round per 3 s from the cargo hold |
 | Torpedo tube | 2,400 | 14 t | −0.5 | any (1 aft) | 24 | one heavy torpedo; reloads in 10 s |
 | Dart rack | 1,200 | 6 t | −0.5 | any (1 aft) | 18 | 8 small agile darts; 1 s per round |
@@ -95,7 +96,8 @@ draws.
 | Capacitor bank | 600 | 8 t | 0 | any | 15 | +60 PU stored power |
 | Cloaking device | 9,000 + blueprint | 12 t | −6 | any | 20 | hides the ship (see *Cloaking*) |
 | QI Drive | 24,000 + blueprint | 34 t | −4 | any | 26 | jumps to its course, anywhere on the map (see *The QI Drive*) |
-| Auto-repair | 6,500 | 8 t | −1 | any | 18 | mends damaged modules in flight (see *Auto-repair*); **sold only from ring 1 outward** |
+| Auto-repair | 6,500 | 8 t | −1 | any | 18 | mends damaged modules in flight (see *Auto-repair*); **sold once you have docked in ring 1** |
+| Fabricator | 12,000 + blueprint | 40 t | −6 | **starbases only** | 24 | makes goods from steel (see *The Fabricator*); a small factory: one big five-axis machining centre is about 20 t |
 
 **Blueprint parts** (`ships.py BLUEPRINTS`) are in no shipyard until a
 blueprint a boss drops is handed in (below). No other drive is rated above warp
@@ -104,7 +106,8 @@ compact Vex warp coil, between the Fusion drive's 18 t and the Warp drive's 22
 (an older, bulkier coil); the Corona drive (26 t) has a larger coil
 than the Warp drive's and shielding against a star; the Slipstream drive
 (30 t) has two coils round one core; the Solar pulse (13 t) is
-a beam laser's optics (11 t) and a light collector; the Cloaking device (12 t)
+a beam laser's optics (11 t) and a light collector; the Arc cannon (12 t) is a
+capacitor stack and a plasma channel, as heavy as a plasma cannon; the Cloaking device (12 t)
 is a field generator between a shield emitter (8 t) and a heavy shield (16 t).
 The QI Drive (34 t) is the heaviest part of all: a field ring that has to hold a
 whole ship, and the banks that fire it at once, over the Slipstream drive's 30 t.
@@ -160,6 +163,7 @@ against the old fixed 2 km.
 | Plasma cannon | plasma | 1.0 s | 9 | 48 → 24: 70 % thermal, 30 % explosive, + half as heat | 1.5 / 3.5 km | 6 | 1.4 km/s | 45° | 2 |
 | Disruptor bank | disruptor | 0.8 s | 7 | 22 → 12 kinetic; half passes shields; 0.6 × into the section's modules | 1.5 / 3.5 km | 4 | 2.6 km/s | 45° | 3 |
 | Solar pulse | solar | 2.0 s | 10 | (18 → 10) × starlight: 75 % heat, 25 % thermal | 2.0 / 4.5 km | 7 | 2.2 km/s | 45° | 2 |
+| Arc cannon | electric | 1.6 s | 11 | 30 → 14: 70 % electric, 30 % thermal | 1.5 / 4.0 km | 5 | 2.6 km/s | 45° | 2 |
 
 **Starlight** (`actions.star_gain`): a solar pulse does its listed damage in
 Earth's sunlight and changes as 1 / distance to the star: × 2.6 at Mercury,
@@ -237,6 +241,8 @@ every part, frame and item has one.
 | Steel plate | 98 kg | 25 cr | 12 cr | repairs, rebuilds | 1 m × 0.5 m × 25 mm of structural steel (7,850 kg/m³) |
 | Titanium plate | 55 kg | 150 cr | 75 cr | repairs, rebuilds | the same plate in Ti-6Al-4V (4,430 kg/m³) |
 | Durasteel plate | 100 kg | not sold | 200 cr | repairs, rebuilds | the same plate in maraging / armor steel (about 8,000 kg/m³); Vex salvage only |
+| Electrum | 10 kg | not sold | 10 cr | electrum plate | native gold and silver, about 15 g/cm³: a piece of 0.7 litres |
+| Electrum plate | 75 kg | 600 cr, from ring 6 | 300 cr | repairs, rebuilds | the same plate, a quarter of its weight electrum: 6 g/cm³ |
 | Freight crate | 250 kg | not sold | — | planet missions | a loaded pallet box: a 1.2 m × 1 m pallet carries up to about 1.5 t, a mixed load a few hundred kilograms. It belongs to the planet that sent it |
 
 - Cargo lives in **Cargo holds** (10 t each, any section). Capacity counts
@@ -424,11 +430,22 @@ density scales 20 % of the empty frame's mass. A titanium Skiff frame has
 52 structure per section and a 91 keel, takes 75 % of laser damage to them,
 and weighs 55 t instead of 60.
 
-| Alloy | Strength | Thermal | Kinetic | Explosive | Density | Real-life basis |
-|---|---|---|---|---|---|---|
-| Steel | 1.0 | 1.0 | 1.0 | 1.0 | 1.0 | structural steel: ~400–550 MPa tensile, melts ~1,500 °C |
-| Titanium | 1.3 | 0.75 | 0.85 | 0.9 | 0.56 | Ti-6Al-4V: ~900 MPa at 56 % of steel's density; melts ~1,650 °C and holds its strength hotter (best against lasers), a little less tough than steel against blast |
-| Durasteel | 1.6 | 1.05 | 0.65 | 0.7 | 1.02 | (fictional) modelled on maraging / armor steel: ~1,900 MPa and very tough (best against slugs and blast), but melts lower (~1,410 °C), so slightly worse against lasers |
+| Alloy | Strength | Thermal | Kinetic | Explosive | Electric | Density | Real-life basis |
+|---|---|---|---|---|---|---|---|
+| Steel | 1.0 | 1.0 | 1.0 | 1.0 | 1.0 | 1.0 | structural steel: ~400–550 MPa tensile, melts ~1,500 °C |
+| Titanium | 1.3 | 0.75 | 0.85 | 0.9 | 0.6 | 0.56 | Ti-6Al-4V: ~900 MPa at 56 % of steel's density; melts ~1,650 °C and holds its strength hotter (best against lasers), a little less tough than steel against blast; a poor conductor and not magnetic (best against electric charge) |
+| Durasteel | 1.6 | 1.05 | 0.65 | 0.7 | 1.1 | 1.02 | (fictional) modelled on maraging / armor steel: ~1,900 MPa and very tough (best against slugs and blast), but melts lower (~1,410 °C), so slightly worse against lasers; magnetic, and holds a field |
+| Electrum | 1.7 | 0.7 | 0.65 | 0.7 | 0.3 | 0.76 | (fictional) titanium with a skin and veins of gold-silver alloy, the best conductors of heat and charge there are |
+
+**Electric damage** (`combat.Hull.surge`): arc cannons and a magnetar's flares. It
+harms nothing. It goes past armor into the modules of the section it hits: all of it
+into one of them, 35 % into each of the others, times the module's alloy (above). A
+module holds as much charge as it has hit points at full; a tenth of that leaks away
+a second. Charged past it, the module is **scrambled**: offline for 4 s, longer the
+more it was too much, 8 s at most. It comes back by itself, and nothing scrambles it
+again for 6 s. Without its bridge a ship flies on but loses its target lock. A shield
+soaks electric damage like any other. Holding against it: steel 1, durasteel 1.45,
+titanium 2.2, electrum 5.7 times. The part screen has it as "EMP limit".
 
 **Workshop** (the client's [window] Systems screen when not in a fight;
 `workshop.py`, protocol SYSTEMS_OP / SYSTEMS). One job at a time:
@@ -438,7 +455,7 @@ and weighs 55 t instead of 60.
   (structure and keel) mends 1 point/s for one plate of the frame's alloy
   per 10 × its strength points.
   Docked, the station repairs instead.
-- **Rebuild** a part in a better alloy (steel < titanium < durasteel): 2
+- **Rebuild** a part in a better alloy (steel < titanium < durasteel < electrum): 2
   plates per tonne of the part, taken when it starts and refunded if it is
   stopped; 20 s per tonne, 4× faster docked or within 50 km of a station.
   The part keeps working and comes back whole. Refits keep the alloy of
@@ -474,7 +491,7 @@ the usual prices.
 | Generators | output +10 % |
 | Fusion reactor (ships) | also Efficiency: +10 % out of a kilogram of gas, +20 % out of the background radiation |
 | Radiator | cooling +15 % |
-| Sensor array | range +15 %, and 2 % more weapon reach |
+| Sensor array | range +15 %, and 2 % more weapon reach; ships only: Intel +1 to a scan, Intel resist +1 against one |
 | Auto-repair | repair rate +0.5 / +0.5 / +1 point a second (1.5, 2, 3) |
 | Capacitor bank, cargo hold | capacity +20 % |
 | RCS cluster | turning +10 % |
@@ -492,8 +509,8 @@ level and need no station time.
 
 ### Advanced training
 
-Points buy a pilot higher caps and lower prices, on the station's Refit tab at
-any station far enough out (`advanced.py`):
+Points buy a pilot higher caps and lower prices, on the Refit tab at any station,
+once they have docked far enough out (`advanced.py`; DESIGN.md, What a ring opens):
 
 | | Paid in | Rank I, from ring 3 | Rank II, from ring 6 (needs I) |
 |---|---|---|---|
@@ -501,9 +518,9 @@ any station far enough out (`advanced.py`):
 | Advanced Combat | combat | 2 points | 4 points |
 
 Each rank adds **2 levels** to the caps above (4 in all: ships 7, player
-stations 14) and takes **15 %** off. Defense: every shield's stats, and the
-price of shields and their upgrades. Combat: every weapon's stats, and the
-price of rounds and weapon upgrades (not of the weapons). A "less" stat gets
+stations 14) and takes **15 %** off. Defense: every shield's stats and a sensor
+array's Intel resist, and the price of shields and of those upgrades. Combat: every weapon's stats and a sensor
+array's Intel, and the price of rounds and of those upgrades (not of the weapons). A "less" stat gets
 only the levels that still change it (reload stops at 5 on a ship).
 
 ### Cloaking
@@ -542,9 +559,59 @@ then until that one is whole: 1 point a second, 1.5, 2 and 3 with its three
 upgrades. Each point takes 1 PU from the capacitor, and it leaves the last 10 %
 of the charge alone. It works in a fight, and brings a knocked-out module back
 ("Auto-repair: beam laser back online."), but not itself; it stops docked and
-in a power failure. Several add up. Hull and armor stay the workshop's. A
-shipyard in the home sector refuses it; a ship that has one keeps it anywhere.
+in a power failure. Several add up. Hull and armor stay the workshop's. It is
+sold to pilots who have docked in ring 1; a ship that has one keeps it anywhere.
 All three bosses carry one at level 3.
+
+### Electrum
+
+`electrum.py`. A mineral that only gathers near strong magnetic fields: magnetars and
+black holes, those adrift between sectors too. (The map has no pulsars; one would be
+another line there.) A ship out of warp within 1.5 times the distance the autopilot
+stops at takes a 10 kg piece into its hold every 15 s, by itself. Four pieces and two
+titanium plates make an **electrum plate**, the best alloy there is. It is sold only
+to pilots who have docked in ring 6; before that it takes a Fabricator.
+
+### The Fabricator
+
+A starbase's factory (`fabricator.py`; how it is run: DESIGN.md). A batch takes its
+price in time, at 0.5 cr a second:
+
+| Makes | From | Time |
+|---|---|---|
+| Titanium plate | 3 steel | 5 min |
+| Durasteel plate | 8 steel | 13 min |
+| Electrum plate | 2 titanium, 4 electrum | 20 min |
+| 3 darts | 1 steel | 1.5 min |
+| 2 salvo rockets | 1 steel | 1.3 min |
+| Homing rocket | 1 steel | 1.7 min |
+| Torpedo | 2 titanium, 4 steel | 13 min |
+| Heavy torpedo | 4 titanium, 10 steel | 32 min |
+| Temporal charge | 4 electrum plates, 12 steel | 80 min |
+| Hardpoint kit | 10 titanium, 20 steel | 83 min |
+| 20 kg hydrogen, 8 deuterium, 4 helium-3 or 1 exotic gas | 1 steel | 1.2 to 1.6 min |
+
+The materials weigh at least what comes out, and (electrum's goods aside) cost at least
+what a station pays for it, so steel does not turn into credits by itself.
+
+### Scanning a ship
+
+[math] scans the locked ship (`intel.py`), within 100 km. It is a roll:
+
+    d20 + reading  against  10 + guard
+
+| | |
+|---|---|
+| reading (who scans) | best working sensor array: 2 + its Intel levels; each further array +1 |
+| guard (who is scanned) | best working array: 2 + its Intel resist levels; each further array +1; a boss +5; another hostile +2 for each level above 1, at most +4 |
+
+Both are scaled by an array's health and the sensors' power. A 20 always works, a 1
+never. **Failed**: the ship turns hostile, and cannot be scanned again for 20 s.
+**Worked**: a 25 % chance that it noticed, and turns hostile. From then on [math] opens what is
+known of it, kept up to date for as long as it is in the sector: hull, the shield
+over each section, and every module's place, state, alloy and upgrades. A pilot
+who notices is told who it was, sees them as hostile for 60 s (PvP on), and
+can fire at them in that time without it counting as unprovoked. Stations cannot be scanned.
 
 ### Sensors and aim
 
@@ -672,6 +739,24 @@ Umbra pays 12,000 cr (and 25 % more per ring, below), plates, the **Cloaking dev
 outward the **Slipstream drive** blueprint too (`void.DROP_RING`), and, once in
 each void sector, 5 stealth points. Then the sector is quiet for 30 min; left
 empty for 5 min, it starts over.
+
+**Magnetars** (`magnetar.py`): one sector in each ring (not in rings that were
+open before there were any: world.json `magnetar_from`), without a Waypoint: a dead star
+about 12 km across, burnt worlds, rubble. Every 45 s it **flares**; pilots are warned
+8 s ahead. A flare is electric damage: 90 within 60 ls of the star, then less with the
+square root of the distance (45 at 240 ls, 22 at 960, 11 at 3,800), nothing past
+about 19,000. The shield facing the star takes it first; what is left goes into
+every module on that side, and half of it into all the others. Behind a planet
+there is none, nor in warp or docked. A pilot who stays out of warp there is hunted
+by **Magnars** (a raider's hull with an arc cannon, a pulse laser and a shield), in waves
+of 1, 2 and 2–3, then by the **Magnar Dynamo** with one more: the Corona's hull in titanium with
+3 arc cannons, a pulse laser, 2 burst lasers, one torpedo, 3 shields and a level-3
+auto-repair; hull and heat × 3.5. Its arcs carry 4 times the charge, half of it past
+shields, and leap on into every other section at 40 % (`Boss.surge`). Flares do nothing
+to any of them, and give the Dynamo 35 % of its shields back. It pays 14,000 cr (more
+with strength, and 25 % more per ring), plates and the **Arc cannon** and **Fabricator** blueprints; then the
+sector is quiet for 30 min. In simulated fights a lone Warden with level-3 guns loses, in 25 s
+in steel and nearly 90 s in titanium; three win or hold out.
 
 **The Relic** (`relic.py`): one sector of ring 9 has a machine the size of a moon,
 and the last conventional boss. The **Relic Custodian** (the Corona's hull in

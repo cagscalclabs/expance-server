@@ -66,6 +66,20 @@ def umbra(sx: int, sy: int, pos=(0.0, 0.0, 0.0)):
 
 
 class Voids:
+    """(magnetar.Magnetars is another such hunt, and says what differs.)"""
+    ENV, KIND = VOID, "void"
+    WAVES, ESCORT, ARRIVE_TICKS = WAVES, ESCORT, ARRIVE_TICKS
+    CLOAKED = True
+    HELLO = "Sensors: ERR. Something is wrong with this sector."
+    COMING, BOSS = "Sensors: ERR ERR. Contacts, then nothing.", "Sensors: ERR. Something big, and it is not alone!"
+    OVER = "The readings clear. Nothing else is out there, for now."
+
+    def _spawn(self, key: tuple[int, int], p: Ship) -> Ship:
+        return self.sim.spawn_shade(*key, V.ZERO, *danger(*key, p.pos))
+
+    def _boss(self, key: tuple[int, int], p: Ship):
+        return umbra(*key, p.pos)
+
     def __init__(self, sim: Sim) -> None:
         self.sim = sim
         self.at: dict[tuple[int, int], Void] = {}
@@ -81,8 +95,9 @@ class Voids:
         for pid in sim.players:
             s = sim.ships.get(pid)
             if s is not None and s.in_space and s.docked is None and not s.warp \
-                    and sim.galaxy.sector(s.sx, s.sy).env == VOID \
-                    and not sim.treaties.calm(s, land_key(s.sx, s.sy)):
+                    and sim.galaxy.sector(s.sx, s.sy).env == self.ENV \
+                    and not sim.treaties.calm(s, land_key(s.sx, s.sy)) \
+                    and not sim.tempers.spared(pid, land_key(s.sx, s.sy)):
                 here.setdefault((s.sx, s.sy), []).append(s)
         for key, pilots in here.items():
             v = self.at.setdefault(key, Void())
@@ -93,7 +108,7 @@ class Voids:
                 for i in v.ids:
                     if i in sim.ships:
                         sim.discard(i)
-                sim.bosses.pop(f"void:{key[0]},{key[1]}", None)
+                sim.bosses.pop(f"{self.KIND}:{key[0]},{key[1]}", None)
                 del self.at[key]
 
     def _run(self, key: tuple[int, int], v: Void, pilots: list[Ship]) -> None:
@@ -106,14 +121,14 @@ class Voids:
             for i in v.ids:
                 self._hunt(sim.ships[i], pilots)
             return
-        if had and v.wave > len(WAVES):
+        if had and v.wave > len(self.WAVES):
             v.wave, v.due, v.quiet = 0, 0, now + QUIET_TICKS
-            self._tell(pilots, "The readings clear. Nothing else is out there, for now.")
+            self._tell(pilots, self.OVER)
             return
         if not v.due:
-            v.due = now + (REST_TICKS if v.wave else ARRIVE_TICKS)
+            v.due = now + (REST_TICKS if v.wave else self.ARRIVE_TICKS)
             if not v.wave:
-                self._tell(pilots, "Sensors: ERR. Something is wrong with this sector.")
+                self._tell(pilots, self.HELLO)
         elif now >= v.due:
             v.due = 0
             self._send(key, v, pilots)
@@ -124,25 +139,24 @@ class Voids:
 
     def _send(self, key: tuple[int, int], v: Void, pilots: list[Ship]) -> None:
         sim = self.sim
-        boss = v.wave >= len(WAVES)
-        n = ESCORT if boss else sim.rng.randint(*WAVES[v.wave])
+        boss = v.wave >= len(self.WAVES)
+        n = self.ESCORT if boss else sim.rng.randint(*self.WAVES[v.wave])
         v.wave += 1
         for _ in range(n):
             p = sim.rng.choice(pilots)
-            v.ids.add(self._place(sim.spawn_shade(*key, V.ZERO, *danger(*key, p.pos)), p))
+            v.ids.add(self._place(self._spawn(key, p), p))
         if boss:
             p = sim.rng.choice(pilots)
-            b, might = umbra(*key, p.pos)
+            b, might = self._boss(key, p)
             o = sim.spawn_boss(b, *key, V.ZERO)
             o.might = might
             v.ids.add(self._place(o, p))
         for i in v.ids:
             self._hunt(sim.ships[i], pilots)
-        self._tell(pilots, "Sensors: ERR. Something big, and it is not alone!" if boss
-                   else "Sensors: ERR ERR. Contacts, then nothing.")
+        self._tell(pilots, self.BOSS if boss else self.COMING)
 
     def _place(self, o: Ship, p: Ship) -> int:
-        """o turns up near pilot p, cloaked."""
+        """o turns up near pilot p (cloaked)."""
         rng = self.sim.rng
         off = V.norm((rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-0.5, 0.5)))
         o.sx, o.sy = p.sx, p.sy
@@ -150,7 +164,7 @@ class Voids:
         o.vel, o.ref, o.fall = p.vel, -2, V.ZERO
         o.post = (o.sx, o.sy, o.pos)
         o.waypoint = None
-        o.cloak_on = o.cloaked = True
+        o.cloak_on = o.cloaked = self.CLOAKED
         o.cloak_at = self.sim.ticks
         o.frame = V.Frame(V.sub(p.pos, o.pos))
         return o.id
@@ -159,7 +173,7 @@ class Voids:
         sim = self.sim
         o.awake = True
         d, p = min(((sim.dist(o, p), p) for p in pilots), key=lambda x: x[0])
-        if d > LEASH and o.cloaked:
+        if d > LEASH and (o.cloaked or not self.CLOAKED):
             self._place(o, p)
         for p in pilots:
             o.hostile.add(p.id)

@@ -130,7 +130,8 @@ class Wakes:
             self.crossing.discard(pid)
         elif pid not in self.crossing:
             self.crossing.add(pid)
-            if pid not in self.chases and pid not in self.coming and sim.rng.random() < CHANCE:
+            if pid not in self.chases and pid not in self.coming and sim.rng.random() < CHANCE \
+                    and not sim.tempers.spared(pid, GHOST):
                 self.coming[pid] = (sim.ticks + sim.rng.randint(*COME_TICKS),
                                     max(ring_of(*here), ring_of(*to)))
                 return
@@ -169,6 +170,8 @@ class Wakes:
             return self._forget(s.id)
         if g.wake:
             return
+        if s.warp and sim.tempers.spared(s.id, GHOST):
+            return self._forget(s.id)
         if s.warp and sim.ticks < c.until:
             c.back = c.back or sim.ticks + REJOIN_TICKS
             if sim.ticks >= c.back and sim.warp_rating(g) >= 1.0:
@@ -213,6 +216,11 @@ class Wakes:
             sim.discard(g.id)
             del self.chases[s.id]
             sim.send(s.id, P.Msg(P.Channel.SYSTEM, f"The {g.name} {why}"))
+            return
+        if sim.tempers.relents(g, s):             # it has made its point
+            self._part(s, g)
+            sim.discard(g.id)
+            del self.chases[s.id]
             return
         self._sway(g)
         self._place(s, g, sim.dt)

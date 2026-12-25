@@ -43,6 +43,7 @@ expance_server/
   reality.py    the reset a month after the victory (old data in realities/)
   endgame.py    the invasion: countdown, ring 10, the Time-shifters' bases and raids (endgame.json)
   relic.py      the Relic's boss and its Sentinels
+  magnetar.py   magnetar sectors: flares that knock modules offline, Magnars and their Dynamo
   qi.py         the QI Drive's jump
   news.py       what happened in the world, for the PDA and the RSS feed (news.json)
   mail.py       private messages and station alerts, kept 30 days (mail.json)
@@ -275,9 +276,10 @@ to 0 (else it resets again). `/invasion cancel` after the victory stops the cloc
 
 What a ring holds is dealt out at random when it opens, and then stays: a
 Waypoint in one of every four sectors in a row, one sector of **void space**
-(SHIPS.md, "Void space"), and of the rest about 40 % with nothing in them (a third
+(SHIPS.md, "Void space"), one with a **magnetar** (SHIPS.md, "Magnetars"; not in rings that
+were open before there were any), and of the rest about 40 % with nothing in them (a third
 of those have a lone gas cloud), in ring 9 the Relic, and 60 % with a random mix of star or black hole, planets, asteroid fields and
-nebula. Inside the sectors only void space and the Relic have enemies so far; between them, at
+nebula. Inside the sectors only void space, magnetars and the Relic have enemies so far; between them, at
 warp, there are Ghosts. Enemies get stronger with each ring, and toward a sector's
 centre (SHIPS.md, "How strong an enemy is"). A few borders have a stray planet,
 comet, asteroid or black hole by them. Pilots see none of it on their charts until
@@ -425,8 +427,8 @@ and the pilot need not be online unless it says so. TIME is `30m` (or just
 | `/bans` | Everyone kicked, banned or muted now |
 | `/grant NAME credits N` | Credits. N may be negative, to take back a mistake |
 | `/grant NAME points diplomacy\|combat\|stealth N` | Points, likewise |
-| `/grant NAME material steel\|titanium\|durasteel N` | Plates into the hold: they must be flying or docked, with room |
-| `/grant NAME tech ID` | Unlock a blueprint in their shipyard, by number or name (24 Advanced drive, 25 Corona drive, 26 Solar pulse, 27 Cloaking device, 28 Slipstream drive, 30 QI Drive) |
+| `/grant NAME material steel\|titanium\|durasteel\|electrum\|ore N` | Plates (`ore`: the mineral electrum) into the hold: they must be flying or docked, with room |
+| `/grant NAME tech ID` | Unlock a blueprint in their shipyard, by number or name (24 Advanced drive, 25 Corona drive, 26 Solar pulse, 27 Cloaking device, 28 Slipstream drive, 30 QI Drive, 31 Arc cannon) |
 | `/webchat on\|off` | Open or close the website's chat box, until the next restart |
 | `/webchat unblock WHO` | Let a web visitor blocked for spam chat again: their handle or address, as `/bans` shows it |
 | `/expand`, `/expand cancel` | One more ring of sectors at the next start, or not after all |

@@ -266,6 +266,9 @@ capacitor per shot. A capacitor buffers the difference.
   2 with sensors at ≥ 50 % power, and 3 with a sensor array fitted. It only
   shows sectors the pilot has entered (sensors.py), those in range first.
 
+[math], here or in flight, scans the locked ship, a roll against its sensors, and once
+it is read opens its loadout and state (SHIPS.md, Scanning a ship).
+
 Contact range is 50 km (bridge sensors) plus 1 ls per sensor array, scaled by
 the sensor power level. Stations in your sector are always listed.
 
@@ -302,8 +305,9 @@ their own family (rocket pods: homing or salvo rockets; torpedo tubes:
 torpedoes or heavy torpedoes; dart racks: darts), chosen per launcher on
 the part's stats screen. The energy weapons are lasers (thermal), the plasma
 cannon (thermal + explosive, heats the section it hits), the disruptor
-bank (kinetic, half through shields, jolts modules) and the solar pulse
-(mostly heat, stronger near a star; from a blueprint). Shield emitters absorb damage
+bank (kinetic, half through shields, jolts modules), the solar pulse
+(mostly heat, stronger near a star; from a blueprint) and the arc cannon
+(electric: knocks modules offline for seconds; from a blueprint). Shield emitters absorb damage
 first and recharge 2 s after the last hit. Details and numbers are in
 SHIPS.md.
 
@@ -561,6 +565,15 @@ moves in steps of 24 degrees in a turn and settles when the turn ends
   shared. Combat: 1 for the Corona's end, to every pilot who damaged it, once
   in a pilot's life (`sim.py FEATS`; one who has signed off gets it when they
   next launch). Nothing gives stealth points yet.
+- **What hostiles are out for** (`temper.py`): when a fight with a sector's hostiles
+  begins, the pilot's points in hand are weighed: 1.25 × diplomacy − combat. The further
+  that is from 0, the likelier (x / (x + 4), at most 90 %) the fight is not an ordinary one.
+  A diplomat's: they aim at weapons and shields and keep off the bridge, and break off
+  once the ship is beaten (no weapon left and shields under 25 %, or hull at 35 %, or the keel
+  or bridge at half). The sector's hostiles then leave the pilot alone for 5 minutes,
+  unless fired at. A fighter's: they aim at the bridge and reactors, or the weakest section.
+  One roll holds for all of them. Bosses, Ghosts and mission raiders too; the
+  Time-shifters never, nor drones. Points spent no longer count.
 - Patrols cover **every post but Pluto's** (its champion is a boss, not a
   patrol). A new pilot's first is the nearest, easiest post (distance
   weighted by level: the Moon). After that the post is picked at random
@@ -624,6 +637,14 @@ of it are saved with the pilot (`Errand.to_json`).
   the pilot goes 250 km away or signs off, and are there again when the pilot
   comes back. Kills pay the usual bounties.
 
+## What a ring opens
+
+Some things are first sold a way out: Auto-repair (ring 1), Advanced training I and II
+(rings 3 and 6) and electrum plate (ring 6). A pilot gets them by docking at any
+station in that ring once, or by owning a finished starbase there. From then on
+**every** station sells them to that pilot, in every ring (`advanced.reached`,
+`PlayerState.reach`, saved). It is each pilot's own, and is told in a message.
+
 ## Player stations
 
 A pilot can build a station of their own (`stations.py`, `panel.py`):
@@ -643,6 +664,7 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
   | A pull over 2 m/s² (low over a planet, by a star or black hole) | strains the frame: 2 structure/s in every section per m/s² not held | fusion drives: 4.5 MN on 2,500 t holds 1.8 m/s² each, at 1 PU/s |
   | An asteroid field's core | a rock every 30 s or so, 10-40 kinetic (a dust cloud: 60 s, 2-8) | 3 armor plates (dust: 1) |
   | Void space | its guns can't aim: with one array half the time, with none never | 2 sensor arrays |
+  | A magnetar's sector | its flares knock every module offline for seconds | 2 capacitor banks |
 
   By the Sun: 1 radiator from 76 ls in, 2 from 39, a drive too from 27, and
   nothing stands closer than about 15 ls. Over Earth: 1 drive at 2 radii, 4 just
@@ -692,8 +714,27 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
   each in turn; a **supply discount** row, for the owner: a diplomacy point takes
   15 % off, three times at most (45 %), for good and at every station they own,
   now or later), into the stock: 20 t, plus what its cargo-hold modules
-  carry. The owner takes rounds from it free; members pay half price, into
+  carry. [+] puts goods in, for its fabricators. The owner takes from it free; members pay half price, into
   the pool.
+- **The Fabricator** (`fabricator.py`; a blueprint the Magnar Dynamo drops, for
+  starbases only: 12,000 cr and 80 steel to fit) makes goods into the stock from the
+  steel in the stores and what is in the stock, day and night. Under it the Station
+  tab has *what it makes* and *how many to keep in stock*, both the owner's to set.
+  It can make whatever the owner has access to: all that stations sell them, and what
+  they have had in their hold once (durasteel, the rarer gases, a temporal charge;
+  electrum plate from their first piece of electrum). What a recipe lacks in titanium
+  it makes first, from steel. It works off 0.5 cr worth a second (a titanium plate in
+  5 min, a torpedo in 13) for 6 PU/s, only from the upper half of the capacitor, so
+  the guns come first. Upgrades: Efficiency (4 % less material and power a level) and
+  Speed (+20 %), ten levels each. Several work side by side. Recipes: SHIPS.md.
+- **Moving it** (`stations.move`): [y=] in space, where it is to go, has "Move ...
+  here" for its owner. It takes 10 % of what the station has cost so far (founding,
+  slots, modules, levels), credits from its pool and steel from its stores, and comes
+  with everything in it. The place must be one where a station could be founded, and
+  it must have the modules a harsh one calls for. It is out of action for 30 minutes
+  (no guns, shields or docking, and on no chart), though it can be shot. Not within 10
+  minutes of an attack, not while Time-shifters are on their way to it or somebody is
+  docked, and once a day at most.
 - **A siege**: a station is built to last: 3,000 structure a section
   (a corvette has 60), a 15,000-point keel and 120 armour, and only the
   keel brings it down (the hub can be shot out; it fights on). A lone
@@ -962,7 +1003,7 @@ told how to win: announcements, the PDA and the website only hint, and the World
 leaves the bases out.
 
 **Treaties** (`treaty.py`) are how diplomacy points count here. While the invasion is
-on, whoever holds a sector (the Vex near their posts and the Sun, Shades in void space,
+on, whoever holds a sector (the Vex near their posts and the Sun, Shades in void space, Magnars at a magnetar,
 the Relic's machines) swarms a pilot who comes, and locks weapons. Without a diplomacy
 point they open fire after 5 s, and pay nothing. With one they wait: 30 s without a shot
 and the sector's boss hails. [y=] answers, a point buys the treaty, and the boss tells

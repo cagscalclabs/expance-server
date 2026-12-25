@@ -40,6 +40,7 @@ FINAL_RING = 10                    # ... and the one that opens with the invasio
 BASES = 5                          # sectors of it that the Time-shifters hold
 VOID = "void"                      # SectorInfo.env: void space (void.py), one sector in each ring
 RELIC = "relic"                    # ... the Relic's: one sector of ring MAX_RINGS
+MAGNETAR = "magnetar"              # ... a magnetar's (magnetar.py): one sector in each ring
 SHIFTED = "shifted"                # ... a Time-shifter base's: BASES sectors of FINAL_RING
 EMPTY, CLOUD, WAYPOINT = "empty", "cloud", "waypoint"   # (ring_plan)
 EMPTY_PERCENT = 40                 # of a ring's sectors that are neither void nor a Waypoint's
@@ -293,7 +294,7 @@ STAR_TEMPS = ((3_700.0, "red"), (5_200.0, "orange"), (6_100.0, "yellow"), (7_500
               (math.inf, "blue"))
 STAR_NAMES = {"red": "Red dwarf", "orange": "Orange star", "yellow": "Yellow star", "white": "White star",
               "blue": "Blue star", "white dwarf": "White dwarf", "red giant": "Red giant",
-              "blue giant": "Blue giant"}
+              "blue giant": "Blue giant", "magnetar": "Magnetar"}
 
 
 @dataclass(frozen=True)
@@ -307,7 +308,9 @@ class OddStar:
 
 ODD_STARS = {"white dwarf": OddStar(12, (6_000, 11_000), 14_000.0, 0.6),
              "red giant": OddStar(8, (10_000_000, 24_000_000), 3_500.0, 1.3),
-             "blue giant": OddStar(6, (1_700_000, 2_700_000), 15_000.0, 6.0)}
+             "blue giant": OddStar(6, (1_700_000, 2_700_000), 15_000.0, 6.0),
+             # (never rolled for: generate_magnetar's. Its light is X-rays, mostly)
+             "magnetar": OddStar(0, (11, 13), 1_300_000.0, 1.5)}
 
 
 def _odd_star(seed: int, sx: int, sy: int) -> SBody | None:
@@ -755,11 +758,12 @@ def ring_cells(ring: int) -> list[tuple[int, int]]:
 
 
 @functools.lru_cache(maxsize=64)
-def ring_plan(seed: int, ring: int) -> dict[tuple[int, int], str]:
+def ring_plan(seed: int, ring: int, magnetar: bool = True) -> dict[tuple[int, int], str]:
     """What each sector of a ring is: WAYPOINT in one of every four in a row
     (so there is always one near), VOID in one, nothing in
     EMPTY_PERCENT of the rest (EMPTY, or CLOUD: a gas cloud and no more), and "" (whatever is generated) in the others.
-    The last ring that grows has the RELIC too. FINAL_RING has no Waypoint and
+    The last ring that grows has the RELIC too, and with `magnetar` one of the
+    others is a MAGNETAR (its own roll: the rest stays). FINAL_RING has no Waypoint and
     no void: BASES sectors SHIFTED, one in each stretch of it."""
     rng, cells = Rng(mix32(seed, ring, 0x9147)), ring_cells(ring)
     if ring == FINAL_RING:
@@ -776,12 +780,20 @@ def ring_plan(seed: int, ring: int) -> dict[tuple[int, int], str]:
         plan[c] = "" if not rng.chance(EMPTY_PERCENT) else CLOUD if rng.chance(CLOUD_PERCENT) else EMPTY
     if ring == MAX_RINGS:
         plan[rest[Rng(mix32(seed, 0x4E11C)).next() % len(rest)]] = RELIC
+    if magnetar:
+        free = [c for c in rest if plan[c] != RELIC]
+        plan[free[Rng(mix32(seed, ring, 0x3A67)).next() % len(free)]] = MAGNETAR
     return plan
 
 
 def relic_sector(seed: int) -> tuple[int, int]:
     """The Relic's sector, in a ring MAX_RINGS with this seed."""
     return next(c for c, kind in ring_plan(seed, MAX_RINGS).items() if kind == RELIC)
+
+
+def magnetar_sector(seed: int, ring: int) -> tuple[int, int]:
+    """The sector of this ring with the magnetar."""
+    return next(c for c, kind in ring_plan(seed, ring).items() if kind == MAGNETAR)
 
 
 def base_sectors(seed: int) -> list[tuple[int, int]]:
@@ -794,14 +806,17 @@ def void_sector(seed: int, ring: int) -> tuple[int, int]:
     return next(c for c, kind in ring_plan(seed, ring).items() if kind == VOID)
 
 
-def generate_outer(seed: int, sx: int, sy: int, dt: float = 0.0, odd: bool = True) -> SectorInfo:
+def generate_outer(seed: int, sx: int, sy: int, dt: float = 0.0, odd: bool = True,
+                   magnetar: bool = True) -> SectorInfo:
     """A sector beyond the solar system, of a ring with this seed: as
-    ring_plan has it, and the Vex stay home. `odd`: generate_sector."""
-    kind = ring_plan(seed, ring_of(sx, sy))[(sx, sy)]
+    ring_plan has it, and the Vex stay home. `odd`: generate_sector; `magnetar`: ring_plan."""
+    kind = ring_plan(seed, ring_of(sx, sy), magnetar)[(sx, sy)]
     if kind == VOID:
         return generate_void(seed, sx, sy)
     if kind == RELIC:
         return generate_relic(seed, sx, sy, dt)
+    if kind == MAGNETAR:
+        return generate_magnetar(seed, sx, sy, dt)
     if kind in (EMPTY, CLOUD):
         return SectorInfo(sx, sy, mix32(seed, sx, sy, 0x5EED) & 0xFFFF,
                           (_cloud(Rng(mix32(seed, sx, sy, 0xC10D))),) if kind == CLOUD else (), ())
@@ -852,6 +867,24 @@ def generate_relic(seed: int, sx: int, sy: int, dt: float = 0.0) -> SectorInfo:
                       tuple(_animate(bodies, None, None, dt)), (), RELIC)
 
 
+def generate_magnetar(seed: int, sx: int, sy: int, dt: float = 0.0) -> SectorInfo:
+    """What a supernova left: a magnetar a few km across, burnt worlds round it
+    (they keep its flares off), rubble, and the cloud it threw off."""
+    rng = Rng(mix32(seed, sx, sy, 0x3A67))
+    a = rng.unit() * math.tau
+    bodies = [SBody(BodyKind.STAR, (0.0, 0.0, 0.0), rng.randint(*ODD_STARS["magnetar"].size) * 1000.0,
+                    name="Magnetar", look="magnetar")]
+    for k, (lo, hi) in enumerate(((120, 220), (350, 700), (1200, 2600))):
+        bodies.append(dataclasses.replace(_planet(rng, rng.randint(lo, hi), a + 2.2 * k + rng.unit(),
+                                                  rng.randint(2500, 14000)), look="barren"))
+    bodies.append(SBody(BodyKind.ASTEROIDS, _orbit_pos(rng.randint(800, 1100), a + 1.1, 0.0),
+                        rng.randint(100_000, 400_000) * 1000.0))
+    far = rng.randint(6000, 9000)
+    bodies.append(SBody(BodyKind.NEBULA, _orbit_pos(far, a + 4.0, 0.0), rng.randint(300_000_000, 800_000_000) * 1000.0))
+    return SectorInfo(sx, sy, mix32(seed, sx, sy, 0x5EED) & 0xFFFF,
+                      tuple(_animate(bodies, None, None, dt)), (), MAGNETAR)
+
+
 def base_place(seed: int, info: SectorInfo) -> Vec:
     """Where the Time-shifters' base in a sector is: at rest, off every body's path."""
     rng = Rng(mix32(seed, info.sx, info.sy, 0xBA5E))
@@ -895,18 +928,19 @@ class Galaxy:
     def __init__(self, seed: int, world: str = "galaxy",
                  start: float = ALPHA_EPOCH_UNIX, rings: int = 0,
                  seeds: tuple[int, ...] = (), final: int | None = None, hole: bool = False,
-                 odd_from: int = 1) -> None:
+                 odd_from: int = 1, magnetar_from: int = 1) -> None:
         """`start`: the unix time the server starts (where the bodies are
         then); by default the alpha release. `seeds`: each ring's own
         (growth.py), `seed` for those without. `final`: FINAL_RING is open
         too (open_final), with this seed. `hole`: a white hole is forming at the
-        centre (endgame.py). `odd_from`: the first ring with ODD_STARS (growth.py)."""
+        centre (endgame.py). `odd_from`: the first ring with ODD_STARS (growth.py),
+        `magnetar_from`: ... with a MAGNETAR."""
         if world not in WORLDS:
             raise ValueError(f"unknown world {world!r}")
         self.seed = seed & MASK32
         self.world = world
         self.rings = max(0, min(MAX_RINGS, rings))      # (the alpha world's)
-        self.seeds, self.odd_from = tuple(seeds), odd_from
+        self.seeds, self.odd_from, self.magnetar_from = tuple(seeds), odd_from, magnetar_from
         self.final: int | None = None
         self.start, self.hole = float(start), hole
         self.sectors: dict[tuple[int, int], SectorInfo] = {}
@@ -945,7 +979,8 @@ class Galaxy:
             info = self.sectors[key] = (
                 generate_alpha(self.start) if self.single and key == HOME
                 else generate_outer(self.ring_seed(sx, sy), sx, sy, self.start - ALPHA_EPOCH_UNIX,
-                                    ring_of(sx, sy) >= self.odd_from) if self.single
+                                    ring_of(sx, sy) >= self.odd_from,
+                                    ring_of(sx, sy) >= self.magnetar_from) if self.single
                 else generate_sector(self.seed, sx, sy, self.start - ALPHA_EPOCH_UNIX))
             if self.hole and self.single and key == HOME and len(info.bodies) < MAX_BODIES:
                 info = self.sectors[key] = dataclasses.replace(info, bodies=(*info.bodies, WHITE_HOLE))

@@ -50,12 +50,14 @@ class Family(IntEnum):
     TORPEDO = 5
     DART = 6
     SOLAR = 7
+    ELECTRIC = 8
 
 
 FAMILY_NAMES = {Family.LASER: "Laser", Family.PLASMA: "Plasma", Family.DISRUPTOR: "Disruptor",
                 Family.ROCKET: "Rocket", Family.TORPEDO: "Torpedo", Family.DART: "Dart",
-                Family.SOLAR: "Solar"}
-ENERGY_FAMILIES = frozenset({Family.LASER, Family.PLASMA, Family.DISRUPTOR, Family.SOLAR})
+                Family.SOLAR: "Solar", Family.ELECTRIC: "Electric"}
+ENERGY_FAMILIES = frozenset({Family.LASER, Family.PLASMA, Family.DISRUPTOR, Family.SOLAR,
+                             Family.ELECTRIC})
 PROJECTILE_FAMILIES = frozenset({Family.ROCKET, Family.TORPEDO, Family.DART})
 
 
@@ -83,6 +85,10 @@ class StatId(IntEnum):
     ECONOMY = 18      # a fusion reactor: more out of a kilogram of gas, and of the radiation (gas.py)
     REPAIR = 19       # an auto-repair module: points a second (repair.py)
     PRECISION = 20    # a QI Drive: how near its mark it lands (qi.py)
+    THRIFT = 21       # a fabricator: less material and power for what it makes (fabricator.py)
+    HASTE = 22        # ... and the quicker made
+    INTEL = 23        # a sensor array: better at scanning other ships (intel.py) ...
+    RESIST = 24       # ... and at keeping them from scanning this one
 
 
 @dataclass(frozen=True)
@@ -135,6 +141,10 @@ STATS: dict[int, StatSpec] = {s.id: s for s in (
     StatSpec(StatId.WARP, "Max warp", 0.0, "steps", steps=WARP_STEPS),
     StatSpec(StatId.REPAIR, "Repair rate", 0.0, "steps", steps=(0.5, 0.5, 1.0)),   # 1 to 3 points/s
     StatSpec(StatId.PRECISION, "Precision", 0.0, "steps", steps=(-500e3, -300e3, -150e3)),   # 1000 to 50 km
+    StatSpec(StatId.THRIFT, "Efficiency", 0.04, "less"),
+    StatSpec(StatId.HASTE, "Speed", 0.20, "mul"),
+    StatSpec(StatId.INTEL, "Intel", 1, "add"),
+    StatSpec(StatId.RESIST, "Intel resist", 1, "add"),
 )}
 def max_level(stat: int, base: bool = False, extra: int = 0) -> int:
     """How many levels `stat` takes on a ship (or, base, a station), with
@@ -151,7 +161,7 @@ def max_level(stat: int, base: bool = False, extra: int = 0) -> int:
 
 def level_limit(tech: "Tech", stat: int, base: bool = False) -> int:
     """The most levels `stat` of a part can ever have (saved designs)."""
-    return max_level(stat, base, ADVANCED_RANKS * LEVELS_PER_RANK if tech.BRANCH else 0)
+    return max_level(stat, base, ADVANCED_RANKS * LEVELS_PER_RANK if tech.branch_of(stat) else 0)
 
 
 SHIP_ONLY = frozenset({StatId.ECONOMY})    # stations burn no gas
@@ -201,6 +211,10 @@ class Tech:
     (BOOST: stat -> (fields, integer?)) and how they add to Stats."""
     BOOST: ClassVar[dict[int, tuple[tuple[str, ...], bool]]] = {}
     BRANCH: ClassVar[str] = ""          # DEFENSE / COMBAT: more levels to unlock (advanced.py)
+    BRANCHES: ClassVar[dict[int, str]] = {}     # ... for one stat only: stat -> branch
+
+    def branch_of(self, stat: int) -> str:
+        return self.BRANCH or self.BRANCHES.get(stat, "")
 
     @property
     def upgrades(self) -> tuple[int, ...]:
@@ -375,7 +389,15 @@ class Shield(Tech):
 class Sensor(Tech):
     range: float                        # m added to the sensor range
     aim: float = 0.05                   # share the ship's weapons reach further (Sim.reach_gain)
-    BOOST: ClassVar = {StatId.RANGE: (("range",), False)}
+    intel: int = 0                      # what its levels add to a scan (intel.py) ...
+    resist: int = 0                     # ... and against one
+    BOOST: ClassVar = {StatId.RANGE: (("range",), False), StatId.INTEL: (("intel",), False),
+                       StatId.RESIST: (("resist",), False)}
+    BRANCHES: ClassVar = {StatId.INTEL: COMBAT, StatId.RESIST: DEFENSE}
+
+    @property
+    def base_upgrades(self):
+        return (StatId.RANGE,)          # (only ships scan, and are scanned)
 
     def upgraded(self, levels):
         t = super().upgraded(levels)
@@ -386,7 +408,8 @@ class Sensor(Tech):
         st.sensor_range += self.range
 
     def lines(self):
-        return [("Range", f"+{self.range / C:.2f} ls"), ("Gun range", f"+{100 * self.aim:.0f}%")]
+        return [("Range", f"+{self.range / C:.2f} ls"), ("Gun range", f"+{100 * self.aim:.0f}%"),
+                ("Intel", f"+{self.intel}"), ("Resist", f"+{self.resist}")]
 
 
 @dataclass(frozen=True)
@@ -424,6 +447,17 @@ class Interposer(Tech):
 
     def lines(self):
         return [("Lands", f"in {self.radius / 1000:.0f} km"), ("Jump", f"{self.energy:.0f} PU")]
+
+
+@dataclass(frozen=True)
+class Fabricator(Tech):
+    """A starbase's factory (fabricator.py); no ship carries one."""
+    rate: float                         # credits' worth of goods a second
+    material: float = 1.0               # x what a recipe takes, and x its power
+    BOOST: ClassVar = {StatId.THRIFT: (("material",), False), StatId.HASTE: (("rate",), False)}
+
+    def lines(self):
+        return [("Makes", f"{self.rate * 3600:.0f} cr/h"), ("Material", f"{100 * self.material:.0f}%")]
 
 
 @dataclass(frozen=True)
@@ -571,7 +605,7 @@ def aimed(t, k: float):
 
 
 __all__ = ["ArmorPlate", "AutoRepair", "AIM_MAX", "aimed", "Bridge", "Capacitor", "Cloak", "POINT_STATS", "Drive", "ENERGY_FAMILIES", "Emitter",
-           "FAMILY_NAMES", "Family", "Fit", "Generator", "Hold", "Interposer", "Launcher", "Munition",
+           "FAMILY_NAMES", "Fabricator", "Family", "Fit", "Generator", "Hold", "Interposer", "Launcher", "Munition",
            "PROJECTILE_FAMILIES", "Radiator", "Rcs", "STATS", "Sensor", "Shield", "StatId",
            "StatSpec", "Tech", "Mount", "boosted", "upgrade_cost", "upgrade_seconds", "max_level",
            "level_limit", "ADVANCED_RANKS", "LEVELS_PER_RANK", "DEFENSE", "COMBAT",

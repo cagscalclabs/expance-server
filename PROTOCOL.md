@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.28
+# ExpanCE wire protocol, version 1.30
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -42,6 +42,8 @@ here and lands in both repos together.
 | 1.26 | The cloaking device: ACTION 15, STATUS `flags2` 0x40 / 0x80, part 27; part 28, the Slipstream drive; readings that fail in void space (255 in CONTACTS `hull`, STATUS `target_hull` and LONGSCAN `hostiles`); PART upgrades go past level 3, and `cost` may be stealth points. SYSTEMS tells hardpoints (`slot_jobs`, `slot_section`, `slot_left`; SYSTEMS_OP 8) from the other jobs. Reactor gas: STATUS `gas`, POWER `gas` and `gas_minutes`, items 11–14. LONGSCAN lists only the sectors the pilot has been in; weapons fire in warp at a ship in the same warp field. The light of what shines nearby: VIEW flag 0x08 and its glow block, ten palette entries kept for it; part 29, the Auto-repair module, stat 19 (repair rate) |
 | 1.27 | The QI Drive: ACTION 16, part 30, stat 20 (precision). Sectors may be of ring 10, which opens while the server runs. The glow's rings are a sprite: VIEW's glow block is only colours (a 1.26 client shows it right too) |
 | 1.28 | Planet missions: PANEL 4 (Missions), which the server also sends unasked while it is open; item 15, freight crates; HINT (0xA9) and the marks of missions in VIEW |
+| 1.29 | A fourth alloy, electrum: SYSTEMS has its plates after durasteel's, and `alloy` goes to 3; items 16 (electrum, the mineral) and 17 (electrum plate). A player station may have a Buy tab, makes goods (Fabricator) and can move: PANEL only, no new messages |
+| 1.30 | Scanning a locked ship: PANEL 5 (Intel), opened with PANEL_OP key 0 and sent unasked while it is open; upgrade stats 23, Intel, and 24, Intel resist |
 
 ## Transport
 
@@ -625,7 +627,7 @@ cargo hold while the hold has its ammo.
 
 | kind | meaning | a | b |
 |------|---------|---|---|
-| 1 | hit | target id | low byte section, high byte damage flags: `0x01` thermal, `0x02` kinetic, `0x04` explosive, `0x08` absorbed by shields, `0x80` a module was knocked out |
+| 1 | hit | target id | low byte section, high byte damage flags: `0x01` thermal, `0x02` kinetic, `0x04` explosive, `0x08` absorbed by shields, `0x10` electric, `0x80` a module was knocked out |
 | 2 | destroyed | entity id | killer id |
 | 3 | warp engaged | warp factor x10 | — |
 | 4 | entered sector | sx<<8 \| sy | — |
@@ -938,7 +940,7 @@ renderer covers every station screen; the client sends the keys pressed
 as PANEL_OP and the server answers each with a new PANEL.
 
 ```
-u8  panel           // 1 station (docked), 2 cargo hold, 3 space (nothing in range), 4 missions
+u8  panel           // 1 station (docked), 2 cargo hold, 3 space (nothing in range), 4 missions, 5 intel
 u8  tab             // the tab shown
 u8  ntabs           // <= 6
 ntabs × str tab     // tab names (<= 10 chars)
@@ -980,7 +982,8 @@ and the pilot's storage at that station (+ into storage, − back aboard,
 ENTER moves them); stored items stay there when the ship is lost. Refit:
 ENTER answers with flag 0x02 (the client opens its shipyard and sends
 DESIGN as before). Docked at a **player station** (its owner and members
-only): tabs Store, Refit and Station: the station's credit pool (give
+only): tabs Store, Refit and Station (with Buy before Station, for a pilot who has
+reached goods sold only far out): the station's credit pool (give
 credits and steel), its module slots, the modules and each upgradeable
 stat's level (up to 10), the members and its name. Members give, buy
 slots, fit and upgrade; only the owner downgrades, detaches, edits the
@@ -988,7 +991,9 @@ members or renames. Its Store tab also lists the station's stock of
 rounds (− marks rounds to take aboard, ENTER takes them: free for the
 owner, half price for members) and its daily supply budget (the owner's
 + / − and ENTER), which the server spends on rounds once a day,
-and the owner's supply discount (ENTER spends a diplomacy point).
+and the owner's supply discount (ENTER spends a diplomacy point). + on a stock row
+puts goods in. Under a Fabricator the Station tab has what it makes and how many to
+keep in stock (+ / −, the owner's), and how it is getting on.
 
 The Station tab's "Test defenses" (server only, no new messages): while a
 wave attacks, STATUS has flag 0x02 (docked) clear and shows the station's
@@ -1000,8 +1005,16 @@ with flag 0x04: how the station stands; ENTER on its rows goes on or ends it.
 Panel 2 is the cargo hold (tabs Systems, Cargo; the client shows its own
 Systems screen for tab 0). Panel 3 comes with flag 0x04 as the answer to
 ACTION 9 with nothing in range: found a station there (a text row: its
-name; 50,000 credits) or deliver steel plates to one being built. While somebody
+name; 50,000 credits) or deliver steel plates to one being built, or have the pilot's
+finished station move here (ENTER twice). While somebody
 hails the pilot, ACTION 9 is answered with that talk instead, wherever the ship is.
+
+Panel 5 (1.30) is the ship the pilot has locked, scanned. PANEL_OP key 0 for
+it ([math]) scans the locked ship: the server rolls and answers with a MESSAGE,
+no PANEL. Once the ship has been read, key 0 is answered with the panel, flag
+0x04: its hull and shields, and each module by section with its state (no tabs;
+the only keys that do anything are 1 and 9). While it is open the server also sends
+it unasked, without the flag, when something on it has changed.
 
 Panel 4 (1.28) is the chart's third page (tabs Sector, Tactical, Missions;
 the client draws the first two itself, and sends key 9 when it goes to
@@ -1053,9 +1066,11 @@ sorted by it: 1 ship materials, 2 ship modules, 3 ammunition, 4 upgrades,
 unguided), for rocket pods; 2 torpedo (500 kg) and 9 heavy torpedo
 (1200 kg), for torpedo tubes; 3 dart (15 kg), for dart racks; 4 steel plate
 (98 kg), 5 titanium plate (55 kg) and 6 durasteel plate (100 kg), the alloys
-of SYSTEMS; 7 hardpoint kit (1200 kg), a slot for SYSTEMS op 7. Durasteel
+of SYSTEMS; 16 electrum (10 kg), a mineral, and 17 electrum plate (75 kg),
+the fourth alloy; 7 hardpoint kit (1200 kg), a slot for SYSTEMS op 7. Durasteel
 is not sold (`max_buy` 0, buying it is refused): it comes only from Vex
-salvage, and stations buy it back. A trade that cannot happen (not
+salvage, and stations buy it back. Electrum plate is sold only to a pilot who has
+docked in ring 6 (then at every station), the mineral to nobody. A trade that cannot happen (not
 docked, hold full, no credits) changes nothing and says why in `text`.
 
 **In space** (not docked) MARKET still answers a TRADE: `station` is 0xFF,
@@ -1086,13 +1101,13 @@ pilot is not destroyed. Killed by anything else, they are, as usual.
 
 ```
 u8  flags           // 0x01 in a fight, 0x02 near a station (or docked), 0x04 docked
-u16 steel, titanium, durasteel   // plates in the hold
+u16 steel, titanium, durasteel, electrum   // plates in the hold (electrum: 1.29)
 u8  job             // the current job, hardpoints aside: 0 none, 1 repair,
                     // 2 rebuild, 3 upgrade (job_alloy: the stat)
 u8  job_section, job_slot, job_alloy   // what it works on (section 0xFF: the hull)
 u16 job_left        // s until it is done, estimate
 u8  hull            // 0..100 %: section structure and keel together
-u8  hull_alloy      // the frame's alloy (0 steel, 1 titanium, 2 durasteel)
+u8  hull_alloy      // the frame's alloy (0 steel, 1 titanium, 2 durasteel, 3 electrum)
 u16 hull_plates     // plates of the new alloy a frame rebuild takes
 u16 hull_build_s    // s a frame rebuild would take from here
 u8  queued          // jobs waiting behind it, hardpoints aside
@@ -1108,8 +1123,8 @@ count × { u8 section, u8 slot, u8 part, u8 alloy, u8 health, u8 plates,
 str text            // result of the last SYSTEMS_OP, or "" (≤ 60 chars)
 ```
 
-Each part is built from an **alloy**: 0 steel, 1 titanium, 2 durasteel
-(weakest to strongest). A new ship is all steel. A part's alloy sets its hit
+Each part is built from an **alloy**: 0 steel, 1 titanium, 2 durasteel,
+3 electrum (weakest to strongest). A new ship is all steel. A part's alloy sets its hit
 points (and an armor plate's armor) and how much of each kind of damage
 (thermal, kinetic, explosive) reaches it; the alloys and their numbers are in
 SHIPS.md. A row is one fitted part: its `part` id (PARTS), `alloy`, `health`
@@ -1218,8 +1233,10 @@ back to the hold and it reloads with the new ones. The choice is saved with
 the ship. Energy weapons need no rounds: lasers (thermal), the plasma
 cannon (thermal and explosive, and heats the section it hits), the
 disruptor bank (kinetic; half of it passes through shields, and it jolts
-the modules of the section it hits) and the solar pulse (mostly heat,
-stronger near a star).
+the modules of the section it hits), the solar pulse (mostly heat,
+stronger near a star) and the arc cannon (part 31; mostly electric, which
+takes modules offline for some seconds: their weapons are in state 2, and
+MESSAGE says which).
 
 When a pilot's fight goes quiet (10 s without a shot fired or taken), the
 server sends a summary on MESSAGE channel 0, e.g. "Fight over, 42s: 31

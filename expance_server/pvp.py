@@ -1,6 +1,7 @@
 """What a fight between pilots does to their points (store.POINTS):
 
-* attacking a pilot unprovoked costs the attacker a diplomacy point;
+* attacking a pilot unprovoked costs the attacker a diplomacy point (not if that
+  pilot was just caught scanning them: intel.py);
 * joining a fight against its aggressor(s) earns one;
 * the side that wins earns each of its pilots who hurt the other side a
   combat point. A side has lost once every pilot on it has been destroyed
@@ -135,6 +136,9 @@ class Duels:
                 self.live.append(d)
         st = self.sim.players.get(a)
         if st is not None:
+            if self.sim.intel.resents(a, t):         # t was caught scanning them
+                self._say(a, f"{self._name(t)} scanned you: no unprovoked attack.")
+                return d
             had = st.points["diplomacy"]
             if had:
                 self.sim.award(a, "diplomacy", -1)

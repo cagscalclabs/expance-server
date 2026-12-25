@@ -33,6 +33,8 @@ PLASMA_HEAT = 0.5         # heat per point of damage, into the section it hit
 DISRUPT_PIERCE = 0.5      # of a disruptor bolt passes through shields
 DISRUPT_JOLT = 0.6        # x its damage, straight into the modules of the section hit
 SOLAR_HEAT = 0.75         # of a solar pulse is pure heat (no armor stops it), the rest thermal
+ARC_ELECTRIC = 0.7        # of an arc is electric charge, the rest thermal
+OVERCHARGE_PIERCE, OVERCHARGE_LEAP = 0.5, 0.4    # a magnetar boss's arcs (hit_arc)
 STAR_GAIN_MIN, STAR_GAIN_MAX = 0.25, 5.0   # a solar pulse's power, far from any star .. close in
 
 # a section's facing in body axes (fwd, right, up); sections in wire order
@@ -250,6 +252,29 @@ def hit_solar(sim: Sim, target: Ship, from_world: V.Vec, tech, amount: float, at
                                                  heat=amount * SOLAR_HEAT), attacker, name)
 
 
+def hit_arc(sim: Sim, target: Ship, from_world: V.Vec, tech, amount: float, attacker: int,
+            name: str):
+    """Arc cannon: ARC_ELECTRIC of it charges the modules it strikes, and scrambles
+    them past what they hold (combat.Hull.surge). The rest is thermal. A boss
+    built for it (Boss.surge) sends that much more charge, OVERCHARGE_PIERCE of
+    it past the shields, and it leaps on into every other section, OVERCHARGE_LEAP
+    as strong."""
+    from .combat import DK_ELECTRIC, Damage, HitReport
+    by = sim.ships.get(attacker)
+    k = by.boss.surge if by is not None and by.boss is not None else 1.0
+    electric = amount * ARC_ELECTRIC * k
+    rep = sim.damage(target, from_world, Damage(thermal=amount * (1 - ARC_ELECTRIC), electric=electric), attacker,
+                     name, pierce=OVERCHARGE_PIERCE if k > 1.0 else 0.0)
+    if k > 1.0 and rep is not None and not target.hull.dead:
+        more = HitReport(rep.section, DK_ELECTRIC)
+        for sec in range(len(target.hull.sections)):
+            if sec != rep.section:
+                target.hull.surge(sec, electric * OVERCHARGE_LEAP, more)
+        if more.scrambled:
+            sim._after_damage(target, more, None)
+    return rep
+
+
 # ---- launchers -----------------------------------------------------------------------
 
 
@@ -317,7 +342,7 @@ def hit_temporal(sim: Sim, target: Ship, from_world: V.Vec, mun, amount: float, 
 
 __all__ = ["ASSIST_DEG", "SALVO_TICKS", "SECTION_AXES", "VERTICAL_ARC", "WEAPON_ARC",
            "can_engage", "emit_bolt",
-           "fire_emitter", "fire_launcher", "hit_disruptor", "hit_laser", "hit_plasma",
+           "fire_emitter", "fire_launcher", "hit_arc", "hit_disruptor", "hit_laser", "hit_plasma",
            "hit_solar", "hit_temporal", "star_gain", "STAR_GAIN_MAX", "STAR_GAIN_MIN",
            "hit_warhead", "in_arc", "launch_round", "mount_arc", "mount_axis", "off_axis", "round_of",
            "weapon_reach"]

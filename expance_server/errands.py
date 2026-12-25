@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING
 from . import cloak as CL
 from . import gas as GA
 from . import protocol as P
+from . import temper as TE
 from . import vec as V
 from .clock import ticks
 from .galaxy import LS, SHIFTED, danger, mix32
@@ -750,7 +751,8 @@ class Errands:
             sim._step_power(v)
             v.set_speed = 120.0
             return sim._steer(v, V.sub(V.ZERO, sim.rel(v, p)))
-        if p.in_space and not p.warp and p.docked is None and d < math.inf and CL.sees(v, p):
+        if p.in_space and not p.warp and p.docked is None and d < math.inf and CL.sees(v, p) \
+                and not sim.tempers.spared(p.id, TE.group(v)):
             v.hostile.add(p.id)
         sim._step_vex(v)
 

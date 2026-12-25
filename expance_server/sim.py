@@ -66,17 +66,22 @@ from . import advanced as AD
 from . import pvp as DU
 from . import cloak as CL
 from . import endgame as EG
+from . import electrum as EL
 from . import errands as ER
+from . import fabricator as FB
 from . import guide as GD
 from . import treaty as TY
 from . import gas as GA
 from . import glow as GL
 from . import qi as QI
+from . import magnetar as MG
 from . import relic as RE
 from . import repair as RP
 from . import temporal as TM
 from . import void as VD
 from . import sensors as SE
+from . import intel as IN
+from . import temper as TE
 from . import wake as WK
 from .news import News, lines
 from .tech import AIM_MAX, Emitter, Launcher, Munition, stack_warp
@@ -85,8 +90,8 @@ from .ships import (ALLOYS, AMMO, BLUEPRINT_PAY, EMITTERS, LASERS, LAUNCHERS, MU
                     C, ENGINES, FRAMES, GENERATORS, ITEMS, PARTS, POD_RELOAD_TICKS,
                     POD_ROCKETS, REFUND_RATE, SECTION_NAMES, SELL_RATE, SENSOR_BASE,
                     SENSOR_PER_ARRAY, START_CREDITS, DAILY_CREDITS, DAILY_PER_STATION, VEX_DESIGN, WARP_DRAW_FACTOR, Design,
-                    CUSTODIAN_DESIGN, GHOST_DESIGN, SHADE_DESIGN, UMBRA_DESIGN, VEX_CHAMPION_DESIGN, VEX_CORONA_DESIGN, ItemId,
-                    MODULE_ITEM, PRACTICE_ITEM, STATION_MODULES, DesignError, ItemCat, PartId, amount,
+                    CUSTODIAN_DESIGN, DYNAMO_DESIGN, GHOST_DESIGN, SHADE_DESIGN, UMBRA_DESIGN, VEX_CHAMPION_DESIGN, VEX_CORONA_DESIGN, ItemId,
+                    BASE_PARTS, MODULE_ITEM, OUTER_ITEMS, PRACTICE_ITEM, STATION_MODULES, DesignError, ItemCat, PartId, amount,
                     Section, cargo_kg,
                     Alloy, build_plates, fit_module, refit_design, remove_module,
                     validate, REPAIR_SHARE)
@@ -603,6 +608,10 @@ class Ship:
     gas_got: int = 0        # ... kg so far
     gas_acc: float = 0.0
     gas_full: bool = False
+    ore_from: int | None = None    # electrum.py: the body it is collecting by, ...
+    ore_got: int = 0               # ... pieces so far, and seconds toward the next
+    ore_s: int = 0
+    ore_full: bool = False
 
     @property
     def model(self) -> int:
@@ -760,6 +769,7 @@ class Boss:
                                # but those already shared with everyone
     wake: float = 0.0          # m/s: it draws a fight toward its body (the Sun) this fast
     might: float = 1.0         # x the damage it does
+    surge: float = 1.0         # x the electric charge its arc cannons carry
 
 
 BOSSES = (
@@ -787,6 +797,10 @@ BOSSES = (
 SHADE_BOSS = Boss("void", VD.UMBRA, "", UMBRA_DESIGN, 4.0, 0, ticks(6), 12000,
                   ((Alloy.TITANIUM, 6), (Alloy.DURASTEEL, 4)), gun_cd=2.0,
                   drops=(PartId.CLOAK, PartId.SLIPSTREAM))     # (the drive only far out: void.DROP_RING)
+# a magnetar's (magnetar.py sends it, after its Magnars): what it hits goes dark
+DYNAMO_BOSS = Boss("magnetar", MG.DYNAMO, "", DYNAMO_DESIGN, 3.5, 0, ticks(8), 14000,
+                   ((Alloy.TITANIUM, 10), (Alloy.DURASTEEL, 4)), heatproof=True, gun_cd=2.5,
+                   drops=(PartId.ARC_CANNON, PartId.FABRICATOR), surge=4.0)
 BOSS_RESPAWN_TICKS = ticks(1800)  # 30 min after it is destroyed (and only out of sight)
 BOSS_SPAWN_OFF = 30_000.0         # m from the pilot it wakes for (the Sun), out of sight
 WAKE_START = 8_000.0              # m: a boss's wake runs while a pilot it fights is this close
@@ -868,6 +882,8 @@ class PlayerState:
     errand: ER.Errand | None = None      # the planet mission under way, and today's taken so far
     errands_day: str = ""
     errands_had: set[str] = field(default_factory=set)
+    reach: int = 0                       # the furthest ring they have docked in (advanced.py)
+    known: set[int] = field(default_factory=set)     # goods not sold that they have had (fabricator.py)
     daily: str = ""                      # the last day they had the daily pay (YYYY-MM-DD)
     advanced: dict[str, int] = field(default_factory=dict)   # branch -> rank (advanced.py)
     charted: set[tuple[int, int]] = field(default_factory=set)   # sectors entered (sensors.py)
@@ -976,6 +992,7 @@ class Sim:
         self.training_timers: dict[int, int] = {}      # player id -> ticks
         self.duels = DU.Duels(self)               # fights between pilots, and their points
         self.voids = VD.Voids(self)               # void space's hunters
+        self.magnetars = MG.Magnetars(self)       # ... and a magnetar's, and its flares
         self.treaties = TY.Treaties(self)         # who has been won over
         self.errands = ER.Errands(self)           # planet missions
         self.spars = SQ.Spars(self)               # dogfights agreed to
@@ -983,6 +1000,8 @@ class Sim:
         self.guide = GD.Guide(self)               # ... and where they lead
         self.aims: dict[int, list[tuple[int, GD.Aim]]] = {}   # pid -> (colour, aim), the planet mission's first
         self.wakes = WK.Wakes(self)               # ... and those between the sectors
+        self.tempers = TE.Tempers(self)           # what hostiles are out for with each pilot
+        self.intel = IN.Intel(self)               # ships scanned
         self.starfield = VW.Starfield(VW.STARFIELD_SEED)
         self._where: dict[tuple[int, int, int], tuple[int, list[V.Vec]]] = {}
         self._dragged = 0                # the tick everything was last carried along
@@ -1941,7 +1960,7 @@ class Sim:
                    blueprints=(), points: dict[str, int] | None = None, feats=(),
                    kept=(), advanced: dict[str, int] | None = None, charted=(),
                    treaties: dict[str, dict] | None = None, daily: str = "",
-                   errands: dict | None = None) -> int:
+                   errands: dict | None = None, reach: int = 0, known=()) -> int:
         """Register a player (in the shipyard, no ship in space yet)."""
         pid = self._alloc_id()
         self.players[pid] = PlayerState(name, credits)
@@ -1954,6 +1973,7 @@ class Sim:
         self.players[pid].points.update(points or {})
         self.players[pid].feats = set(feats)
         self.players[pid].daily = daily
+        self.players[pid].reach, self.players[pid].known = reach, set(known)
         if errands:
             st, had = self.players[pid], errands.get("had")
             st.errand = ER.Errand.from_json(errands.get("now"), self)
@@ -2005,6 +2025,12 @@ class Sim:
         self.ships[pid] = ship
         self.treaties.launched(ship, st)
         ended = self._take_up_work(ship, st, saved, resumed)
+        if ship.docked is not None:
+            AD.reached(self, pid, ship.sx, ship.sy)
+        own = self.book.of_owner(st.name)
+        if own is not None and own.complete(self.book.now()):
+            AD.reached(self, pid, own.sx, own.sy)
+        FB.learn(st, [i for d in st.stored.values() for i in d])
         self._fit_cargo(ship, sell=True)
         self._cargo_changed(ship)
         self.activate_around(info.sx, info.sy)
@@ -2290,6 +2316,8 @@ class Sim:
         self.treaties.left(pid)
         self.errands.left(pid)
         self.guide.left(pid)
+        self.tempers.forget(pid)
+        self.intel.left(pid)
         if st is not None and st.fight is not None:
             self.end_fight(pid, "left", tell=False)
         for d in [o for o in self.ships.values() if o.training and o.owner == pid]:
@@ -2677,7 +2705,7 @@ class Sim:
     def _may_dock(self, s: Ship, st: SN.Station) -> tuple[bool, str]:
         p = self.players.get(s.id)
         if not st.complete(self.book.now()):
-            return False, f"{st.name}: under construction."
+            return False, f"{st.name}: {'moving in' if st.moving else 'under construction'}."
         if p is None or not st.friend(p.name):
             return False, f"{st.name}: docking refused (members only)."
         if self._chart_index(st) is None:
@@ -2701,6 +2729,8 @@ class Sim:
         s.vel = s.fall = V.ZERO
         s.set_speed = 0.0
         self.send(s.id, P.Event(EventKind.DOCKED, idx, 0))
+        if s.id in self.players:
+            AD.reached(self, s.id, s.sx, s.sy)
         self._tell_blueprints(s)
 
     @staticmethod
@@ -2748,7 +2778,8 @@ class Sim:
             p.unlocked.add(part)
             p.blueprints.discard(part)
             p.record_dirty = p.catalog_dirty = True
-            return f"{name}: in your shipyard now."
+            return f"{name}: your starbase can fit it now." if part in BASE_PARTS else \
+                f"{name}: in your shipyard now."
         self.shared.share(part, p.name)
         for q in self.players.values():
             q.catalog_dirty = True
@@ -2758,11 +2789,12 @@ class Sim:
         self.pay(pid, BLUEPRINT_PAY, CreditReason.MISSION,
                  f"{name} blueprint shared: {BLUEPRINT_PAY:,} cr.")
         self.award(pid, "diplomacy")
+        text = f"{p.name} shared the {name} blueprint: every " + (
+            "starbase can fit it now." if part in BASE_PARTS else "shipyard sells it now.")
         for q in self.players:
             if q != pid:
-                self.send(q, P.Msg(Channel.SYSTEM, f"{p.name} shared the {name} blueprint: "
-                                                   f"every shipyard sells it now."))
-        self.news.post(f"{p.name} shared the {name} blueprint: every shipyard sells it now.", "tech")
+                self.send(q, P.Msg(Channel.SYSTEM, text))
+        self.news.post(text, "tech")
         log.info("%s shared the %s blueprint", p.name, name)
         return f"Shared. +{BLUEPRINT_PAY:,} cr, +1 diplomacy."
 
@@ -3167,7 +3199,7 @@ class Sim:
         dry = GA.dry(s)
         for pid in GENERATORS:
             for m in h.by_part.get(pid, ()):
-                if m.hp > 0 and h.sections[m.section].heat < GENERATOR_SCRAM_HEAT:
+                if m.online and h.sections[m.section].heat < GENERATOR_SCRAM_HEAT:
                     out = (m.tech.dry_output if dry else m.tech.output) \
                         * (GEN_FLOOR + (1.0 - GEN_FLOOR) * m.health)
                     gen += out
@@ -3190,7 +3222,7 @@ class Sim:
         req[System.ENGINES] = drive * frac if s.kind != STARBASE else \
             SN.HOLD_DRAW * len(h.working(PartId.FUSION_DRIVE))        # (holding it against a pull)
         fmax = s.facet_max()
-        emitters = [m for pid in SHIELDS for m in h.by_part.get(pid, ()) if m.hp > 0]
+        emitters = [m for pid in SHIELDS for m in h.by_part.get(pid, ()) if m.online]
         # an emitter draws in full while its facet charges, else just holds it
         req[System.SHIELDS] = sum(m.tech.draw * (1.0 if s.facets.get(m.section, 0.0)
                                                  < fmax.get(m.section, 0.0) else SHIELD_HOLD)
@@ -3298,6 +3330,8 @@ class Sim:
         if viewer.spar == o.id:
             return HOSTILE
         if st is not None and self.ticks - st.attacked_by.get(o.id, -10_000) <= FOE_MEMORY:
+            return HOSTILE
+        if self.pvp and self.intel.resents(viewer.id, o.id):
             return HOSTILE
         return o.kind
 
@@ -3904,6 +3938,7 @@ class Sim:
                     and s.kind != STARBASE and not s.ally and not s.drill:
                 self._hazards(s)             # starlight, tides, rocks
             if s.id in self.ships and not s.destroyed:
+                s.hull.step_charge(self.dt)
                 rep = s.hull.step_heat(s.eff(System.COOLING), self.dt)
                 if rep is not None:
                     if s.hull.dead and s.heat_src and self.ticks - s.heat_at <= ticks(5):
@@ -3914,10 +3949,12 @@ class Sim:
         if self.every(CK.TICK_RATE):
             self.treaties.step()             # (first: it keeps the others off those it talks with)
             self.voids.step()
+            self.magnetars.step()
             self.wakes.step()
             self.errands.step()
             self.spars.step()
             self.guide.step()
+            self.intel.step()
             self.endgame.step()
             SN.tick(self)                    # stations finished, and where they are
         self._step_vex_respawn(near)
@@ -4321,6 +4358,7 @@ class Sim:
         self._step_power(s)
         if self.every(ticks(1)):
             GA.step(self, s)
+            EL.step(self, s)
         c = int(s.controls)                 # plain int: IntFlag & costs an enum call per test
         pitch = (1 if c & _PITCH_UP else 0) - (1 if c & _PITCH_DOWN else 0)
         yaw = (1 if c & _YAW_RIGHT else 0) - (1 if c & _YAW_LEFT else 0)
@@ -4495,6 +4533,8 @@ class Sim:
         foe = next(((d, p) for d, p in seen if p.id in v.hostile), None)
         if foe is not None:
             v.focus = 0
+            if self.tempers.relents(v, foe[1]):
+                return                        # (it turns away from the next step on)
             if v.ai not in AI_COMBAT:
                 self._vex_mode(v, AI_ATTACK, ticks(8) + self.rng.randint(0, ticks(4)))
             if self.treaties.out:
@@ -4520,8 +4560,9 @@ class Sim:
                 self._vex_inspect(v, p)
                 return
         if not v.training:
-            land = TY.land(v)
+            land, side = TY.land(v), TE.group(v)
             fresh = next((p for d, p in seen if d <= VEX_DETECT and p.id not in v.wary
+                          and not self.tempers.spared(p.id, side)
                           and not self.treaties.calm(p, land)), None)
             if fresh is not None and v.boss is not None:
                 self._vex_turn_hostile(v, fresh)      # a boss does not stop to look
@@ -4863,15 +4904,19 @@ class Sim:
             self._cargo_changed(s)
 
     def hold_capacity(self, s: Ship) -> int:
-        """kg the working Cargo holds can carry."""
+        """kg the Cargo holds can carry: all not destroyed (a scrambled one keeps its load)."""
         holds = [m for m in s.hull.modules if m.part == PartId.CARGO_HOLD]
-        return s.hull.stats.hold_kg * sum(1 for m in holds if m.online) // max(1, len(holds))
+        return s.hull.stats.hold_kg * sum(1 for m in holds if m.alive) // max(1, len(holds))
 
     def _cargo_changed(self, s: Ship) -> None:
         s.hull.volatile = any(ITEMS[i].explosive for i, n in s.cargo.items() if n > 0)
         st = self.players.get(s.id) if s.is_player else None
         if st is not None:
             st.cargo_dirty = True
+            new = FB.learn(st, [i for i, n in s.cargo.items() if n > 0] + list(s.gas or ()))
+            if ItemId.ELECTRUM_PLATE in new and s.cargo.get(ItemId.ELECTRUM):
+                self.send(s.id, P.Msg(Channel.SYSTEM, "First electrum! A starbase's fabricator can make "
+                                                      "electrum plates for you now."))
 
     def _fit_cargo(self, s: Ship, sell: bool = False) -> None:
         """Cargo beyond what the working holds carry is lost (or, when
@@ -4938,7 +4983,7 @@ class Sim:
             rows.append(P.MarketItem(it.id, it.name, it.mass_kg, price,
                                      int(it.price * SELL_RATE), min(0xFFFF, s.cargo.get(it.id, 0)),
                                      max(0, min(0xFFFF, room, credits // price))
-                                     if it.stocked else 0, int(it.cat)))
+                                     if AD.sold(st, it) else 0, int(it.cat)))
         for part in STATION_MODULES:
             pt = PARTS[part]
             fits = fit_module(s.design, part) is not None
@@ -4967,7 +5012,11 @@ class Sim:
         if count == 0 or it is None:
             return self.market_msg(pid, "" if count == 0 else "Not sold here.")
         name = it.name.lower()
-        if count > 0 and not it.stocked:
+        if count > 0 and not AD.sold(st, it):
+            if it.id in OUTER_ITEMS:
+                return self.market_msg(pid, f"Dock in ring {OUTER_ITEMS[it.id]} once first.")
+            if it.id == ItemId.ELECTRUM:
+                return self.market_msg(pid, "Not sold: collect it.")
             return self.market_msg(pid, f"No {name} for sale: collect it." if it.cat == ItemCat.GAS
                                    else f"No {name}s for sale: salvage only.")
         if count > 0:
@@ -5439,7 +5488,7 @@ class Sim:
         if by is not None and by.might != 1.0:
             dmg, jolt = dmg.scaled(by.might), jolt * by.might
         body = target.frame.to_body(from_world)
-        sec = section_hit(body)
+        sec, aim, spare = self.tempers.aimed(by, target, body, section_hit(body))
         target.last_hit = self.ticks
         if target.is_player and attacker in self.players and attacker != target.id \
                 and dmg.total > 0 and not spar:
@@ -5466,7 +5515,7 @@ class Sim:
         if dmg.total <= 1e-9:
             rep = HitReport(sec, dmg.flags | shielded)
         else:
-            rep = target.hull.apply(sec, dmg)
+            rep = target.hull.apply(sec, dmg, aim, spare)
             rep.flags |= shielded
         if jolt > 0 and not target.hull.dead:
             target.hull.jolt(sec, jolt, rep)
@@ -5491,6 +5540,8 @@ class Sim:
                 return
         if target.kind != HOSTILE:
             return
+        if self.tempers.provoked(attacker, target):
+            return
         self.treaties.provoked(attacker, target)
         for v in self.ships.values():
             if v.kind == HOSTILE and not v.destroyed and not v.ally and attacker not in v.hostile and (
@@ -5510,6 +5561,13 @@ class Sim:
                 self.send(target.id, P.Msg(
                     Channel.SYSTEM, f"{PARTS[m.part].name} ({SECTION_NAMES[m.section]}) "
                                     f"offline!"))
+            if rep.scrambled:
+                names = Counter(PARTS[m.part].name for m in rep.scrambled)
+                text = "Scrambled: " + ", ".join(f"{k} x{n}" if n > 1 else k for k, n in names.items())
+                self.send(target.id, P.Msg(Channel.ALERT, text if len(text) <= 90 else
+                                           f"Scrambled: {len(rep.scrambled)} modules offline!"))
+                if any(m.part == PartId.BRIDGE for m in rep.scrambled):
+                    target.target = 0                # (it has to find it again)
         if target.hull.dead and target.id in self.ships and not target.destroyed_ticks:
             st = self.players.get(target.id) if target.is_player else None
             if st is not None and st.practice is not None and st.practice.state == "active":

@@ -28,6 +28,10 @@ restart does not lose the work). A finished station:
   nearest Waypoint's prices, split evenly over SUPPLY_ITEMS, into the
   stock (up to stock_capacity). The owner takes from it free, members at
   MEMBER_PRICE of the price (paid into the pool);
+* with a Fabricator (fabricator.py), makes goods into its stock from the steel in
+  its stores;
+* can be moved by its owner (`move`): for MOVE_SHARE of what it has cost, once in
+  MOVE_EVERY, not under attack; out of action for MOVE_S;
 * destroyed, drops LOOT_SHARE of its pool, stock and steel to whoever
   fought there: its attackers and its defenders (`spoils`).
 
@@ -54,6 +58,7 @@ from .ships import (FRAMES, ITEMS, LAUNCHERS, MUNITIONS, PARTS, WEAPON_PARTS, De
                     build_plates)
 from . import advanced as AD
 from . import cloak as CL
+from . import fabricator as FB
 from .tech import level_limit, upgrade_cost
 
 log = logging.getLogger("expance.stations")
@@ -90,6 +95,7 @@ ROCK_PLATES = {"rock": 3, "dust": 1}
 ROCK_EVERY = {"rock": 30.0, "dust": 60.0}    # s between strikes, on average ...
 ROCK_HITS = {"rock": (10.0, 40.0), "dust": (2.0, 8.0)}    # ... and what one does (kinetic)
 VOID_SENSORS = 2
+# * a magnetar: capacitor banks to take its flares (magnetar.SURGE_BANKS).
 STRAIN_K = 2.0                # structure a second in every section, per m/s^2 its drives lack
 HOLD_SLACK = 1.1              # (the pull varies a little as the bodies move)
 HOLD_DRAW = 1.0               # PU/s a drive uses to hold it
@@ -107,6 +113,11 @@ SUPPLY_OFF = 0.15             # off a run's prices for each diplomacy point the 
 SUPPLY_DEALS = 3              # ... this many at most (more would make rounds worth buying to sell)
 MEMBER_PRICE = 0.5            # what members pay for stock: this x the item's price
 STOCK_BASE_KG = 20_000        # what the stock holds without cargo-hold modules
+# moving it
+MOVE_SHARE = 0.1              # of what it has cost (Station.worth), from its pool and stores
+MOVE_S = 1800                 # s until it works again at the new place (real time)
+MOVE_EVERY = 86_400           # s between moves
+MOVE_CALM_S = 600             # s since the last hit on it
 # destroyed: what it drops, and to whom
 LOOT_SHARE = 0.5              # of its pool, stock and steel stores
 DEFEND_R = 30_000.0           # m: its owner and members this close took part
@@ -119,7 +130,7 @@ MAX_NOTICES = 6               # kept a pilot while they are away
 # who may build them (panel.py)
 STATION_PARTS = (PartId.FISSION, PartId.FUSION_REACTOR, PartId.LIGHT_SHIELD, PartId.SHIELD,
                  PartId.HEAVY_SHIELD, *WEAPON_PARTS, PartId.FUSION_DRIVE, PartId.SENSOR, PartId.CAPACITOR,
-                 PartId.RADIATOR, PartId.ARMOR, PartId.CARGO_HOLD)
+                 PartId.RADIATOR, PartId.ARMOR, PartId.CARGO_HOLD, PartId.FABRICATOR)
 FIRST_GENERATOR = PartId.FISSION
 # what a supply run buys: the rounds (what a ship needs to fight)
 SUPPLY_ITEMS = tuple(i.id for i in sorted(ITEMS.values(), key=lambda i: i.id)
@@ -158,6 +169,9 @@ class Station:
     kit: list[int] | None = None    # until it is finished: the parts it comes with besides the generator
     ref: int = -1                   # the body it rides with (Sim.frame_at), -1 for none ...
     rel: tuple[float, float, float] = (0.0, 0.0, 0.0)    # ... and where it is from that
+    fabs: list[dict] = field(default_factory=list)       # its fabricators' orders (fabricator.py), in order
+    moving: bool = False            # moved, and not working again yet (done_at: when it is)
+    moved: float = 0.0              # unix time it last set off
     faction: str = ""               # "": a pilot's; else whose (endgame.FACTION: the Time-shifters)
     ship: int = 0                   # runtime: its Ship id in the sim
     foes: dict[int, int] = field(default_factory=dict)   # runtime: player id -> tick last hostile
@@ -191,6 +205,21 @@ class Station:
         """(cr, steel) for the next slot."""
         k = self.slots - STATION_SLOTS + 1
         return SLOT_COST * k, SLOT_STEEL * k
+
+    def worth(self) -> tuple[int, int]:
+        """(cr, steel) it has cost: founding, slots, modules and their levels."""
+        cr, steel = STATION_COST, STATION_STEEL
+        for k in range(1, self.slots - STATION_SLOTS + 1):
+            cr, steel = cr + SLOT_COST * k, steel + SLOT_STEEL * k
+        for part, levels in self.modules:
+            c, s = module_price(part)
+            cr, steel = cr + c, steel + s
+            cr += sum(upgrade_cost(PARTS[part].cost, n) for lvl in levels.values() for n in range(1, lvl + 1))
+        return cr, steel
+
+    def move_price(self) -> tuple[int, int]:
+        cr, steel = self.worth()
+        return math.ceil(cr * MOVE_SHARE), math.ceil(steel * MOVE_SHARE)
 
     def design(self) -> Design:
         """Its frame with the control hub and its modules (upgrades as mods)."""
@@ -228,6 +257,8 @@ class Station:
         cr, st = module_price(part)
         self._charge(cr, st)
         self.modules.append([int(part), {}])
+        if part == PartId.FABRICATOR:
+            self.fabs.append(FB.blank())
         return f"Fitted a {PARTS[part].name.lower()}: {cr:,} cr, {st} steel."
 
     def detach(self, k: int) -> str:
@@ -237,9 +268,15 @@ class Station:
         back = int(PARTS[part].cost * DETACH_REFUND) + sum(
             int(upgrade_cost(PARTS[part].cost, n) * DOWNGRADE_REFUND)
             for lvl in levels.values() for n in range(1, lvl + 1))
+        if part == PartId.FABRICATOR:
+            del self.fabs[self.fab_index(k)]
         del self.modules[k]
         self.credits += back
         return f"Detached the {PARTS[part].name.lower()}: {back:,} cr back."
+
+    def fab_index(self, k: int) -> int:
+        """Which of `fabs` module k is."""
+        return sum(1 for p, _ in self.modules[:k] if p == PartId.FABRICATOR)
 
     def upgrade(self, k: int, stat: int, by=None) -> str:
         """`by`: the pilot (PlayerState) ordering it: what they have
@@ -250,7 +287,7 @@ class Station:
         lvl = levels.get(stat, 0) + 1
         if lvl > AD.top(by, part, stat, base=True):
             raise StationError("Already at the top level.")
-        cr = AD.upgrade_price(by, part, lvl)
+        cr = AD.upgrade_price(by, part, stat, lvl)
         self._charge(cr, 0)
         levels[stat] = lvl
         return f"Level {lvl}: {cr:,} cr."
@@ -366,6 +403,10 @@ class Station:
                 "restock_at": self.restock_at,
                 "stock": {str(k): v for k, v in self.stock.items() if v > 0},
                 **({"ref": self.ref, "rel": [round(x, 1) for x in self.rel]} if self.ref >= 0 else {}),
+                **({"fabs": [FB.to_json({x: v for x, v in f.items() if x != "why"}) for f in self.fabs]}
+                   if self.fabs else {}),
+                **({"moved": self.moved} if self.moved else {}),
+                **({"moving": True} if self.moving else {}),
                 **({"kit": self.kit} if self.kit is not None and not self.modules else {}),
                 **({"faction": self.faction} if self.faction else {})}
 
@@ -411,12 +452,17 @@ class Station:
             ref, rel = -1, (0.0, 0.0, 0.0)
         kit = d.get("kit")
         kit = [p for p in kit if p in STATION_PARTS][:slots - 1] if isinstance(kit, list) else None
+        raw = d.get("fabs")
+        raw = raw if isinstance(raw, list) else []
+        n = sum(1 for p, _ in mods[:slots] if p == PartId.FABRICATOR)
+        fabs = [FB.clean(raw[i] if i < len(raw) else None) for i in range(n)]
         return cls(whole(d["id"], 1), name, owner, whole(sx, 0, 255), whole(sy, 0, 255), pos,
                    whole(d.get("credits", 0)), min(STATION_STEEL, whole(d.get("built", 0))),
                    float(d.get("done_at", 0.0)), whole(d.get("steel", 0)), slots,
                    mods[:slots], members, hull, float(d.get("founded", 0.0)),
                    min(SUPPLY_MAX, whole(d.get("budget", 0))), float(d.get("restock_at", 0.0)),
-                   stock, kit, ref, tuple(float(x) for x in rel), str(d.get("faction", "")))
+                   stock, kit, ref, tuple(float(x) for x in rel), fabs, d.get("moving") is True,
+                   float(d.get("moved", 0.0)), str(d.get("faction", "")))
 
 
 def upgrades_of(part: int) -> tuple[int, ...]:
@@ -623,7 +669,8 @@ class _Probe:
 def site_needs(sim, sx: int, sy: int, pos) -> dict[int, int]:
     """What a station at `pos` must have fitted, for good: part -> how many."""
     from . import vec as V
-    from .galaxy import VOID
+    from .galaxy import MAGNETAR, VOID
+    from .magnetar import SURGE_BANKS
     needs = {}
     heat, each = starlight(sim, sx, sy, pos), PARTS[PartId.RADIATOR].tech.cooling
     needs[PartId.RADIATOR] = next(n for n in range(100) if cooled(heat, n * each) or n == 99)
@@ -631,6 +678,7 @@ def site_needs(sim, sx: int, sy: int, pos) -> dict[int, int]:
     needs[PartId.FUSION_DRIVE] = max(0, math.ceil((g - STATION_G_MAX) / hold_per_drive() - 1e-9))
     needs[PartId.ARMOR] = ROCK_PLATES.get(rocks(sim, sx, sy, pos), 0)
     needs[PartId.SENSOR] = VOID_SENSORS if sim.galaxy.sector(sx, sy).env == VOID else 0
+    needs[PartId.CAPACITOR] = SURGE_BANKS if sim.galaxy.sector(sx, sy).env == MAGNETAR else 0
     return {p: n for p, n in needs.items() if n}
 
 
@@ -840,6 +888,28 @@ def stock_capacity(sim, st: Station) -> int:
     return STOCK_BASE_KG + (sim.hold_capacity(ship) if ship is not None else 0)
 
 
+def give_stock(sim, st: Station, pid: int, give: dict[int, int]) -> str:
+    """`pid` puts goods from their hold into the stock, as far as it has room."""
+    s = sim.ships[pid]
+    room, put, short = stock_capacity(sim, st) - stock_kg(st.stock), 0, False
+    for it, n in sorted(give.items()):
+        k = min(n, s.cargo.get(it, 0), max(0, room) // ITEMS[it].mass_kg)
+        short = short or k < n
+        if k <= 0:
+            continue
+        s.cargo[it] -= k
+        if not s.cargo[it]:
+            del s.cargo[it]
+        st.stock[it] = st.stock.get(it, 0) + k
+        room -= k * ITEMS[it].mass_kg
+        put += k
+    if not put:
+        return "!The station's stock is full."
+    sim._cargo_changed(s)
+    sim.book.dirty = True
+    return f"!Put in {put}: the stock is full." if short else f"Put {put} into the station's stock."
+
+
 def take_stock(sim, st: Station, pid: int, want: dict[int, int]) -> str:
     """`pid` takes rounds from the stock into their hold: free for the
     owner, MEMBER_PRICE for members (into the pool). Limited by the stock,
@@ -874,7 +944,7 @@ def take_stock(sim, st: Station, pid: int, want: dict[int, int]) -> str:
         sim.book.dirty = True
     if not got:
         return "!Nothing taken: no room or credits."
-    what = f"Took {got} round{'s' if got != 1 else ''}"
+    what = f"Took {got} item{'s' if got != 1 else ''}"
     what += f": {paid:,} cr" if paid else ", free"
     return f"!{what} (not all)." if short else what + "."
 
@@ -933,6 +1003,16 @@ def _place_feels(sim, st: Station, ship) -> None:
               f"can't aim in the void: it needs {VOID_SENSORS} sensor arrays.")
 
 
+def takes_flare(sim, st: Station, ship) -> bool:
+    """A magnetar's flare, at a station: with banks enough it feels nothing."""
+    from .magnetar import SURGE_BANKS
+    if not st.opened or st.faction:
+        return True
+    ok = len(ship.hull.working(PartId.CAPACITOR)) >= SURGE_BANKS
+    _warn(sim, st, "flare", not ok, f"is knocked out by flares: it needs {SURGE_BANKS} capacitor banks.")
+    return ok
+
+
 def _reload(sim, st: Station, ship) -> None:
     """Cooldowns, and its launchers loading from the stock: the kind they have,
     or with none of that left another of its family (homing ones first)."""
@@ -953,6 +1033,9 @@ def step(sim, ship) -> None:
     """Power, repairs, and the turrets onto whoever attacked it lately."""
     st = sim.station_ships.get(ship.id)
     if st is None or sim.drills.paused(st):
+        return
+    if st.moving:                                # (in pieces: no power, no guns, no repairs)
+        ship.target = 0
         return
     sim._step_power(ship)
     _reload(sim, st, ship)
@@ -1154,6 +1237,68 @@ def collapse(sim, st: Station) -> None:
     sim.chart_changed(st.sx, st.sy)
 
 
+# ---- moving it
+def short_of(sim, st: Station, sx: int, sy: int, pos) -> str:
+    """What a finished station lacks to stand at `pos` ("" if nothing)."""
+    want = site_needs(sim, sx, sy, pos)
+    heat = starlight(sim, sx, sy, pos)
+    cooling = sum(PARTS[p].tech.upgraded(lv).cooling for p, lv in st.modules if p == PartId.RADIATOR)
+    if PartId.RADIATOR in want and cooled(heat, cooling):
+        del want[PartId.RADIATOR]                # (fewer, but better ones, will do)
+    for part, n in want.items():
+        got = sum(1 for p, _ in st.modules if p == part)
+        if got < n or part == PartId.RADIATOR:
+            return f"It needs {max(n, got + 1)} {PARTS[part].name.lower()}s there, has {got}."
+    return ""
+
+
+def move_problem(sim, st: Station) -> str:
+    """Why it cannot set off now, wherever to ('' if it can)."""
+    ship, now = sim.ships.get(st.ship), sim.book.now()
+    if ship is None or not st.opened or st.faction:
+        return "It is not finished."
+    if sim.drills.at(st) is not None:
+        return "Its defenses are being tested."
+    raid = sim.endgame.raid
+    if raid is not None and raid.get("station") == st.id:
+        return "Time-shifters have it in their sights."
+    if any(is_foe(sim, st, k) for k in st.foes) or sim.ticks - ship.last_hit < MOVE_CALM_S * TICK_RATE:
+        return f"Not within {MOVE_CALM_S // 60} min of an attack on it."
+    if (wait := st.moved + MOVE_EVERY - now) > 0:
+        return f"It moved lately: again in {math.ceil(wait / 3600)} h."
+    if any(s.berth == st.id for s in sim.ships.values()):
+        return "Somebody is docked at it."
+    cr, steel = st.move_price()
+    if st.credits < cr:
+        return f"Its pool needs {cr - st.credits:,} more cr."
+    if st.steel < steel:
+        return f"Its stores need {steel - st.steel} more steel."
+    return ""
+
+
+def move(sim, st: Station, sx: int, sy: int, pos) -> None:
+    """Off to `pos` (checked: move_problem, short_of), with all that is in it."""
+    old, was = sim.ships.pop(st.ship), (st.sx, st.sy)
+    sim.station_ships.pop(st.ship, None)
+    for s in sim.ships.values():
+        if s.target == old.id:
+            s.target = 0
+    cr, steel = st.move_price()
+    st.credits, st.steel = st.credits - cr, st.steel - steel
+    now = sim.book.now()
+    st.hull, st.foes, st.defenders, st.trouble = hull_state(old.hull), {}, {}, set()
+    st.sx, st.sy, st.pos, st.ref = sx, sy, tuple(pos), -1
+    st.moving, st.moved, st.done_at, st.opened = True, now, now + MOVE_S, False
+    ship = spawn(sim, st)
+    ship.facets, ship.capacitor = {}, 0.0
+    _place(sim, st, ship)
+    sim.chart_changed(*was)
+    sim.book.dirty = True
+    sim.book.save()                              # (now: it must not be in both places after a crash)
+    text = f"{st.name} is moving to sector {sx},{sy}: out of action for {MOVE_S // 60} min."
+    tell_friends(sim, st, text, text)
+
+
 def store_key(st: Station) -> str:
     return f"p:{st.id}"
 
@@ -1189,9 +1334,17 @@ def tick(sim) -> None:
                     if st.friend(p.name):
                         sim.send(pid, Msg(Channel.SYSTEM, f"{st.name} is finished: open "
                                                           "for docking."))
+            if st.moving:
+                st.moving, sim.book.dirty = False, True
+                text = f"{st.name} is working again, in sector {st.sx},{st.sy}."
+                tell_friends(sim, st, text, text)
+            for pid, p in sim.players.items():
+                if st.owned_by(p.name):
+                    AD.reached(sim, pid, st.sx, st.sy)
             sim.chart_changed(st.sx, st.sy)
         elif not st.done_at or now < st.done_at:
             st.opened = False
+        FB.step(sim, st)
         if st.opened and st.budget and now >= st.restock_at:
             deals = sim.book.deals_of(st.owner)
             bought, cost = st.restock(stock_capacity(sim, st), now, deals)

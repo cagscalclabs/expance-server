@@ -18,7 +18,8 @@
   // a star's light, and its face
   const STAR = { red: ['#ff7a48', '#ffb08c'], orange: ['#ffb060', '#ffdcae'], yellow: ['#ffcf7a', '#fff1cc'],
                  white: ['#fff4dc', '#ffffff'], blue: ['#a8c8ff', '#e6f0ff'], 'white dwarf': ['#d6e4ff', '#ffffff'],
-                 'red giant': ['#ff6a3c', '#ff9a72'], 'blue giant': ['#7fa8ff', '#c4d8ff'] };
+                 'red giant': ['#ff6a3c', '#ff9a72'], 'blue giant': ['#7fa8ff', '#c4d8ff'],
+                 magnetar: ['#ba78ff', '#f0e4ff'] };
   const starOf = b => STAR[b.look] || STAR.yellow;
   // local view half-widths, m
   const ZOOM = [2e3, 1e4, 5e4, 2.5e5, 1e6, 5e6, 2.5e7, 1e8, 5e8, 2e9, 1e10, 5e10, 2e11, 1e12, 5e12];

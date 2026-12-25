@@ -963,7 +963,7 @@ def draw_rocks(dl: DrawList, cam: Camera, origin: V.Vec, seed: int) -> None:
 # --------------------------------------------------------------------------
 BOLT_MAX_PX = 64.0
 _BOLT_LINE = {3: Color.YELLOW, FX.DISRUPTOR_STYLE: Color.GREEN,
-              FX.SOLAR_STYLE: Color.WHITE}   # else a laser: red
+              FX.SOLAR_STYLE: Color.WHITE, FX.ARC_STYLE: Color.PURPLE}   # else a laser: red
 
 
 def _bolt_line(team: int, style: int) -> int:

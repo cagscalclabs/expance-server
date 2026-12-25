@@ -123,14 +123,14 @@ def test_the_same_pilot_is_worth_a_point_once_a_day(sim):
 def test_levels_and_prices(sim):
     st = sim.players[pilot(sim, "ann")]
     assert AD.top(st, Pt.SHIELD, T.StatId.POOL) == 3 and AD.top(st, Pt.LASER, T.StatId.DAMAGE) == 3
-    full = AD.upgrade_price(st, Pt.LASER, 1), AD.part_price(st, Pt.SHIELD)
+    full = AD.upgrade_price(st, Pt.LASER, T.StatId.DAMAGE, 1), AD.part_price(st, Pt.SHIELD)
     st.advanced = {"defense": 1, "combat": 2}
     assert AD.top(st, Pt.SHIELD, T.StatId.POOL) == 5
     assert AD.top(st, Pt.SHIELD, T.StatId.POOL, base=True) == 12
     assert AD.top(st, Pt.LASER, T.StatId.DAMAGE) == 7
     assert AD.top(st, Pt.FUSION_DRIVE, T.StatId.THRUST) == 3        # neither branch
     assert AD.top(st, Pt.ROCKET_POD, T.StatId.RELOAD) == 5          # all that still helps
-    assert AD.upgrade_price(st, Pt.LASER, 1) == round(full[0] * 0.7)
+    assert AD.upgrade_price(st, Pt.LASER, T.StatId.DAMAGE, 1) == round(full[0] * 0.7)
     assert AD.part_price(st, Pt.SHIELD) == round(full[1] * 0.85)
     assert AD.part_price(st, Pt.LASER) == SH.PARTS[Pt.LASER].cost
     assert AD.item_price(st, SH.ITEMS[ItemId.ROCKET]) < SH.ITEMS[ItemId.ROCKET].price
@@ -156,11 +156,11 @@ def test_bought_with_points_far_enough_out_in_order():
     st.points["diplomacy"] = 6
     s.docked = next(i for i, b in enumerate(sim.galaxy.sector(*HOME).bodies)
                     if b.kind == P.BodyKind.STATION)
-    assert AD.unlock(sim, pid, "defense") == "!Taught from ring 3 outward."
+    assert AD.unlock(sim, pid, "defense") == "!Dock in ring 3 once to learn it."
     s.sx += 3
     assert AD.unlock(sim, pid, "defense").startswith("Advanced Defense I:")
     assert st.points["diplomacy"] == 4 and st.advanced == {"defense": 1} and st.catalog_dirty
-    assert AD.unlock(sim, pid, "defense") == "!Taught from ring 6 outward."
+    assert AD.unlock(sim, pid, "defense") == "!Dock in ring 6 once to learn it."
     assert AD.unlock(sim, pid, "combat") == "!Needs 2 combat points."
     s.sx += 3
     assert AD.unlock(sim, pid, "defense").startswith("Advanced Defense II:")
@@ -179,7 +179,7 @@ def test_the_refit_tab_lists_them_and_buys(sim, monkeypatch):
     rows = PN._rows(sim, pid)
     i = next(i for i, r in enumerate(rows) if r.act == ("advanced", "defense"))
     got = PN.op(sim, pid, P.PanelOp(P.PanelId.STATION, 3, i, P.PanelKey.ENTER, ""))
-    assert got.note == "Advanced Defense I: +2 levels for shields."
+    assert got.note == "Advanced Defense I: +2 levels for shields + resist."
     assert sim.players[pid].advanced == {"defense": 1}
     for r in PN._rows(sim, pid):
         assert len(r.cells) <= P.PANEL_CELL and len(r.detail) <= 104

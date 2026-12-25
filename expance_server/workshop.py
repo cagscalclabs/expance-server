@@ -596,7 +596,7 @@ def _upgrade(sim: Sim, s: Ship, st: PlayerState, section: int, slot: int, stat: 
     if level > AD.top(st, part.id, stat):
         return "Already at the top level."
     points = POINT_STATS.get(stat)
-    cost = 1 if points else AD.upgrade_price(st, part.id, level)
+    cost = 1 if points else AD.upgrade_price(st, part.id, stat, level)
     if points and st.points[points] < cost:
         return f"Needs a {points} point."
     if not points and st.credits < cost:
@@ -662,6 +662,12 @@ def part_msg(sim: Sim, pid: int, op: int, section: int, slot: int, arg: int) -> 
         hp, max_hp = (round(m.hp), round(m.max_hp)) if m is not None else (0, 0)
     lines = [("Mass", f"{part.mass} t"),
              ("Power", f"{part.power:+.1f} PU/s" if part.power else "none")] + tech.lines()
+    if m is not None:
+        emp = f"offline {m.scrambled:.0f} s" if m.alive and not m.online else \
+            f"{m.holds:.0f}, takes {resist(alloy, 'electric'):.0%}"
+        lines.insert(2, ("EMP limit", emp))
+        if isinstance(tech, Launcher):               # (a full page: the calculator shows 10 beside the rounds)
+            lines = [x for x in lines if x[0] != "Family"]
     ups = []
     for stat in tech.upgrades:
         queued = sum(1 for j in st.jobs if j.kind == UPGRADE and (j.section, j.slot, j.alloy)
@@ -671,7 +677,7 @@ def part_msg(sim: Sim, pid: int, op: int, section: int, slot: int, arg: int) -> 
         nxt = lvl + 1
         ups.append(P.PartUpgrade(stat, STATS[stat].name, lvl, top,
                                  (P.COST_POINTS | 1 if stat in POINT_STATS else
-                                  AD.upgrade_price(st, part.id, nxt)) if nxt <= top else 0,
+                                  AD.upgrade_price(st, part.id, stat, nxt)) if nxt <= top else 0,
                                  min(0xFFFF, round(upgrade_seconds(part.mass, nxt)
                                                    / STATION_SPEEDUP)) if nxt <= top else 0))
     munition, muns = 0, []

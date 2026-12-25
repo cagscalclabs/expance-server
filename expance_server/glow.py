@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from . import defaults as D
+from . import magnetar as MG
 from . import physics as PH
 from . import protocol as P
 from . import raster as R
@@ -110,8 +111,13 @@ def _sector_lights(sim: Sim, s: Ship) -> list:
     if not any(b.kind in SOURCES for b in info.bodies):
         return []
     where = sim.where(s.sx, s.sy)
-    return lights((b, body_seed(info, i), sim.rel_to(s, s.sx, s.sy, where[i]))
-                  for i, b in enumerate(info.bodies) if b.kind in SOURCES)
+    out = lights((b, body_seed(info, i), sim.rel_to(s, s.sx, s.sy, where[i]))
+                 for i, b in enumerate(info.bodies) if b.kind in SOURCES)
+    burst = MG.flash(sim, info.env)
+    if burst > 0:                                    # a magnetar's flare: seen all over its sector
+        out = [(min(1.0, max(level, 0.0) + 0.6 * burst), *rest) if rest[-1] == BodyKind.STAR
+               else (level, *rest) for level, *rest in out]
+    return out
 
 
 def tint(shining, forward: V.Vec) -> tuple[tuple[int, int, int], tuple | None] | None:

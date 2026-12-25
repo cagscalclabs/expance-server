@@ -59,15 +59,15 @@ VECTORS = [
     (P.Tokens(bytes(range(8)), bytes(range(100, 132))),
      frame(0x85, bytes(range(8)) + bytes(range(100, 132)))),
     (P.Challenge(bytes(range(16))), frame(0x86, bytes(range(16)))),
-    (P.Systems(0x03, (5, 0x0102, 0), 2, 1, 4, 2, 300, 87,
+    (P.Systems(0x03, (5, 0x0102, 0, 9), 2, 1, 4, 2, 300, 87,
                [P.SystemRow(1, 4, 0x95, 1, 50, 6, 0x0201)], "Ok",
                hull_alloy=1, hull_plates=30, hull_build_s=0x0496,
                queued=2, kits=1, slot_plates=8, slot_mask=0x3D,
                slot_jobs=2, slot_section=4, slot_left=0x0102),
-     frame(0xA6, bytes([0x03, 5, 0, 0x02, 0x01, 0, 0, 2, 1, 4, 2]) + struct.pack("<H", 300)
+     frame(0xA6, bytes([0x03, 5, 0, 0x02, 0x01, 0, 0, 9, 0, 2, 1, 4, 2]) + struct.pack("<H", 300)
            + bytes([87, 1, 30, 0, 0x96, 0x04]) + bytes([2, 1, 0, 8, 0, 0x3D, 2, 4, 2, 1])
            + bytes([1, 1, 4, 0x95, 1, 50, 6, 0x01, 0x02, 2]) + b"Ok")),
-    (P.Systems(), frame(0xA6, bytes(29) + bytes([0, 0]))),
+    (P.Systems(), frame(0xA6, bytes(31) + bytes([0, 0]))),
     (P.PartInfo(2, 1, 6, 1, 80, 16, 20, (75, 85, 90), [("Mass", "8 t")],
                 [P.PartUpgrade(5, "Magazine", 1, 3, 700, 120)], 8,
                 [P.PartMunition(1, "Rkt", 4)], "Ok"),
@@ -368,7 +368,7 @@ def test_frame_too_long():
 # ---- 1.1+ specifics ---------------------------------------------------------
 
 def test_version_constants():
-    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 28)
+    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 30)
     assert (P.Hello(name="x").major, P.Hello(name="x").minor) == P.PROTO_VERSION
 
 

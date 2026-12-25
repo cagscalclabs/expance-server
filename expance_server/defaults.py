@@ -353,6 +353,7 @@ STARS = {
     "white dwarf": StarKind((214, 228, 255), P.Color.WHITE, P.Color.LTBLUE, 0.7),
     "red giant": StarKind((255, 142, 88), P.Color.ORANGE, P.Color.RED, 0.10),
     "blue giant": StarKind((136, 176, 255), P.Color.LTBLUE, P.Color.BLUE, 0.4),
+    "magnetar": StarKind((186, 120, 255), P.Color.WHITE, P.Color.PURPLE, 0.7),
 }
 
 

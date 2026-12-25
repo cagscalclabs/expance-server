@@ -65,7 +65,8 @@ def test_an_old_map_keeps_its_stars(tmp_path):
     for _ in range(2):                          # (and after a restart)
         w = World(str(path))
         assert (w.rings, w.odd_from) == (6, 6)
-    g = G.Galaxy(7470, "alpha", rings=6, seeds=tuple(w.seeds[:5]) + (6,), odd_from=w.odd_from)
+    g = G.Galaxy(7470, "alpha", rings=6, seeds=tuple(w.seeds[:5]) + (6,), odd_from=w.odd_from,
+                 magnetar_from=w.magnetar_from)
     odd = {r for r, b in stars(g, 6) if b.look in G.ODD_STARS}
     assert odd == {6}
     assert World(str(tmp_path / "new.json")).odd_from == 1
@@ -73,7 +74,7 @@ def test_an_old_map_keeps_its_stars(tmp_path):
 
 def test_an_old_ring_differs_in_nothing_but_look_and_name():
     """Same size, heat and pull as before: no ship or station there wakes up in a fire."""
-    for r, b in stars(G.Galaxy(7470, "alpha", rings=3, odd_from=4), 3):
+    for r, b in stars(G.Galaxy(7470, "alpha", rings=3, odd_from=4, magnetar_from=4), 3):
         assert b.mass == PH.star_mass(b.radius) and b.lum == PH.star_luminosity(b.mass)
 
 

@@ -266,7 +266,7 @@ def test_systems_lists_every_part_and_the_plates(world):
     pid, s = far(world)
     s.cargo[ItemId.STEEL], s.cargo[ItemId.TITANIUM] = 7, 2
     m = world.systems(pid)
-    assert m.plates == (7, 2, 0) and m.hull == 100 and m.job == 0
+    assert m.plates == (7, 2, 0, 0) and m.hull == 100 and m.job == 0
     assert len(m.rows) == sum(1 for _ in PATROL.parts())
     assert all(r.alloy == Alloy.STEEL and r.health == 100 for r in m.rows)
     frame = P.encode(m)

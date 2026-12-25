@@ -45,7 +45,7 @@ def sensor_strength(s: Ship) -> float:
 
 def device(s: Ship):
     """The ship's cloaking device, if one works (its best)."""
-    ok = [m for m in s.hull.by_part.get(PartId.CLOAK, ()) if m.hp > 0 and m.health >= MIN_HEALTH]
+    ok = [m for m in s.hull.by_part.get(PartId.CLOAK, ()) if m.online and m.health >= MIN_HEALTH]
     return max(ok, key=lambda m: m.tech.strength, default=None)
 
 

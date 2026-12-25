@@ -49,7 +49,7 @@ def corona(sim, pid, s, ls=160.0, off=3000.0):
 
 
 def kill(sim, key, pid, s):
-    b = next(b for b in (*S.BOSSES, S.SHADE_BOSS) if b.key == key)
+    b = next(b for b in (*S.BOSSES, S.SHADE_BOSS, S.DYNAMO_BOSS) if b.key == key)
     sim._destroy(sim.spawn_boss(b, s.sx, s.sy, V.add(s.pos, (3000.0, 0.0, 0.0))), pid)
 
 
@@ -352,9 +352,12 @@ def test_every_blueprint_can_be_won_and_handed_in_both_ways(sol, monkeypatch, pa
     sim, pid, s = sol
     st, name = sim.players[pid], SH.PARTS[part].name
     other = sim.add_player("Bee")
-    boss = next(b.key for b in (*S.BOSSES, S.SHADE_BOSS) if part in b.drops)
+    boss = next(b.key for b in (*S.BOSSES, S.SHADE_BOSS, S.DYNAMO_BOSS) if part in b.drops)
 
     def sold(p):
+        if part in SH.BASE_PARTS:                          # (starbases only: no shipyard shows it)
+            assert part not in {x.id for m in SS.parts_msgs(sim.builds(p)) for x in m.parts}
+            return SH.buildable(part, sim.builds(p))
         return part in {x.id for m in SS.parts_msgs(sim.builds(p)) for x in m.parts}
     assert part not in SH.STATION_MODULES and not sold(pid)    # no other way to get one
     station(monkeypatch, sim, "A")
@@ -475,7 +478,7 @@ def test_the_catalog_grows_with_the_blueprints():
         return {p.id for m in SS.parts_msgs(unlocked) for p in m.parts}
     assert not ids(()) & SH.BLUEPRINTS and len(ids(())) == len(SH.PARTS) - len(SH.BLUEPRINTS)
     assert ids({Pt.CORONA_DRIVE}) & SH.BLUEPRINTS == {Pt.CORONA_DRIVE}
-    assert ids(SH.BLUEPRINTS) == set(SH.PARTS)
+    assert ids(SH.BLUEPRINTS) == set(SH.PARTS) - SH.BASE_PARTS
 
 
 def test_blueprints_survive_a_restart(tmp_path):

@@ -110,14 +110,16 @@ BOLT_STYLES = {0: (2.6, 1.1),     # pulse
                2: (3.6, 1.7),     # beam: a thick, hot lance
                3: (4.6, 2.4),     # plasma: a fat, glowing slug
                4: (3.8, 1.9),     # disruptor: a green bolt of plasma
-               5: (5.0, 2.2)}     # solar pulse: a blinding white-gold flare
-DISRUPTOR_STYLE, SOLAR_STYLE = 4, 5
+               5: (5.0, 2.2),     # solar pulse: a blinding white-gold flare
+               6: (4.4, 1.5)}     # arc cannon: a violet discharge
+DISRUPTOR_STYLE, SOLAR_STYLE, ARC_STYLE = 4, 5, 6
 # a bolt's colour is its weapon's, whoever fires it: lasers red, the plasma
-# cannon gold, disruptors green, solar pulses near white
+# cannon gold, disruptors green, solar pulses near white, arcs violet
 LASER_RED, PLASMA_GOLD, DISRUPTOR_GREEN = (255, 64, 60), (255, 196, 64), (70, 255, 120)
-SOLAR_WHITE = (255, 240, 200)
+SOLAR_WHITE, ARC_VIOLET = (255, 240, 200), (178, 110, 255)
 BOLT_RGB = {0: LASER_RED, 1: LASER_RED, 2: LASER_RED, 3: PLASMA_GOLD,
-            DISRUPTOR_STYLE: DISRUPTOR_GREEN, SOLAR_STYLE: SOLAR_WHITE}
+            DISRUPTOR_STYLE: DISRUPTOR_GREEN, SOLAR_STYLE: SOLAR_WHITE,
+            ARC_STYLE: ARC_VIOLET}
 
 
 def bolt_rgb(team: int, style: int = 0) -> tuple[int, int, int]:

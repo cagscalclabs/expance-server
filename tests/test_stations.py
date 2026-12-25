@@ -923,7 +923,7 @@ def test_its_weapons_are_stronger_than_a_ships(world, clock):
     st, o, s, t = armed(world, clock, PartId.LASER)
     assert o.might == SN.STATION_MIGHT > 1.0
     got = []
-    t.hull.apply = lambda sec, dmg, real=t.hull.apply: (got.append(dmg.total), real(sec, dmg))[1]
+    t.hull.apply = lambda sec, dmg, *how, real=t.hull.apply: (got.append(dmg.total), real(sec, dmg, *how))[1]
     t.shield = 0.0
     world.damage(t, (1.0, 0.0, 0.0), Damage(thermal=10.0), o.id)
     assert got == [pytest.approx(10.0 * SN.STATION_MIGHT)]
@@ -936,7 +936,7 @@ def test_a_station_fits_any_ship_weapon_and_blueprint_ones_for_who_has_them(worl
     kinds = lambda: {r.act[1] for r in PN._rows_station(world, s.id, s, world.players[s.id].ui)    # noqa: E731
                      if r.act[:1] == ("fit",)}
     open_station(world, s.id, 2)
-    assert set(SH.WEAPON_PARTS) - kinds() == {PartId.SOLAR_PULSE}
+    assert set(SH.WEAPON_PARTS) - kinds() == {PartId.SOLAR_PULSE, PartId.ARC_CANNON}
     world.players[s.id].unlocked.add(PartId.SOLAR_PULSE)
     assert PartId.SOLAR_PULSE in kinds()
 

@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from . import protocol as P
-from .ships import BLUEPRINTS, ITEMS, PARTS, ItemCat, cargo_kg
+from .ships import BLUEPRINTS, ITEMS, PARTS, ItemCat, ItemId, cargo_kg
 from .endgame import COUNTDOWN_ON, NONE, OPEN, WON
 from .galaxy import FINAL_RING, MAX_RINGS
 from .growth import size
@@ -548,10 +548,10 @@ class Commands:
         return f"{points[kind] - had:+} {kind}, now {points[kind]}"
 
     def _material(self, t: Target, words: list[str]) -> str:
-        goods = {i.name.lower(): i for i in ITEMS.values() if i.cat == ItemCat.MATERIALS}
-        short = "|".join(n.split()[0] for n in goods)
+        goods = {i.name.lower(): i for i in ITEMS.values() if i.cat == ItemCat.MATERIALS and i.name.endswith(" plate")}
+        short = "|".join([*(n.split()[0] for n in goods), "ore"])
         name = " ".join(words[:-1]).lower().removesuffix("s").removesuffix(" plate")
-        item = goods.get(name + " plate")
+        item = ITEMS[ItemId.ELECTRUM] if name == "ore" else goods.get(name + " plate")
         if item is None:
             raise CommandError(f"Usage: /grant NAME material {short} AMOUNT")
         n = self._amount(words, f"material {short} AMOUNT", 10_000)

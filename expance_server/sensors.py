@@ -14,8 +14,8 @@ from typing import TYPE_CHECKING
 
 from . import protocol as P
 from .clock import TICK_RATE
-from .galaxy import HOME, VOID, SectorInfo, danger
-from .ships import MUNITIONS, SHADE_DESIGN, VEX_DESIGN
+from .galaxy import HOME, MAGNETAR, VOID, SectorInfo, danger
+from .ships import MAGNAR_DESIGN, MUNITIONS, SHADE_DESIGN, VEX_DESIGN
 from .tech import Emitter
 
 if TYPE_CHECKING:                                   # pragma: no cover
@@ -59,6 +59,9 @@ def threat(sim: Sim, info: SectorInfo) -> float:
     if info.env == VOID and not sim.voids.beaten(info.sx, info.sy):
         level, might = danger(info.sx, info.sy, (0.0, 0.0, 0.0))
         most = max(most, WAVES[-1][1] * math.sqrt(level * might) * tech_level(SHADE_DESIGN))
+    if info.env == MAGNETAR and not sim.magnetars.beaten(info.sx, info.sy):
+        level, might = danger(info.sx, info.sy, (0.0, 0.0, 0.0))
+        most = max(most, sim.magnetars.WAVES[-1][1] * math.sqrt(level * might) * tech_level(MAGNAR_DESIGN))
     return FAR_BEYOND if sim.endgame.threat(info.sx, info.sy, info.env) else most
 
 

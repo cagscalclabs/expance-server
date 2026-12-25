@@ -14,6 +14,10 @@ and each part interacts with armor, structure, heat and modules in its own way:
   only part of it.
 * **heat** (solar pulses): only heats the struck section; armor does not
   help, cooling does.
+* **electric** (arc cannons, a magnetar's flares): harms nothing. It charges the
+  modules of the struck section, past armor; one charged past its
+  :attr:`Module.holds` is *scrambled*, offline for a few seconds, and then holds
+  any charge for REBOOT_GUARD. Charge leaks away by itself.
 * **explosive** (rocket warheads): armor soaks it, then structure. A fraction
   splashes onto the four adjacent sections. Also adds a little heat.
 
@@ -58,12 +62,18 @@ EXPLOSIVE_ABLATION = 0.5           # armor lost per point soaked
 EXPLOSIVE_SPLASH = 0.2             # of the blast, to each adjacent section
 EXPLOSIVE_HEAT = 0.2               # heat per blast point
 MODULE_SHARE = 0.7                 # structure damage copied to modules there
+CHARGE_HOLD = 1.0                  # electric charge a module takes: x its hit points
+CHARGE_LEAK = 0.1                  # of that leaks away a second
+CHARGE_SPREAD = 0.35               # of what one module gets of a hit: the others in its section
+SCRAMBLE_S, SCRAMBLE_MAX = 4.0, 8.0  # s offline: just past what it holds, and at most (in proportion)
+REBOOT_GUARD = 6.0                 # s after that in which nothing scrambles it
 HOLD_BLAST = 30.0                  # a destroyed Cargo hold carrying ammo
 
 # damage-kind flags (EVENT HIT b high byte)
 DK_THERMAL = 0x01
 DK_KINETIC = 0x02
 DK_EXPLOSIVE = 0x04
+DK_ELECTRIC = 0x10
 DK_SHIELDED = 0x08                 # the shield took (some of) it
 DK_MODULE_LOST = 0x80
 
@@ -74,20 +84,22 @@ class Damage:
     kinetic: float = 0.0
     explosive: float = 0.0
     heat: float = 0.0
+    electric: float = 0.0
 
     @property
     def total(self) -> float:
-        return self.thermal + self.kinetic + self.explosive + self.heat
+        return self.thermal + self.kinetic + self.explosive + self.heat + self.electric
 
     def scaled(self, k: float) -> "Damage":
         return Damage(self.thermal * k, self.kinetic * k, self.explosive * k,
-                      self.heat * k)
+                      self.heat * k, self.electric * k)
 
     @property
     def flags(self) -> int:
         return ((DK_THERMAL if self.thermal + self.heat > 0 else 0)
                 | (DK_KINETIC if self.kinetic > 0 else 0)
-                | (DK_EXPLOSIVE if self.explosive > 0 else 0))
+                | (DK_EXPLOSIVE if self.explosive > 0 else 0)
+                | (DK_ELECTRIC if self.electric > 0 else 0))
 
 
 @dataclass
@@ -100,9 +112,22 @@ class Module:
     alloy: int = Alloy.STEEL
     tech: Tech | None = None   # the part's tech as built (upgrades applied)
 
+    charge: float = 0.0        # electric, gathered
+    scrambled: float = 0.0     # s it is still offline ...
+    guard: float = 0.0         # ... and then holds whatever comes
+
+    @property
+    def alive(self) -> bool:
+        return self.hp > 0
+
     @property
     def online(self) -> bool:
-        return self.hp > 0
+        return self.hp > 0 and self.scrambled <= 0
+
+    @property
+    def holds(self) -> float:
+        """The electric charge that scrambles it."""
+        return self.max_hp * CHARGE_HOLD
 
     @property
     def health(self) -> float:
@@ -112,7 +137,7 @@ class Module:
     @property
     def efficiency(self) -> float:
         """1.0 healthy, 0.5 damaged (<50 %), 0.0 offline."""
-        if self.hp <= 0:
+        if not self.online:
             return 0.0
         return 1.0 if self.hp >= self.max_hp * 0.5 else 0.5
 
@@ -140,6 +165,7 @@ class HitReport:
     flags: int
     structure: float = 0.0             # structure removed (all sections)
     lost: list[Module] = field(default_factory=list)
+    scrambled: list[Module] = field(default_factory=list)
     destroyed: bool = False
 
 
@@ -170,6 +196,7 @@ class Hull:
         self.max_keel = float(self.frame.keel * k)
         self.dead = False
         self.cause = ""
+        self.charged = False       # some module has a charge, or is scrambled (step_charge)
         self.volatile = False      # the hold carries explosives (set by the sim)
         self.heat_soak = 1.0       # heat it takes per point is divided by this (a boss's hull)
 
@@ -208,9 +235,41 @@ class Hull:
         """Damage straight into the modules of section s (a disruptor), past
         armor and structure."""
         for m in self.in_section(s):
-            if m.online:
+            if m.alive:
                 self._hurt_module(m, amount, rep)
         self._check_dead(rep)
+
+    def surge(self, s: int, amount: float, rep: HitReport, spread: float = CHARGE_SPREAD) -> None:
+        """Electric charge into the modules of section s: all of it into one, `spread`
+        of it into each of the others."""
+        mods = [m for m in self.in_section(s) if m.online]
+        if amount <= 0 or not mods or self.dead:
+            return
+        victim = self.rng.choice(mods)
+        self.charged = True
+        for m in mods:
+            if m.guard > 0:
+                continue
+            m.charge += amount * (1.0 if m is victim else spread) * resist(m.alloy, "electric")
+            if m.charge >= m.holds:
+                m.scrambled = min(SCRAMBLE_MAX, SCRAMBLE_S * m.charge / m.holds)
+                m.charge = 0.0
+                rep.scrambled.append(m)
+
+    def step_charge(self, dt: float = TICK) -> None:
+        """Charge leaks away, and what is scrambled comes back."""
+        if not self.charged:
+            return
+        self.charged = False
+        for m in self.modules:
+            if m.scrambled > 0:
+                m.scrambled = max(0.0, m.scrambled - dt)
+                if m.scrambled <= 0:
+                    m.guard = REBOOT_GUARD
+            else:
+                m.guard = max(0.0, m.guard - dt)
+                m.charge = max(0.0, m.charge - m.holds * CHARGE_LEAK * dt)
+            self.charged = self.charged or m.scrambled > 0 or m.guard > 0 or m.charge > 0
 
     def rebuild_hull(self, design: Design) -> None:
         """The hull frame was rebuilt in another alloy: new stats, and every
@@ -242,7 +301,7 @@ class Hull:
     def working(self, pid: int) -> list[Module]:
         """Online modules of a part type whose section is not overheated."""
         secs = self.sections
-        return [m for m in self.by_part.get(pid, ()) if m.hp > 0
+        return [m for m in self.by_part.get(pid, ()) if m.online
                 and not secs[m.section].heat > HEAT_LIMIT]
 
     def capability(self, pid: int) -> float:
@@ -264,6 +323,7 @@ class Hull:
             st.structure, st.armor, st.heat = st.max_structure, st.max_armor, 0.0
         for m in self.modules:
             m.hp = m.max_hp
+            m.charge = m.scrambled = m.guard = 0.0
         self.keel = self.max_keel
         self.dead = False
         self.cause = ""
@@ -279,7 +339,10 @@ class Hull:
         self.keel = min(self.max_keel, self.keel + self.max_keel * rate)
 
     # ---- damage
-    def apply(self, section: int, dmg: Damage) -> HitReport:
+    def apply(self, section: int, dmg: Damage, aim: frozenset = frozenset(),
+              spare: bool = False) -> HitReport:
+        """`aim`: the parts it goes for in the section it strikes, if some are there;
+        `spare`: it does the bridge no harm (temper.py)."""
         rep = HitReport(section, dmg.flags)
         if self.dead:
             return rep
@@ -290,32 +353,35 @@ class Hull:
             reflect = min(0.5, st.armor * THERMAL_REFLECT_PER_ARMOR)
             self.add_heat(section, dmg.thermal * (1.0 - reflect))
             if st.armor < BURN_THROUGH_ARMOR:
-                self._structure(section, dmg.thermal * BURN_THROUGH, rep, "thermal")
+                self._structure(section, dmg.thermal * BURN_THROUGH, rep, "thermal", aim=aim, spare=spare)
             st.armor = max(0.0, st.armor - dmg.thermal * THERMAL_ABLATION)
         if dmg.kinetic > 0:
             stopped = min(st.armor, dmg.kinetic * KINETIC_ARMOR_STOP)
             st.armor = max(0.0, st.armor - dmg.kinetic * KINETIC_ABLATION)
-            self._structure(section, dmg.kinetic - stopped, rep, "kinetic")
+            self._structure(section, dmg.kinetic - stopped, rep, "kinetic", aim=aim, spare=spare)
         if dmg.explosive > 0:
-            self._blast(section, dmg.explosive, rep)
+            self._blast(section, dmg.explosive, rep, aim, spare)
             for adj in adjacent(Section(section)):
-                self._blast(int(adj), dmg.explosive * EXPLOSIVE_SPLASH, rep)
+                self._blast(int(adj), dmg.explosive * EXPLOSIVE_SPLASH, rep, spare=spare)
+        if dmg.electric > 0:
+            self.surge(section, dmg.electric, rep)
         self._check_dead(rep)
         return rep
 
-    def _blast(self, s: int, amount: float, rep: HitReport) -> None:
+    def _blast(self, s: int, amount: float, rep: HitReport, aim: frozenset = frozenset(),
+               spare: bool = False) -> None:
         st = self.sections[s]
         soaked = min(st.armor, amount * EXPLOSIVE_ARMOR_SOAK)
         st.armor = max(0.0, st.armor - soaked * EXPLOSIVE_ABLATION)
         self.add_heat(s, amount * EXPLOSIVE_HEAT)
-        self._structure(s, amount - soaked, rep, "explosive")
+        self._structure(s, amount - soaked, rep, "explosive", aim=aim, spare=spare)
 
     def add_heat(self, s: int, amount: float) -> None:
         st = self.sections[s]
         st.heat = min(HEAT_MAX, st.heat + amount / self.heat_soak)
 
     def _structure(self, s: int, amount: float, rep: HitReport, kind: str = "thermal",
-                   modules: bool = True) -> None:
+                   modules: bool = True, aim: frozenset = frozenset(), spare: bool = False) -> None:
         if amount <= 0 or self.dead:
             return
         st = self.sections[s]
@@ -326,22 +392,23 @@ class Hull:
         rep.structure += amount * r
         overflow = amount - take
         if take > 0 and modules:
-            mods = [m for m in self.in_section(s) if m.online]
+            mods = [m for m in self.in_section(s) if m.alive
+                    and not (spare and m.part == PartId.BRIDGE)]
             if mods:
                 # Concentrated: one module takes the brunt, the rest a share.
-                victim = self.rng.choice(mods)
+                victim = self.rng.choice([m for m in mods if m.part in aim] or mods)
                 for m in mods:
                     share = MODULE_SHARE if m is victim else MODULE_SHARE * 0.25
                     self._hurt_module(m, take * share * resist(m.alloy, kind), rep)
         if st.breached:
             for m in self.in_section(s):
-                if m.online:
+                if m.alive:
                     self._hurt_module(m, m.hp, rep)
         if overflow > 0:
             self.keel -= overflow * r
 
     def _hurt_module(self, m: Module, amount: float, rep: HitReport) -> None:
-        if not m.online:
+        if not m.alive:
             return
         m.hp = max(0.0, m.hp - amount)
         if m.hp > 0:
@@ -360,7 +427,7 @@ class Hull:
             self.keel = 0.0
             self.cause = self.cause or "keel collapse"
         if self.keel <= 0 or (self.frame.bridge_fatal and not any(
-                m.online for m in self.modules if m.part == PartId.BRIDGE)):
+                m.alive for m in self.modules if m.part == PartId.BRIDGE)):
             self.dead = True
             self.cause = self.cause or "bridge lost"
             rep.destroyed = True

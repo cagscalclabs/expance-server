@@ -1,6 +1,6 @@
 """Treaties: with the invasion on (endgame.OPEN), who holds a sector may be won over.
 
-The Vex hold the solar system, Shades each void sector, the Relic's machines its
+The Vex hold the solar system, Shades each void sector, Magnars each magnetar's, the Relic's machines its
 own. A pilot who comes to where they are (Treaties._hosts) is swarmed, and the
 swarm locks its weapons:
 
@@ -26,7 +26,7 @@ from typing import TYPE_CHECKING
 from . import protocol as P
 from . import vec as V
 from .clock import ticks
-from .galaxy import HOME, RELIC, VOID, danger
+from .galaxy import HOME, MAGNETAR, RELIC, VOID, danger
 
 if TYPE_CHECKING:                                   # pragma: no cover
     from .sim import Boss, PlayerState, Ship, Sim
@@ -54,7 +54,7 @@ REACH, GUARD_R = 25_000.0, 15_000.0    # m from the pilot: their target; whateve
 TELL_TICKS = ticks(5)
 COLUMNS = 38                   # characters of a line of the talk
 
-SWARMS = {"Vex": 3, "Shade": 3, "Sentinel": 2}
+SWARMS = {"Vex": 3, "Shade": 3, "Sentinel": 2, "Magnar": 2}
 OFFER = "Make peace"
 
 # what they say: the hail, then page by page once the point is spent
@@ -70,11 +70,14 @@ HAILS = {
              "ASSISTANCE IS OFFERED, AND REQUESTED.",
     "void": "You see us. You do not shoot. Good. The dark was ours, and quiet. Now there are others in it, "
             "from before, from after. We do not like them.",
+    "magnetar": "Your guns are quiet, pilot. So are ours, while you listen. The star feeds us, and something is "
+                "coming that turns stars back into dust. We would sooner fight it than you.",
 }
 VOWS = {
     "champion": "The Champion flies with you now, and no Vex in this system will raise a gun to you.",
     "corona": "The Corona burns for you now, and no Vex in this system will raise a gun to you.",
     "relic": "THIS UNIT WILL ACCOMPANY YOU. THE SENTINELS KNOW YOUR NAME.",
+    "magnetar": "The Dynamo flies at your side. No Magnar of this star will touch your ship again.",
     "void": "The Umbra goes where you go. Here, nothing will hunt you again.",
 }
 
@@ -218,12 +221,15 @@ class Treaties:
     def _hosts(self, s: Ship) -> Boss | None:
         """The boss of whoever holds the space where s is."""
         from .sim import BOSS_SUN_ZONE, BOSSES
+        from .magnetar import dynamo
         from .void import umbra
         sim = self.sim
         info = sim.galaxy.sector(s.sx, s.sy)
         by = {b.key: b for b in BOSSES}
         if info.env == VOID:
             return None if sim.voids.beaten(s.sx, s.sy) else umbra(s.sx, s.sy)[0]
+        if info.env == MAGNETAR:
+            return None if sim.magnetars.beaten(s.sx, s.sy) else dynamo(s.sx, s.sy)[0]
         if info.env == RELIC:
             return by["relic"]
         if (s.sx, s.sy) != HOME or not info.garrisons:
@@ -269,14 +275,16 @@ class Treaties:
 
     def _surround(self, s: Ship, st: PlayerState, t: Talk) -> None:
         from .relic import SENTINEL, TOUGH
-        from .ships import SENTINEL_DESIGN
+        from .ships import MAGNAR_DESIGN, SENTINEL_DESIGN
         sim, kind = self.sim, _kind(t.boss)
-        name = {"void": "Shade", "relic": SENTINEL}.get(kind, "Vex")
+        name = {"void": "Shade", "relic": SENTINEL, "magnetar": "Magnar"}.get(kind, "Vex")
         for _ in range(SWARMS[name]):
             at = sim.endgame._around(s.pos, SWARM_R)
             level, might = danger(s.sx, s.sy, at)
             if name == "Shade":
                 o = sim.spawn_shade(s.sx, s.sy, at, level, might)
+            elif name == "Magnar":
+                o = sim.spawn_vex(s.sx, s.sy, at, level=level, name=name, design=MAGNAR_DESIGN, might=might)
             elif name == "Vex":
                 o = sim.spawn_vex(s.sx, s.sy, at, level=level, might=might)
             else:
@@ -382,6 +390,9 @@ class Treaties:
         from .void import umbra
         if key == "void":
             return umbra(*map(int, where.split(",")))
+        if key == "magnetar":
+            from .magnetar import dynamo
+            return dynamo(*map(int, where.split(",")))
         b = next(b for b in BOSSES if b.key == key)
         return b, b.might
 

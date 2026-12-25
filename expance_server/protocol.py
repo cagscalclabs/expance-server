@@ -18,7 +18,7 @@ from . import clock
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 28
+PROTO_MINOR = 30
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = clock.TICK_RATE   # ticks (and VIEWs) a second
@@ -1745,6 +1745,7 @@ class PanelId(IntEnum):
     CARGO = 2         # [window], the Cargo tab
     SPACE = 3         # [y=] in space with nothing to dock with: build a station
     MISSIONS = 4      # sensors, the third tab: the patrol and the planets' missions
+    INTEL = 5         # [math]: scan the locked ship; once read, its shields and modules (intel.py)
 
 
 class PanelKey(IntEnum):
@@ -1890,7 +1891,7 @@ class Systems(Message):
     the hold and the workshop job (see workshop.py)."""
     TYPE: ClassVar[int] = MsgType.SYSTEMS
     flags: int = 0                       # 0x01 in a fight, 0x02 near a station, 0x04 docked
-    plates: tuple[int, int, int] = (0, 0, 0)   # steel, titanium, durasteel in the hold
+    plates: tuple[int, int, int, int] = (0, 0, 0, 0)   # steel, titanium, durasteel, electrum in the hold
     job: int = 0                         # 0 none, 1 repair, 2 rebuild
     job_section: int = 0
     job_slot: int = 0
@@ -1931,7 +1932,7 @@ class Systems(Message):
 
     @classmethod
     def read(cls, r):
-        m = cls(r.u8(), (r.u16(), r.u16(), r.u16()), r.u8(), r.u8(), r.u8(), r.u8(),
+        m = cls(r.u8(), (r.u16(), r.u16(), r.u16(), r.u16()), r.u8(), r.u8(), r.u8(), r.u8(),
                 r.u16(), r.u8())
         m.hull_alloy, m.hull_plates, m.hull_build_s = r.u8(), r.u16(), r.u16()
         m.queued, m.kits, m.slot_plates, m.slot_mask = r.u8(), r.u16(), r.u16(), r.u8()

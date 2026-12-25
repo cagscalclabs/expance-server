@@ -93,6 +93,8 @@
           <ol>
             <li><a href="#blueprints">Bosses and blueprints</a></li>
             <li><a href="#points">Points</a></li>
+            <li><a href="#mercy">Your reputation in a fight</a></li>
+            <li><a href="#scan">Scanning a ship</a></li>
             <li><a href="#invasion">The Relic and the invasion</a></li>
           </ol></li>
         <li><a href="#stations">13. Your own station</a></li>
@@ -159,6 +161,7 @@
           <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></td><td><strong>Combat mode</strong> while engaged: ATK Z80, ATK eZ80 or DEFENSE. It is kept until you change it.</td></tr>
           <tr><td><kbd>sto→</kbd></td><td><strong>Film the battle</strong> you were just in: after a fight ends you have 30 seconds to ask, and the film appears under the map on the World Map page after the server's nightly restart. Battles nobody asks for are not kept.</td></tr>
           <tr><td><kbd>alpha</kbd></td><td><strong>Fire at will</strong>: every weapon that has your locked target in its arc empties at it (see <a href="#weapons-aim">Aiming and firing</a>).</td></tr>
+          <tr><td><kbd>math</kbd></td><td><strong>Scan</strong> the ship you have locked. Once a scan has worked, <kbd>math</kbd> opens what is known of it (see <a href="#scan">Scanning a ship</a>).</td></tr>
           <tr><td><kbd>zoom</kbd></td><td>Switch between the chase camera and the cockpit.</td></tr>
           <tr><td><kbd>y=</kbd></td><td>The station key. Dock at a station or orbit a planet when you are in range; again to leave orbit. Docked: open the station's screens. Nothing in range: the screen for <a href="#stations">building your own station</a>.</td></tr>
           <tr><td><kbd>graph</kbd></td><td>The map.</td></tr>
@@ -406,7 +409,7 @@
       <!-- ============================================================ 8 -->
       <section class="part" id="damage" aria-labelledby="damage-h">
         <header><h2 id="damage-h">Damage</h2><span>08</span></header>
-        <p>Every hit carries up to three kinds of damage: <strong>thermal</strong>, <strong>kinetic</strong> and <strong>explosive</strong>. Shields take it first (see <a href="#shields">Shields</a>); whatever gets through hits one section of the hull.</p>
+        <p>Every hit carries one or more kinds of damage: <strong>thermal</strong>, <strong>kinetic</strong>, <strong>explosive</strong> and <strong>electric</strong>. Shields take it first (see <a href="#shields">Shields</a>); whatever gets through hits one section of the hull.</p>
 
         <h3 id="damage-where">Where a hit lands</h3>
         <p>The section facing the shooter takes the hit. The flanks (port and starboard) are the biggest target, so they are hit a little more often. Which way you face matters: turn your armored side toward the enemy.</p>
@@ -416,6 +419,7 @@
           <tr><td><strong>Thermal</strong></td><td>Lasers, most of a plasma bolt</td><td>Heat first. Armor reflects 0.5 % per armor point (at most 50 %); the rest becomes heat in the section. Each point wears away 0.25 armor. Once a section's armor is below 5, the beam <strong>burns through</strong> and deals 0.25 structure damage per point as well.</td></tr>
           <tr><td><strong>Explosive</strong></td><td>Rocket and torpedo warheads, 30 % of a plasma bolt</td><td>Armor soaks up to 60 % of the blast and loses half of what it soaked. The rest hits structure. 20 % of the blast also <strong>splashes</strong> onto each of the four neighbouring sections, and each point adds 0.2 heat.</td></tr>
           <tr><td><strong>Kinetic</strong></td><td>Disruptor bolts, warhead casings</td><td>Armor stops at most 30 % and loses 0.2 per point; most of it goes straight into structure. Disruptor bolts also <strong>jolt</strong> the modules in the section they hit, for 60 % of their damage, past armor and structure.</td></tr>
+          <tr><td><strong>Electric</strong></td><td>Arc cannons, a <a href="#magnetar">magnetar's</a> flares</td><td>Breaks nothing. It charges the modules in the section, past the armor. A module charged past what it holds (its hit points at full) is <strong>scrambled</strong>: offline for 4 to 8 seconds. Then it comes back by itself, and holds out for at least 6 seconds. Titanium parts hold more than twice as much as steel ones. The part screen shows each part's <em>EMP limit</em>.</td></tr>
         </tbody></table></div>
         <p>Your alloys change how much of each kind gets through (see <a href="#workshop">Alloys</a>).</p>
 
@@ -462,10 +466,12 @@
         <p>The <strong>Systems</strong> screen (<kbd>window</kbd>, not during a fight) is the workshop. Up to 6 jobs queue and run one at a time in the background, and they pause during a fight, which lasts as long as an enemy is in your sensor range. Sign off at a dock and the work goes on while you are away: turn the calculator off and collect the results later.</p>
         <ul>
           <li><strong>Repair</strong> a part with plates of its own alloy from your hold: from nothing to full costs a quarter of a rebuild. The hull row mends structure and keel. Docked, the station repairs everything instead.</li>
-          <li><strong>Rebuild</strong> a part in a better alloy (steel, then titanium, then durasteel): 2 plates per tonne of the part, 20 seconds per tonne, four times faster docked or within 50 km of a station. The part keeps working meanwhile and comes back whole.</li>
+          <li><strong>Rebuild</strong> a part in a better alloy (steel, then titanium, then durasteel, then electrum): 2 plates per tonne of the part, 20 seconds per tonne, four times faster docked or within 50 km of a station. The part keeps working meanwhile and comes back whole.</li>
           <li><strong>Rebuild the hull frame</strong> in a better alloy: 1 plate per 2 tonnes of the empty frame. It takes a while: a Skiff 20 minutes, a Corvette about 47 (four times faster at a station).</li>
           <li><strong>Hardpoints:</strong> a hardpoint kit from a station, fitted from the shipyard while docked (Refit, <kbd>alpha</kbd>), adds one slot to a section, up to 4. It also takes plates of the frame's alloy and adds 1.2 t to the frame.</li>
         </ul>
+        <h3 id="electrum">Electrum</h3>
+        <p>The best alloy is not simply for sale. <strong>Electrum</strong> is a mineral that gathers only near very strong magnetic fields: <a href="#magnetar">magnetars</a> and black holes. Stop near one (the autopilot's stopping place is close enough) and pieces come aboard by themselves, one every 15 seconds. A starbase's <a href="#fabricator">Fabricator</a> makes electrum plates from four pieces and two titanium plates. Stations sell the plates too, once you have docked in ring 6.</p>
         <a class="top" href="#top">↑ Back to top</a>
       </section>
 
@@ -505,6 +511,7 @@
           <li>The <strong>Vex Champion</strong> waits at Pluto with beam lasers, a light shield and a single torpedo. It carries the blueprint for the <strong>Advanced drive</strong> (warp 4, up to 5.75 upgraded).</li>
           <li>The <strong>Vex Corona</strong> hunts near the Sun with solar pulses and heavy shields. Its pulses are mostly heat and get stronger the closer to the Sun you are, and while you fight within 8 km of it, it draws you both sunward. Fit good <strong>radiators</strong>, finish it quickly, or break away: get more than 8 km clear, or warp out. It carries the blueprints for the <strong>Corona drive</strong> (warp 7, up to 8.75 upgraded) and the <strong>solar pulse</strong>.</li>
           <li>The <strong>Umbra</strong> hunts in <a href="#void">void space</a>. It carries the blueprint for the <strong>cloaking device</strong> and, from the second ring outward, for the <strong>slipstream drive</strong> (warp 10, up to 11.75 upgraded). A slipstream drive does not add to other warp drives, so one is enough.</li>
+          <li>The <strong>Magnar Dynamo</strong> lives by a <a href="#magnetar">magnetar</a>. Its arcs go past your shields and can shut down most of a ship at once. Build in titanium and bring friends: they fight on while you are dark. It carries the blueprint for the <strong>arc cannon</strong>.</li>
           <li>The <strong>Relic Custodian</strong> guards <a href="#invasion">the Relic</a>, in the ninth ring. It carries the blueprint for the <strong>QI Drive</strong>.</li>
           <li><strong>Bring them home:</strong> blueprints need no hold space, but if your ship is destroyed first, they are lost. Hand them in on the station's <strong>Refit</strong> tab:
             <ul>
@@ -521,13 +528,23 @@
           <li><strong>Stealth:</strong> 5 for destroying the Umbra, once in each void sector.</li>
         </ul>
         <p>One stray hit on another pilot is not an attack, but locking them and firing is. A fight in which nobody is hit for a minute is a draw. The same pilot can earn you points only once a day.</p>
-        <p><strong>Spending them:</strong> stealth points upgrade a cloaking device, one a level. Diplomacy points buy <strong>Advanced Defense</strong> and combat points <strong>Advanced Combat</strong>, on the Refit tab of stations 3 rings out from Home (rank I, 2 points) and 6 rings out (rank II, 4 points). Each rank raises the top upgrade level of your shields (Defense) or weapons (Combat) by 2, on your ship and your station, and takes 15 % off: shields and their upgrades, or rounds and weapon upgrades. A diplomacy point also takes 15 % off your stations' <a href="#stations">daily supply</a>, up to three times.</p>
+        <p><strong>Spending them:</strong> stealth points upgrade a cloaking device, one a level. Diplomacy points buy <strong>Advanced Defense</strong> and combat points <strong>Advanced Combat</strong>, on the Refit tab of stations 3 rings out from Home (rank I, 2 points) and 6 rings out (rank II, 4 points). Each rank raises the top upgrade level of your shields and of your sensors' Intel resist (Defense) or of your weapons and your sensors' Intel (Combat) by 2, on your ship and your station, and takes 15 % off: shields and their upgrades, or rounds and weapon upgrades. A diplomacy point also takes 15 % off your stations' <a href="#stations">daily supply</a>, up to three times.</p>
+
+        <h3 id="mercy">Your reputation in a fight</h3>
+        <p>Hostile ships know who you are. The more <strong>diplomacy</strong> points you hold, the likelier they are to aim for your weapons and shields only, break off once you can no longer fight, and leave you alone for 5 minutes, unless you fire at them. The more <strong>combat</strong> points you hold, the likelier they are to aim for your bridge and reactors. If you hold both, diplomacy counts a little more. Points you have spent do not count. The <a href="#invasion">invaders</a> spare nobody.</p>
+
+        <h3 id="scan">Scanning a ship</h3>
+        <p>Lock a ship within 100 km and press <kbd>math</kbd>, in flight or on the Tactical page. Your sensors are rolled against its sensors: more arrays and their <strong>Intel</strong> upgrades help you, its own arrays and their <strong>Intel resist</strong> protect it. If the scan works, press <kbd>math</kbd> again to see its hull, its shields, and where every module sits and what state it is in, for as long as it is in your sector. If the scan fails, the ship turns hostile at once. Even one that works is noticed one time in four. Upgrade Intel resist on your own sensor arrays to keep others from reading your ship.</p>
 
         <h3 id="void">Void space</h3>
         <p>The map grows outward as it ages, ring by ring: the first after a week, the second after a month, then one more every month. What a ring holds is random. Some sectors are empty, about one in four has a Waypoint, and one is <strong>void space</strong>: no star, no Waypoint, and sensors that keep failing (<strong>ERR</strong>). Stay, and cloaked <strong>Shades</strong> come for you, in growing swarms. They appear, fire, and are gone again. After four swarms comes the Umbra, with five more.</p>
 
+        <h3 id="magnetar">Magnetars</h3>
+        <p>One sector in each ring has a <strong>magnetar</strong>: a dead star with a magnetic field that knocks out electronics. Every 45 seconds it <strong>flares</strong>, and parts of your ship go offline for a few seconds: more of them the closer you are. You are warned 8 seconds ahead. Turn your strongest shield toward the star, or get a planet between you and it: behind one you feel nothing. Titanium parts hold out best. At warp you are safe. <strong>Magnars</strong> live there, with arc cannons that do the same, and after three waves comes their boss, the Magnar Dynamo.</p>
+
         <h3 id="beyond">Beyond Home</h3>
         <p>Every ring outward is harder. Home gets harder as you leave its centre; everywhere else it is the other way round, and the centre is the worst of it. Your sensors know nothing of a sector until you enter it. From then on it stays on your charts. If what they find there is well beyond your ship, they say so: <em>Sensors indicate hostiles that outmatch you.</em></p>
+        <p>Some things are first sold further out: Auto-repair in ring 1, Advanced training in rings 3 and 6, electrum plates in ring 6. Dock there once, or finish a starbase there, and from then on every station anywhere sells them to you.</p>
         <p>In the dark between two sectors you may pass a stray planet, a comet, an asteroid or even a black hole.</p>
 
         <h3 id="ghost">Ghosts</h3>
@@ -562,16 +579,19 @@
               <li><strong>Strong gravity</strong>, low over a planet or near a star or black hole: fusion drives to hold it up. Four of them keep one just above Earth's air.</li>
               <li><strong>Inside an asteroid field</strong>: armor plates against the rocks, three (one in a dust cloud).</li>
               <li><strong>Void space</strong>: two sensor arrays, or its guns can't aim.</li>
+              <li><strong>A magnetar's sector</strong>: two capacitor banks, or its flares knock everything offline.</li>
             </ul>
             A place that takes more than seven such modules is refused. You can't detach one the station needs. If attackers shoot them away the station suffers until its crew has mended them, which starts 30 seconds after the last hit.</li>
           <li><strong>By a planet</strong>, <kbd>y=</kbd> puts you in orbit. Press it again to leave, and once more within 10 seconds for the station screen.</li>
           <li><strong>Build it:</strong> the site needs 250 steel plates. Bring them in your hold and deliver them from within 20 km (<kbd>y=</kbd> again). With the last plate it is finished 30 minutes later, with a fission reactor. Until then it is not on the chart, the waypoint list or the World Map. To find it again, look for its green mark in the view, or press <kbd>y=</kbd> in space and pick "Fly to" for the autopilot.</li>
-          <li><strong>Who docks:</strong> you and the members you add on the Station tab. Docked, your station has Store, Refit and Station tabs.</li>
+          <li><strong>Who docks:</strong> you and the members you add on the Station tab. Docked, your station has Store, Refit and Station tabs, and a Buy tab once you have reached ring 6.</li>
           <li><strong>The pool:</strong> a station has its own credits. You and your members give credits and steel; slots, modules and upgrades are paid from the pool.</li>
           <li><strong>Modules:</strong> 4 slots to start, up to 12 bought. Fit generators, shields, any ship weapon, sensors, capacitors, radiators, armor, cargo holds and fusion drives, for credits and steel. Each stat of a module upgrades up to level 10. All its power comes from its generators, so it must keep at least one; the first is free and they need no gas.</li>
           <li><strong>Its weapons</strong> do 1.5 times the damage they do on a ship, and turn all round onto whoever attacks it. Launchers load from the station's stock (Store tab), so set a daily supply. The solar pulse needs its blueprint, and is strongest near a star.</li>
           <li><strong>Permissions:</strong> members may give, buy slots, fit modules and upgrade. Only the owner downgrades or detaches (for half back), edits members and renames the station.</li>
           <li><strong>Stock:</strong> the Store tab also shows the station's stock of rounds. The owner sets a daily supply budget there (<kbd>+</kbd> <kbd>−</kbd>, then <kbd>enter</kbd>): once a day the pool spends up to that on rounds at the nearest Waypoint's prices, split evenly over every kind, into the stock (20 t, more with cargo-hold modules). <strong>Supply discount</strong>, just below it, spends one of the owner's <a href="#points">diplomacy points</a> for 15 % off that daily purchase: up to three times (45 % off), for good, at every station you own. The owner takes rounds free; members pay half price, into the pool. <kbd>−</kbd> marks a round to take, <kbd>enter</kbd> takes them.</li>
+          <li id="fabricator"><strong>Fabricator:</strong> a module only starbases can fit, from a blueprint the Magnar Dynamo drops. It turns the steel in the station's stores into other goods, even while you are away: titanium and the other plates, rockets, torpedoes, gas, hardpoint kits. It makes anything you can buy, and anything you have had in your hold at least once. On the Station tab, under the module, <kbd>+</kbd> <kbd>−</kbd> pick what it makes and how many to keep; they go into the stock (Store tab). Put electrum in there with <kbd>+</kbd>, then <kbd>enter</kbd>. Upgrades make it faster, and make it use less.</li>
+          <li><strong>Moving it:</strong> fly to where you want it, press <kbd>y=</kbd> and pick "Move … here". It costs a tenth of what the station has cost you, in credits from its pool and steel from its stores. Everything in it comes along. It is out of action for 30 minutes: no guns, no shields, no docking. You can't move it within 10 minutes of an attack, with somebody docked, or twice in a day, and it needs the modules a harsh place calls for.</li>
           <li><strong>Test defenses</strong> (the first row of the Station tab) sends four waves of ships at your station, each stronger than the last: two AI skiffs, two AI corvettes, three raider corvettes, four siege corvettes. You watch from outside: the arrow keys turn the view, and the panel at the bottom shows the station's hull, shields and rounds. After each wave you see how it stands; <kbd>enter</kbd> brings the next, <kbd>y=</kbd> ends the test. Damage adds up from wave to wave, and all of it is undone at the end, rounds included.</li>
           <li><strong>Attack:</strong> other pilots can attack your station, but it is built to take a siege: one ship needs several minutes to bring down even a bare one. Its emitters fire back at whoever hit it in the last minute, and it repairs itself after 30 seconds unharmed. You and your members are alerted when it is attacked and as its hull falls past 75, 50 and 25 %; if you are not playing, you are told when you next launch.</li>
           <li><strong>Spoils:</strong> if it is destroyed, half its pool, its stock of rounds and its steel go to the pilots who fought there, attackers and defenders alike (its owner and members who fought them, or were docked there or within 30 km): the credits shared evenly, the items into whichever holds have room. The rest is gone, with what was stored there.</li>

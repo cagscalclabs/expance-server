@@ -25,7 +25,7 @@ from enum import IntEnum
 
 from . import actions as A
 from .clock import fticks, ticks
-from .tech import (ArmorPlate, AutoRepair, Bridge, Capacitor, Cloak, Drive, Emitter, Family, Fit, Generator, Hold,
+from .tech import (ArmorPlate, AutoRepair, Bridge, Capacitor, Cloak, Drive, Emitter, Fabricator, Family, Fit, Generator, Hold,
                    Interposer, Launcher, Munition, Radiator, Rcs, Sensor, Shield, StatId, STATS, Tech,
                    level_limit, stack_warp)
 
@@ -121,6 +121,8 @@ class PartId(IntEnum):
     SLIPSTREAM = 28      # (and this)
     AUTO_REPAIR = 29     # sold only from ring 1 outward (OUTER_PARTS)
     QI_DRIVE = 30        # (from a blueprint: the Relic's)
+    ARC_CANNON = 31      # (from a blueprint: a magnetar's)
+    FABRICATOR = 32      # (likewise; only starbases fit it: BASE_PARTS)
 
 
 class ItemId(IntEnum):
@@ -139,6 +141,8 @@ class ItemId(IntEnum):
     HELIUM3 = 13
     EXOTIC_GAS = 14      # void space's
     FREIGHT = 15         # a planet mission's crates (errands.py)
+    ELECTRUM = 16        # the mineral, by the piece (electrum.py)
+    ELECTRUM_PLATE = 17  # ... and its alloy with titanium
 
 
 @dataclass(frozen=True)
@@ -161,7 +165,7 @@ class Part:
 
 
 P_ = PartId
-L, PL, DS, SL = Family.LASER, Family.PLASMA, Family.DISRUPTOR, Family.SOLAR
+L, PL, DS, SL, EL = Family.LASER, Family.PLASMA, Family.DISRUPTOR, Family.SOLAR, Family.ELECTRIC
 PARTS: dict[int, Part] = {p.id: p for p in (
     Part(P_.BRIDGE, "Bridge", "BRDG", Cat.COMMAND, 0, 10, -1.0, ALL, 30,
          "Lose it, lose the ship.", Bridge()),
@@ -217,6 +221,12 @@ PARTS: dict[int, Part] = {p.id: p for p in (
          "18 dmg x starlight, 4.5 km.",
          Emitter(SL, ARC, A.fire_emitter, fticks(2), 10.0, 18.0, 10.0, 2000.0, 4500.0, 7.0, 2200.0,
                  700.0, 5, 2, A.hit_solar, A.star_gain)),
+    # a capacitor stack and a plasma channel to throw it down: between a plasma cannon
+    # (12 t) and a beam laser (11 t) and the solar pulse's collector (13 t)
+    Part(P_.ARC_CANNON, "Arc cannon", "ARC", Cat.WEAPON, 5200, 12, -1.2, ALL, 22,
+         "30 dmg 4 km, scrambles. 11 PU",
+         Emitter(EL, ARC, A.fire_emitter, fticks(1.6), 11.0, 30.0, 14.0, 1500.0, 4000.0, 5.0, 2600.0,
+                 600.0, 6, 2, A.hit_arc)),
     # launchers: (family, arc, fire), then magazine, reload, cooldown (ticks)
     Part(P_.ROCKET_POD, "Rocket pod", "RCKT", Cat.WEAPON, 1000, 8, -0.5, ALL, 20,
          "4 rounds, 1 reload per 3s.",
@@ -255,24 +265,31 @@ PARTS: dict[int, Part] = {p.id: p for p in (
     # and their cryostats: heavier than any warp coil (the Slipstream's two: 30 t)
     Part(P_.QI_DRIVE, "QI Drive", "QI", Cat.UTILITY, 24000, 34, -4.0, ALL, 26,
          "Be anywhere on the map. 300 PU", Interposer(1_000e3, 300.0)),
+    # a small factory: furnace, mass separator, presses and machine tools (a big
+    # five-axis machining centre alone is about 20 t). No section takes it: a ship can't
+    Part(P_.FABRICATOR, "Fabricator", "FAB", Cat.UTILITY, 12000, 40, -6.0, 0, 24,
+         "Makes goods from steel. 6 PU/s", Fabricator(0.5)),
 )}
-del P_, L, PL, DS, SL
+del P_, L, PL, DS, SL, EL
 
 # parts no shipyard sells until a blueprint is handed in: a boss drops it
 # (sim.BOSSES), the pilot's own station unlocks the part for them, a Waypoint
 # for everyone (Sim.redeem_blueprint)
 BLUEPRINT_PAY = 10_000       # cr for sharing one at a Waypoint (and a diplomacy point)
 BLUEPRINTS = frozenset({PartId.ADVANCED_DRIVE, PartId.CORONA_DRIVE, PartId.SOLAR_PULSE,
-                        PartId.CLOAK, PartId.SLIPSTREAM, PartId.QI_DRIVE})
+                        PartId.CLOAK, PartId.SLIPSTREAM, PartId.QI_DRIVE, PartId.ARC_CANNON,
+                        PartId.FABRICATOR})
+BASE_PARTS = frozenset({PartId.FABRICATOR})     # only starbases fit them (stations.STATION_PARTS)
 
 
-# parts only stations this many rings out sell (session.handle_design): bought there, they
-# fly anywhere
+# parts only sold to pilots who have docked this many rings out (PlayerState.reach); from then
+# on every station sells them (session.handle_design)
 OUTER_PARTS = {PartId.AUTO_REPAIR: 1}
 
 
 def sold_further_out(old: Design | None, new: Design, ring: int) -> int | None:
-    """A part `new` has more of than `old` that no station in `ring` sells."""
+    """A part `new` has more of than `old` that no station sells a pilot who has
+    got as far as `ring`."""
     for part, least in OUTER_PARTS.items():
         if ring < least and new.count(part) > (old.count(part) if old is not None else 0):
             return part
@@ -392,7 +409,7 @@ class Item:
     mass_kg: int        # per unit; > 0
     price: int          # credits per unit at a station
     explosive: bool = False
-    stocked: bool = True  # stations sell it (they buy back everything)
+    stocked: bool = True  # stations sell it to anyone (they buy back everything)
     cat: int = ItemCat.AMMUNITION
 
 
@@ -434,14 +451,21 @@ ITEMS: dict[int, Item] = {i.id: i for i in (
     # a planet mission's crate, somebody else's: worth nothing to a station. A
     # loaded half pallet, 1.2 x 0.5 x 1 m: 250 kg
     Item(ItemId.FREIGHT, "Freight crate", 250, 0, stocked=False, cat=ItemCat.MATERIALS),
+    # native gold and silver, about 15 g/cm3: a piece of 0.7 litres
+    Item(ItemId.ELECTRUM, "Electrum", 10, 20, stocked=False, cat=ItemCat.MATERIALS),
+    # a plate like the others (12.5 litres), a quarter of its weight electrum: 6 g/cm3
+    Item(ItemId.ELECTRUM_PLATE, "Electrum plate", 75, 600, stocked=False, cat=ItemCat.MATERIALS),
 )}
+# not `stocked`, but sold to pilots who have docked this many rings out (advanced.sold)
+OUTER_ITEMS = {ItemId.ELECTRUM_PLATE: 6}
 
 
 def amount(item: int, n: int) -> str:
     """"3 darts", "20 kg of hydrogen"."""
     it = ITEMS[item]
     name = it.name.lower()
-    return f"{n} kg of {name}" if it.cat == ItemCat.GAS else f"{n} {name}{'s' if n > 1 else ''}"
+    return f"{n} kg of {name}" if it.cat == ItemCat.GAS else \
+        f"{n} {name}{'s' if n > 1 and item != ItemId.ELECTRUM else ''}"
 
 
 SELL_RATE = 0.5               # stations buy items back at half price
@@ -456,6 +480,7 @@ class Alloy(IntEnum):
     STEEL = 0
     TITANIUM = 1
     DURASTEEL = 2
+    ELECTRUM = 3
 
 
 @dataclass(frozen=True)
@@ -466,20 +491,27 @@ class AlloySpec:
     thermal: float         # damage taken from each kind, x (lower resists)
     kinetic: float
     explosive: float
+    electric: float
     density: float         # relative to steel (the alloy share of a module's mass)
 
 
 ALLOYS: dict[int, AlloySpec] = {
     # structural steel: ~350 MPa yield, 7.85 g/cm3, melts ~1500 C. The baseline.
-    Alloy.STEEL: AlloySpec("Steel", ItemId.STEEL, 1.0, 1.0, 1.0, 1.0, 1.0),
+    Alloy.STEEL: AlloySpec("Steel", ItemId.STEEL, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0),
     # Ti-6Al-4V: ~880 MPa at 56 % of steel's density, melts ~1650 C and keeps
     # its strength hotter: best against lasers, good against slugs, a little
-    # less so against blast (it is less tough than steel for its strength).
-    Alloy.TITANIUM: AlloySpec("Titanium", ItemId.TITANIUM, 1.3, 0.75, 0.85, 0.9, 0.56),
+    # less so against blast (it is less tough than steel for its strength). It is a poor
+    # conductor (a third of steel's) and not magnetic: best against electric charge.
+    Alloy.TITANIUM: AlloySpec("Titanium", ItemId.TITANIUM, 1.3, 0.75, 0.85, 0.9, 0.6, 0.56),
     # durasteel (fictional), modelled on maraging / armor steel: ~1900 MPa,
     # very tough, but it melts lower (~1410 C) than mild steel: the best
-    # against slugs and blast, slightly worse than steel against lasers.
-    Alloy.DURASTEEL: AlloySpec("Durasteel", ItemId.DURASTEEL, 1.6, 1.05, 0.65, 0.7, 1.02),
+    # against slugs and blast, slightly worse than steel against lasers. Magnetic, like
+    # steel, and it holds a field longer.
+    Alloy.DURASTEEL: AlloySpec("Durasteel", ItemId.DURASTEEL, 1.6, 1.05, 0.65, 0.7, 1.1, 1.02),
+    # electrum plate (fictional): titanium with a skin and veins of gold-silver alloy, the
+    # best conductors there are. Charge and heat run off along them, and titanium carries
+    # the load: the best all round, and against electric charge by far.
+    Alloy.ELECTRUM: AlloySpec("Electrum", ItemId.ELECTRUM_PLATE, 1.7, 0.7, 0.65, 0.7, 0.3, 0.76),
 }
 ALLOY_SHARE = 0.2             # of a module's mass is its alloy structure
 PLATES_PER_TONNE = 2          # plates to (re)build a module, per tonne of it
@@ -513,7 +545,7 @@ def alloy_mass(mass: float, alloy: int = Alloy.STEEL) -> float:
 
 def resist(alloy: int, kind: str) -> float:
     """Damage multiplier for a module of `alloy` against `kind`
-    ("thermal", "kinetic" or "explosive")."""
+    ("thermal", "kinetic", "explosive" or "electric")."""
     return getattr(ALLOYS.get(alloy, ALLOYS[Alloy.STEEL]), kind)
 
 
@@ -892,6 +924,15 @@ UMBRA_DESIGN = _armed(_d(
     (P.FUSION_REACTOR, P.FUSION_REACTOR)), 2) \
     .with_level(Section.DORSAL, 2, StatId.REPAIR, 3) \
     .with_level(Section.PORT, 1, StatId.CLOAK, 3).with_level(Section.STARBOARD, 1, StatId.RANGE, 3)
+# a magnetar's (magnetar.py): Magnars, and their Dynamo with arcs all round
+MAGNAR_DESIGN = _d(FrameId.VEX_RAIDER, (P.ARC_CANNON, P.LASER), (P.FUSION_DRIVE, P.RADIATOR),
+                   (P.SHIELD,), (P.RCS,), (P.BRIDGE,), (P.FUSION_REACTOR,))
+DYNAMO_DESIGN = _armed(dataclasses.replace(
+    _d(FrameId.VEX_CORONA, (P.ARC_CANNON, P.LASER, P.TORPEDO_TUBE, P.SHIELD),
+       (P.FUSION_DRIVE, P.FUSION_DRIVE, P.ARC_CANNON),
+       (P.SHIELD, P.BURST_LASER, P.RADIATOR), (P.SHIELD, P.BURST_LASER, P.RADIATOR),
+       (P.BRIDGE, P.ARC_CANNON, P.AUTO_REPAIR), (P.FUSION_REACTOR, P.FUSION_REACTOR)),
+    hull_alloy=Alloy.TITANIUM), 2).with_level(Section.DORSAL, 2, StatId.REPAIR, 3)
 # the Relic's (relic.py): its Custodian, shielded on both sides with guns all round, and the
 # Sentinels that feed those shields
 CUSTODIAN_DESIGN = _armed(dataclasses.replace(
