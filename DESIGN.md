@@ -282,8 +282,7 @@ target in its arc, `actions.py has_target`; the others hold their fire; rocket
 pods alternate), [mode] cycles groups, [X,T,θ,n] **engages** (below) and
 [alpha] orders **fire at will**: 5 PU from the capacitor, and
 every weapon with the locked hostile in its arc empties at it (a launcher
-its magazine, but a torpedo tube two at most, four or six with Advanced
-Combat; an energy weapon its volley). After a screen change [2nd]
+its magazine; an energy weapon its volley). After a screen change [2nd]
 fires only once it has been released, so a key pressed on a menu never
 fires. Each weapon fires out of its section's mount (fore, aft, port,
 starboard, dorsal, ventral) and engages only within its arc: 45° either
@@ -653,7 +652,8 @@ of it are saved with the pilot (`Errand.to_json`).
 ## What a ring opens
 
 Some things are first sold a way out: Auto-repair (ring 1), the Quantum drive
-(ring 3), Advanced training I and II (rings 3 and 6) and electrum plate (ring 6). A pilot gets them by docking at any
+(ring 3), Advanced training I and II (rings 3 and 6), Advanced starbases (ring 4)
+and electrum plate (ring 6). A pilot gets them by docking at any
 station in that ring once, or by owning a finished starbase there. From then on
 **every** station sells them to that pilot, in every ring (`advanced.reached`,
 `PlayerState.reach`, saved). It is each pilot's own, and is told in a message.
@@ -716,11 +716,17 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
 - **Its weapons** do 1.5 times their damage aboard a ship (`STATION_MIGHT`), and its
   shields (pool and recharge) and armor plates are worth 1.5 times as much
   (`STATION_WARD`; not the Time-shifters' bases, which have their own strength).
+  A torpedo tube waits until its magazine is full (or the stock is out of its rounds),
+  then launches all of it at once.
   Launchers load from the station's stock, homing rounds first, and turn onto
   the target; their rounds go off only at those the station fights. A
   blueprint weapon (the solar pulse) is offered to pilots who may build it, and so are
   the Advanced shields and the Advanced emitter: only who has unlocked one can fit it,
   but it works for the whole station, and any member can upgrade it.
+- **Advanced starbases** (`stations.buy_advanced`): 100,000 cr of the pilot's own, on the
+  Refit tab once they have docked in ring 4. For good, for every station they own, now
+  or later: 1.75 instead of 1.5 for weapons, shields and armor plates
+  (`ADVANCED_POWER`), and up to 14 module slots instead of 12, bought like the others.
 - **Power** comes only from its generators: the first is free, and none need
   gas.
 - **An unfinished site** is on no chart. Its owner has a green mark on it in

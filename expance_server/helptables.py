@@ -138,9 +138,9 @@ def launchers() -> str:
         if not isinstance(t, Launcher):
             continue
         rounds = ", ".join(ITEMS[m.item].name for m in MUNITIONS.values() if m.family == t.family)
-        rows.append([f"<strong>{escape(p.name)}</strong>", escape(rounds), str(t.mag), str(t.volley or "all"),
+        rows.append([f"<strong>{escape(p.name)}</strong>", escape(rounds), f"{t.mag} ({t.most} at most)" if t.most else str(t.mag),
                      f"{num(round(seconds(t.reload), 2))} s", f"{num(round(seconds(t.cooldown), 2))} s", _arc(t.arc)])
-    return _table(["Launcher", "Fires", "Magazine", "Fire at will", "Reload a round (from the hold)",
+    return _table(["Launcher", "Fires", "Magazine", "Reload a round (from the hold)",
                    "Between launches", "Arc"], rows, wrap=(1,))
 
 

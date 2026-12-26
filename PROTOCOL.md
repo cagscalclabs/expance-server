@@ -209,8 +209,7 @@ facets together.
 **Fire at will** (ACTION 10) needs a locked hostile target and takes 5 PU
 from the capacitor (refused with a MESSAGE otherwise). Every weapon that is
 ready and has the target in its arc then empties: an energy weapon fires
-its volley (its Volley stat, PART), a launcher its magazine (a torpedo tube
-two rounds at most, two more per rank of Advanced Combat, then its usual cooldown), one shot per
+its volley (its Volley stat, PART), a launcher its magazine, one shot per
 weapon every 0.2 s while the target stays in its arc and the power holds.
 STATUS `flags2` 0x02 is set while a volley is under way. Ordinary fire
 (controls 0x0100) still works meanwhile.
@@ -1256,7 +1255,8 @@ str text            // result of op 5 or 6, or "" (≤ 60 chars)
 Upgradable stats (each +1 level up to `max_level`: 3, and up to 7 with the
 pilot's Advanced training; per level): 1 damage (+10 %), 2 fire
 rate (−10 % cooldown), 3 efficiency (−10 % energy a shot, +25 % range), 4 volley (+1 shot
-at will) for energy weapons; 5 magazine (+1 round), 6 reload (−15 % time),
+at will) for energy weapons; 5 magazine (+1 round; a
+torpedo tube's goes to 2 rounds, one more per rank of Advanced Combat), 6 reload (−15 % time),
 16 round speed (+15 %, homing turn rate too) for launchers; 7 shield pool (+15 %), 8 recharge (+15 %) for shields; 9
 thrust (+10 %) for engines; 10 output (+10 %) for generators; 11 cooling
 (+15 %) for radiators; 12 range (+15 %) for sensors; 13 capacity (+20 %)

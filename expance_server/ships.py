@@ -242,7 +242,7 @@ PARTS: dict[int, Part] = {p.id: p for p in (
          Launcher(Family.ROCKET, ARC, A.fire_launcher, 4, ticks(3), fticks(1.5))),
     Part(P_.TORPEDO_TUBE, "Torpedo tube", "TORP", Cat.WEAPON, 2400, 14, -0.5, ALL, 24,
          "Slow, heavy, 1 per 10s.",
-         Launcher(Family.TORPEDO, ARC, A.fire_launcher, 1, ticks(10), fticks(3), volley=2)),
+         Launcher(Family.TORPEDO, ARC, A.fire_launcher, 1, ticks(10), fticks(3), most=2)),
     Part(P_.DART_RACK, "Dart rack", "DART", Cat.WEAPON, 1200, 6, -0.5, ALL, 18,
          "8 fast darts, 1 per s.",
          Launcher(Family.DART, ARC, A.fire_launcher, 8, ticks(1), fticks(0.3))),

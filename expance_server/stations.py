@@ -19,7 +19,8 @@ restart does not lose the work). A finished station:
   levels in each stat their part upgrades (tech.max_level(base=True)),
   more for a pilot who has unlocked them (advanced.py);
 * is built heavier: its shields and armor plates are worth STATION_WARD times
-  what they are on a ship;
+  what they are on a ship (ADVANCED_POWER, for weapons too, and ADVANCED_SLOTS more
+  slots for an owner who has bought Advanced starbases);
 * fights back: its weapons (STATION_MIGHT times as strong as on a ship; its
   launchers load from the stock) turn all round onto anyone who attacked it in
   the last STATION_FOE_S (other players may attack it; the Vex leave it be).
@@ -63,7 +64,7 @@ from .ships import (ALLOYS, FRAMES, ITEMS, LAUNCHERS, MUNITIONS, PARTS, SELL_RAT
 from . import advanced as AD
 from . import cloak as CL
 from . import fabricator as FB
-from .tech import level_limit, upgrade_cost
+from .tech import ADVANCED_RANKS, StatId, level_limit, top_level, upgrade_cost
 
 log = logging.getLogger("expance.stations")
 
@@ -85,6 +86,11 @@ STATION_G_MAX = 2.0           # m/s^2: the most pull a site may feel (it holds s
 STATION_RADIUS = 300.0        # m (drawn, docked at, hit)
 STATION_MIGHT = 1.5           # its weapons do this many times their damage aboard a ship ...
 STATION_WARD = 1.5            # ... and its shields (pool, recharge) and armor plates are worth this many times as much
+# Advanced starbases: a pilot buys it once (buy_advanced), for every station they own
+ADVANCED_RING = 4             # sold to who has docked this far out
+ADVANCED_COST = 100_000       # cr, their own
+ADVANCED_POWER = 1.75         # instead of STATION_MIGHT and STATION_WARD
+ADVANCED_SLOTS = 2            # over STATION_MAX_SLOTS (as many as its frame has: SITES)
 STATION_FOE_S = 60            # s it remembers who attacked it
 STATION_REPAIR = 0.02         # fraction of its hull a second, once STATION_CALM_S unhurt
 STATION_CALM_S = 30
@@ -289,9 +295,9 @@ class Station:
         total = sum(self.gave.values())
         return self.gave.get(name.lower(), 0) / total if total else 0.0
 
-    def buy_slot(self) -> str:
-        if self.slots >= STATION_MAX_SLOTS:
-            raise StationError(f"All {STATION_MAX_SLOTS} slots are open.")
+    def buy_slot(self, most: int = STATION_MAX_SLOTS) -> str:
+        if self.slots >= most:
+            raise StationError(f"All {most} slots are open.")
         cr, st = self.slot_price()
         self._charge(cr, st)
         self.slots += 1
@@ -559,7 +565,7 @@ class Station:
         pos = tuple(float(x) for x in d["pos"])
         if len(pos) != 3:
             raise ValueError("bad pos")
-        mods = []
+        mods, back = [], 0
         for entry in d.get("modules") or ():
             if not isinstance(entry, list) or len(entry) < 2:
                 continue
@@ -573,6 +579,11 @@ class Station:
                 if stat in upgrades_of(p) and isinstance(v, int) \
                         and 1 <= v <= level_limit(PARTS[p].tech, stat, base=True):
                     levels[stat] = v
+            if PARTS[p].tech.branch_of(StatId.MAGAZINE) and (lvl := levels.get(StatId.MAGAZINE, 0)):
+                most = top_level(PARTS[p].tech, StatId.MAGAZINE, True, ADVANCED_RANKS)
+                if lvl > most:                  # (a tube from before its magazine had a limit)
+                    back += AD.over(p, StatId.MAGAZINE, lvl, most)
+                    levels[StatId.MAGAZINE] = most
             raw_alloy = entry[2] if len(entry) > 2 else 0
             alloy = int(raw_alloy) if isinstance(raw_alloy, int) and not isinstance(raw_alloy, bool) \
                 and raw_alloy in ALLOYS else Alloy.STEEL
@@ -580,7 +591,7 @@ class Station:
         members = [m for m in d.get("members") or () if isinstance(m, str)
                    and 0 < len(m) <= CALLSIGN_MAX][:MAX_MEMBERS]
         name, owner = str(d["name"])[:NAME_MAX], str(d["owner"])[:CALLSIGN_MAX]
-        slots = min(STATION_MAX_SLOTS, max(STATION_SLOTS, whole(d.get("slots", STATION_SLOTS))))
+        slots = min(STATION_MAX_SLOTS + ADVANCED_SLOTS, max(STATION_SLOTS, whole(d.get("slots", STATION_SLOTS))))
         hull = d.get("hull") if isinstance(d.get("hull"), dict) else None
         stock = {}
         raw = d.get("stock")
@@ -619,7 +630,7 @@ class Station:
         n = sum(1 for m in mods[:slots] if m[0] == PartId.FABRICATOR)
         fabs = [FB.clean(raw[i] if i < len(raw) else None) for i in range(n)]
         return cls(whole(d["id"], 1), name, owner, whole(sx, 0, 255), whole(sy, 0, 255), pos,
-                   whole(d.get("credits", 0)), min(STATION_STEEL, whole(d.get("built", 0))),
+                   whole(d.get("credits", 0)) + back, min(STATION_STEEL, whole(d.get("built", 0))),
                    float(d.get("done_at", 0.0)), whole(d.get("steel", 0)), slots,
                    mods[:slots], members, hull, float(d.get("founded", 0.0)),
                    min(SUPPLY_MAX, whole(d.get("budget", 0))), float(d.get("restock_at", 0.0)),
@@ -658,6 +669,7 @@ class StationBook:
         self.dirty = False
         self.notices: dict[str, list[str]] = {}   # callsign (lower) -> news for when they launch
         self.deals: dict[str, int] = {}           # callsign (lower) -> diplomacy points put into cheaper supply runs
+        self.advanced: set[str] = set()           # callsigns (lower) with Advanced starbases
         self.on_notice = None                     # (callsign, text, key) of each: the PDA has it too
         if self.path and self.path.is_file():
             try:
@@ -672,6 +684,8 @@ class StationBook:
                 for k, v in (deals.items() if isinstance(deals, dict) else ()):
                     if isinstance(v, int) and not isinstance(v, bool) and v > 0:
                         self.deals[k.lower()[:CALLSIGN_MAX]] = min(SUPPLY_DEALS, v)
+                adv = raw.get("advanced")
+                self.advanced = {k.lower()[:CALLSIGN_MAX] for k in (adv if isinstance(adv, list) else ()) if isinstance(k, str) and k}
                 for d in raw.get("stations", ()):
                     try:
                         st = Station.from_json(d)
@@ -691,6 +705,16 @@ class StationBook:
 
     def deals_of(self, name: str) -> int:
         return self.deals.get(name.lower(), 0)
+
+    def is_advanced(self, st: Station) -> bool:
+        return not st.faction and st.owner.lower() in self.advanced
+
+    def most_slots(self, st: Station) -> int:
+        return STATION_MAX_SLOTS + (ADVANCED_SLOTS if self.is_advanced(st) else 0)
+
+    def powers(self, st: Station) -> tuple[float, float]:
+        """(x its weapons' damage, x its shields and armor plates) of a ship's."""
+        return (ADVANCED_POWER, ADVANCED_POWER) if self.is_advanced(st) else (STATION_MIGHT, STATION_WARD)
 
     def finished_of(self, name: str) -> int:
         """How many finished stations `name` owns."""
@@ -761,6 +785,10 @@ class StationBook:
         self.deals.pop(new.lower(), None)
         if deals:
             self.deals[new.lower()] = deals
+        had = low in self.advanced
+        self.advanced -= {low, new.lower()}
+        if had:
+            self.advanced.add(new.lower())
         self.dirty = True
 
     def take_notices(self, name: str) -> list[str]:
@@ -779,7 +807,8 @@ class StationBook:
         self.dirty = False
         body = json.dumps({"v": 1, "next": self.next_id,
                            "stations": [s.to_json() for s in self.stations.values()],
-                           "notices": self.notices, "deals": self.deals})
+                           "notices": self.notices, "deals": self.deals,
+                           "advanced": sorted(self.advanced)})
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".stations.")
@@ -912,12 +941,11 @@ def spawn(sim, st: Station):
     sid = sim._alloc_id()
     ship = sim._make_ship(sid, ContactKind.STARBASE, st.name, st.sx, st.sy, st.pos, st.design())
     st.ship = sid
-    ship.might = STATION_MIGHT
     if st.faction:
         fortify(st, ship)
     else:
-        ship.ward = STATION_WARD
-        plate(ship.hull)
+        ship.might, ship.ward = sim.book.powers(st)
+        plate(ship.hull, ship.ward)
     restore_hull(ship.hull, st.hull)
     ship.capacitor = ship.hull.stats.capacitor
     ship.shield = sim.shield_max(ship)
@@ -927,11 +955,11 @@ def spawn(sim, st: Station):
     return ship
 
 
-def plate(hull) -> None:
-    """A pilot's station: its armor plates are worth STATION_WARD of a ship's
+def plate(hull, k: float) -> None:
+    """A pilot's station: its armor plates are worth `k` of a ship's
     (a hull as new: call it before the damage is put back)."""
     for x in hull.sections:
-        more = (x.max_armor - hull.frame.base_armor) * (STATION_WARD - 1.0)
+        more = (x.max_armor - hull.frame.base_armor) * (k - 1.0)
         x.max_armor, x.armor = x.max_armor + more, x.armor + more
 
 
@@ -996,7 +1024,8 @@ def refit(sim, st: Station) -> None:
     d = st.design()
     h = Hull(d, old.rng)
     if not st.faction:
-        plate(h)
+        ship.might, ship.ward = sim.book.powers(st)
+        plate(h, ship.ward)
     for x, y in zip(h.sections, old.sections):
         x.structure = x.max_structure * (y.structure / max(1e-9, y.max_structure))
         x.armor = min(x.max_armor, y.armor)
@@ -1263,7 +1292,12 @@ def step(sim, ship) -> None:
     if not st.faction and _blind(sim, ship):
         return
     for w in sim.bearing(ship, best[1]):
-        sim._fire(ship, w)
+        if w.part in LAUNCHERS and w.tech.most:      # a torpedo tube: all it holds at once, once it is loaded
+            if w.salvo <= 0 and (w.mag >= w.tech.mag or not ship.cargo.get(w.munition, 0)):
+                w.salvo = w.mag
+        else:
+            sim._fire(ship, w)
+    sim._step_salvos(ship)
 
 
 def attacked(sim, ship, attacker: int) -> bool:
@@ -1561,6 +1595,35 @@ def buy_deal(sim, pid: int) -> str:
     book.dirty = True
     book.save()                                      # (now: the point goes with the pilot's next save)
     return f"Daily supply: {SUPPLY_OFF * (had + 1):.0%} off from now on."
+
+
+def advanced_problem(sim, pid: int) -> str:
+    """Why this pilot cannot buy Advanced starbases ('' if they can)."""
+    st = sim.players[pid]
+    if st.reach < ADVANCED_RING:
+        return f"Dock in ring {ADVANCED_RING} once to buy it."
+    if st.credits < ADVANCED_COST:
+        return f"You need {ADVANCED_COST - st.credits:,} more cr."
+    return ""
+
+
+def buy_advanced(sim, pid: int) -> str:
+    """ADVANCED_POWER and ADVANCED_SLOTS for every station this pilot owns, now
+    or later, for good. The panel's note."""
+    st, book = sim.players[pid], sim.book
+    if st.name.lower() in book.advanced:
+        return "!You have that already."
+    if why := advanced_problem(sim, pid):
+        return "!" + why
+    st.credits -= ADVANCED_COST
+    st.credits_dirty = True
+    book.advanced.add(st.name.lower())
+    book.dirty = True
+    book.save()
+    for x in book.stations.values():
+        if x.owned_by(st.name):
+            refit(sim, x)
+    return f"Your starbases: x{ADVANCED_POWER:g}, {STATION_MAX_SLOTS + ADVANCED_SLOTS} slots."
 
 
 def save_hulls(sim) -> None:

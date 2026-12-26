@@ -163,8 +163,18 @@ def max_level(stat: int, base: bool = False, extra: int = 0) -> int:
     return cap + extra
 
 
+def top_level(tech: "Tech", stat: int, base: bool = False, rank: int = 0) -> int:
+    """How many levels `stat` of a part takes for a pilot with `rank` of its
+    branch (advanced.py). A magazine with a limit (Launcher.most) has the
+    same one on a ship and on a station."""
+    if stat == StatId.MAGAZINE and tech.most:
+        return tech.most - tech.mag + rank
+    return max_level(stat, base, LEVELS_PER_RANK * rank if tech.branch_of(stat) else 0)
+
+
 def level_limit(tech: "Tech", stat: int, base: bool = False) -> int:
-    """The most levels `stat` of a part can ever have (saved designs)."""
+    """The most levels `stat` of a part can have in a saved design (a magazine
+    from before Launcher.most has more than top_level: its owner is paid back)."""
     return max_level(stat, base, ADVANCED_RANKS * LEVELS_PER_RANK if tech.branch_of(stat) else 0)
 
 
@@ -587,13 +597,12 @@ class Launcher(Mount):
     reload: int = ticks(3.0)            # ticks per round brought up from the hold
     cooldown: float = fticks(1.5)       # ticks between launches
     speed: float = 1.0                  # x its rounds' speed (Munition.faster)
-    volley: int = 0                     # rounds a fire-at-will order launches at most (0: the magazine)
+    most: int = 0                       # rounds its magazine can be upgraded to (0: the usual levels), one more a rank of COMBAT
     BOOST: ClassVar = {StatId.MAGAZINE: (("mag",), True), StatId.RELOAD: (("reload",), True),
                        StatId.SPEED: (("speed",), False)}
 
     def lines(self):
-        return [("Family", FAMILY_NAMES[self.family]), ("Magazine", f"{self.mag} rounds" if not 0 < self.volley < self.mag else
-                                                      f"{self.mag}, fires {self.volley}"),
+        return [("Family", FAMILY_NAMES[self.family]), ("Magazine", f"{self.mag} round{'' if self.mag == 1 else 's'}"),
                 ("Reload", f"{seconds(self.reload):.1f} s/round"),
                 ("Cooldown", f"{seconds(self.cooldown):.1f} s"), ("Arc", f"{self.arc:.0f} deg")]
 
@@ -654,5 +663,5 @@ __all__ = ["Amplifier", "ENERGY_PARTS", "SHIELD_PARTS", "WARP_TOP", "ArmorPlate"
            "FAMILY_NAMES", "Fabricator", "Family", "Fit", "Generator", "Hold", "Interposer", "Launcher", "Munition",
            "PROJECTILE_FAMILIES", "Radiator", "Rcs", "STATS", "Sensor", "Shield", "StatId",
            "StatSpec", "Tech", "Mount", "boosted", "upgrade_cost", "upgrade_seconds", "max_level",
-           "level_limit", "ADVANCED_RANKS", "LEVELS_PER_RANK", "DEFENSE", "COMBAT",
+           "level_limit", "top_level", "ADVANCED_RANKS", "LEVELS_PER_RANK", "DEFENSE", "COMBAT",
            "SHIP_MAX_UPGRADE_LEVELS", "BASE_MAX_UPGRADE_LEVELS"]

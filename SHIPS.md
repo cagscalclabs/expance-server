@@ -223,9 +223,9 @@ saved with the ship). A new launcher loads its family's first round.
 **Fire at will** (ACTION 10, 5 PU from the capacitor, a hostile lock):
 every weapon with the target in its arc empties at it, one shot or round
 every 0.2 s: an energy weapon its volley (above, each shot paid as usual),
-a launcher its magazine. A torpedo tube launches **two at most**, four with Advanced
-Combat I and six with II (`advanced.volley`), however big its magazine, then has its
-usual 3 s cooldown before anything more.
+a launcher its magazine. A torpedo tube then has its usual 3 s cooldown, and reloads
+one torpedo at a time. Its magazine holds **1**, **2 upgraded**, 3 with Advanced
+Combat I and 4 with II (`tech.Launcher.most`), on a ship and on a starbase.
 
 | Shield | Pool | Recharge | Draw while recharging |
 |---|---|---|---|
@@ -517,7 +517,7 @@ the usual prices.
 | Part | Stats (per level) |
 |---|---|
 | Energy weapons | damage +10 %, fire rate −10 % cooldown, efficiency −10 % PU/shot and +25 % range (both the full-damage and the maximum distance; three levels' worth at most, also on a station; bosses get none of it), volley +1 |
-| Launchers | magazine +1, reload −15 %, round speed +15 % (acceleration and homing turn rate too, so a faster round turns as tightly; a torpedo goes from 378 to 548 m/s at level 3). Bosses do without it |
+| Launchers | magazine +1 (a torpedo tube: one level, one more per rank of Advanced Combat), reload −15 %, round speed +15 % (acceleration and homing turn rate too, so a faster round turns as tightly; a torpedo goes from 378 to 548 m/s at level 3). Bosses do without it |
 | Shields | pool +15 %, recharge +15 % |
 | Engines | thrust +10 %; max warp +0.35 a level (+1.05 in all; warp-capable engines only) |
 | Generators | output +10 % |
@@ -603,7 +603,7 @@ launchers). Upgraded twice, they give 2, then 3.
   much again in control gear; the Advanced emitter (11 t) is a pulse-forming network
   with its cooled bus bars, as heavy as a beam laser.
 - Any ship can fit them, and so can a starbase (for a pilot who has unlocked them), on
-  top of its 1.5 times. The blueprints come with the heavy ships and are the buyer's
+  top of its 1.5 times (1.75 with Advanced starbases). The blueprints come with the heavy ships and are the buyer's
   alone (`ships.PERSONAL`): the Refit tab of a Waypoint or their own station unlocks
   the part for them, never for others, and pays nothing. Lost with the ship if it is
   not unlocked first; buying the ship again (from another) brings it back.

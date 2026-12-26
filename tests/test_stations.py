@@ -522,7 +522,7 @@ def test_a_bad_station_file_is_survived(tmp_path):
         {"id": "two"}, "junk"]}))
     book = SN.StationBook(path)
     (st,) = book.stations.values()
-    assert [m[:2] for m in st.modules] == [[PartId.LASER, {}]] and st.slots == SN.STATION_MAX_SLOTS
+    assert [m[:2] for m in st.modules] == [[PartId.LASER, {}]] and st.slots == SN.STATION_MAX_SLOTS + SN.ADVANCED_SLOTS
     assert book.next_id == 5
 
 

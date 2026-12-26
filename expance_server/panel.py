@@ -685,7 +685,7 @@ def _rows_refit(sim, pid, s, ui) -> list[Row]:
             Row(DIM, "Docked ships are repaired as they wait.")]
     p = sim.players[pid]
     if not p.blueprints:
-        return rows + _rows_advanced(p, s)
+        return rows + _rows_advanced(sim, p, s)
     where = sim._blueprint_place(s)
     rows.append(Row(HEAD, "Blueprints aboard"))
     for k in sorted(p.blueprints):
@@ -710,12 +710,12 @@ def _rows_refit(sim, pid, s, ui) -> list[Row]:
             rows.append(Row(DIM, f"{name}|{'yours already' if where else ''}", (),
                             f"Shared at a Waypoint it pays|{_fmt(BLUEPRINT_PAY)} cr "
                             "and 1 diplomacy point."))
-    return rows + _rows_advanced(p, s)
+    return rows + _rows_advanced(sim, p, s)
 
 
-def _rows_advanced(p, s) -> list[Row]:
+def _rows_advanced(sim, p, s) -> list[Row]:
     """Advanced Defense and Combat: what the pilot has and the next rank."""
-    ring = AD.ring_of(s.sx, s.sy)
+    ring = max(p.reach, AD.ring_of(s.sx, s.sy))
     rows = [Row(HEAD, "Advanced training")]
     for b in AD.BRANCHES.values():
         rank = p.advanced.get(b.key, 0)
@@ -728,6 +728,13 @@ def _rows_advanced(p, s) -> list[Row]:
                         ("advanced", b.key),
                         (why or f"[enter] spends {cost} points.")
                         + f"|+{AD.LEVELS_PER_RANK} levels, {AD.DISCOUNT:.0%} off {b.helps}."))
+    if p.name.lower() in sim.book.advanced:
+        rows.append(Row(DIM, "Advanced starbases|learned"))
+    else:
+        why = SN.advanced_problem(sim, s.id)
+        rows.append(Row(DIM if why else GOOD, f"Advanced starbases|{_fmt(SN.ADVANCED_COST)} cr", ("advanced_bases",),
+                        (why or "[enter] buys it, for good.")
+                        + f"|Yours: combat x{SN.ADVANCED_POWER:g}, {SN.ADVANCED_SLOTS} more slots."))
     return rows
 
 
@@ -764,9 +771,10 @@ def _rows_station(sim, pid, s, ui) -> list[Row]:
                     f"{ui.give_steel or ''}", ("give_steel",),
                     f"[+][-] {STEEL_STEP} plates, [enter] gives.|"
                     "Slots and modules take it from stores."))
-    if stn.slots < SN.STATION_MAX_SLOTS:
+    most = sim.book.most_slots(stn)
+    if stn.slots < most:
         cr, steel = stn.slot_price()
-        rows.append(Row(0, f"Open a slot|{stn.slots}/{SN.STATION_MAX_SLOTS}|"
+        rows.append(Row(0, f"Open a slot|{stn.slots}/{most}|"
                         f"{_fmt(cr)}+{steel}st", ("slot",),
                         f"[enter]: one more module slot for|{_fmt(cr)} cr and {steel} steel plates."))
     rows.append(Row(HEAD, f"Modules {len(stn.modules)}/{stn.slots}"))
@@ -802,7 +810,7 @@ def _rows_station(sim, pid, s, ui) -> list[Row]:
         if part == PartId.FABRICATOR:
             rows += _rows_fab(stn, stn.fab_index(k), owner)
     if len(stn.modules) < stn.slots:
-        rows.append(Row(HEAD, f"Fit a module|combat x{SN.STATION_MIGHT:g}"))
+        rows.append(Row(HEAD, f"Fit a module|combat x{sim.book.powers(stn)[0]:g}"))
         for part in SN.STATION_PARTS:
             if not buildable(part, sim.builds(pid)):
                 continue
@@ -841,6 +849,8 @@ def _act(sim, pid: int, ui: UiState, row: Row, key: int, text: str) -> str:
         return _keys_store(sim, pid, s, st, ui, row, key)
     if kind == "refit" and row.act[:1] == ("blueprint",):
         return sim.redeem_blueprint(pid, row.act[1]) if key == PanelKey.ENTER else ""
+    if kind == "refit" and row.act == ("advanced_bases",):
+        return SN.buy_advanced(sim, pid) if key == PanelKey.ENTER else ""
     if kind == "refit" and row.act[:1] == ("advanced",):
         return AD.unlock(sim, pid, row.act[1]) if key == PanelKey.ENTER else ""
     if kind == "station":
@@ -1078,7 +1088,7 @@ def _keys_station(sim, pid, s, st, ui, row, key, text) -> str:
         if act == ("test_self",):
             return sim.drills.start(pid, stn, alone=True) if key == PanelKey.ENTER else ""
         if act == ("slot",) and key == PanelKey.ENTER:
-            return _changed(sim, stn, stn.buy_slot(), refit=False)
+            return _changed(sim, stn, stn.buy_slot(sim.book.most_slots(stn)), refit=False)
         if act[0] == "fit" and key == PanelKey.ENTER:
             return _changed(sim, stn, stn.add_module(act[1]))
         if act[0] in ("make", "keep") and key in (PanelKey.ADD, PanelKey.SUB):

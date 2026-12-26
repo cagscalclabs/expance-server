@@ -33,7 +33,6 @@ everything itself, so repairs end there.
 """
 from __future__ import annotations
 
-import dataclasses
 import logging
 import math
 from dataclasses import dataclass
@@ -491,9 +490,11 @@ def take_up(sim: Sim, s: Ship, st: PlayerState, jobs: list[Job], away: float) ->
     """The queue goes on aboard the ship it was for, after `away` seconds
     signed off: docked, the station's crew worked through them; elsewhere
     the work waited. Returns what they finished."""
-    st.jobs = [j for j in jobs if _fits(s, j)]
+    def fits(j: Job) -> bool:                    # (nor past the top level, if that has come down)
+        return _fits(s, j) and (j.kind != UPGRADE or j.level <= AD.top(st, _part(s, j.section, j.slot), j.alloy))
+    st.jobs = [j for j in jobs if fits(j)]
     for j in jobs:
-        if not _fits(s, j):
+        if not fits(j):
             _refund(sim, s, st, j)
     told: list[str] = []
     if s.docked is not None:
@@ -661,8 +662,6 @@ def part_msg(sim: Sim, pid: int, op: int, section: int, slot: int, arg: int) -> 
     else:
         health = m.health if m is not None else 1.0
         hp, max_hp = (round(m.hp), round(m.max_hp)) if m is not None else (0, 0)
-    if isinstance(tech, Launcher) and tech.volley:
-        tech = dataclasses.replace(tech, volley=AD.volley(st, tech))
     lines = [("Mass", f"{part.mass} t"),
              ("Power", f"{part.power:+.1f} PU/s" if part.power else "none")] + tech.lines()
     if m is not None:

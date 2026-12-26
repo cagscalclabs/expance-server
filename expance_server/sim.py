@@ -2038,6 +2038,7 @@ class Sim:
         if own is not None and own.complete(self.book.now()):
             AD.reached(self, pid, own.sx, own.sy)
         FB.learn(st, [i for d in st.stored.values() for i in d])
+        back = self._trim_magazines(ship, st)
         self._fit_cargo(ship, sell=True)
         self._cargo_changed(ship)
         self.activate_around(info.sx, info.sy)
@@ -2045,6 +2046,8 @@ class Sim:
         SE.enter(self, ship)
         if resumed:
             self.send(pid, P.Msg(Channel.SYSTEM, "Back where you left off, as you left it."))
+        if back:
+            self.send(pid, P.Msg(Channel.SYSTEM, f"Torpedo tubes hold fewer rounds now: {back:,} cr back for the upgrades."))
         if ended:
             self.send(pid, P.Msg(Channel.SYSTEM, "Workshop: jobs ended, what they took is back."))
         if st.away_work:
@@ -2085,6 +2088,24 @@ class Sim:
             away = max(0.0, self.book.now() - at)       # (the clock may have been set back)
         st.away_work += WS.take_up(self, s, st, jobs, away)
         return False
+
+    def _trim_magazines(self, ship: Ship, st: PlayerState) -> int:
+        """Torpedo tubes upgraded past what they may hold now (advanced.trim):
+        the credits back, their rounds into the hold."""
+        design, kept, back = AD.trim(st, ship.design, st.kept)
+        if not back:
+            return 0
+        had = [(w, w.mag) for w in ship.weapons if w.ammo is not None]
+        ship.design = design
+        ship.hull.refresh(design)
+        self.rearm(ship)
+        for w, n in had:
+            if n > w.mag:
+                ship.cargo[w.ammo] = ship.cargo.get(w.ammo, 0) + n - w.mag
+        st.kept = kept
+        st.credits += back
+        st.credits_dirty = st.design_dirty = st.record_dirty = True
+        return back
 
     def work_away(self, pid: int, design: Design, saved: dict | None) -> tuple[Design, dict] | None:
         """At sign-in, before the shipyard shows the design: what a docked
@@ -4538,8 +4559,7 @@ class Sim:
     # ---- fire at will (ACTION 10)
     def _fire_at_will(self, s: Ship) -> None:
         """Every weapon with a locked target in its arc empties at it: a
-        launcher its magazine (a torpedo tube advanced.volley of it, then its
-        cooldown as ever), an energy weapon a volley of its bank's shots
+        launcher its magazine, an energy weapon a volley of its bank's shots
         (each paid from the capacitor). The order itself costs
         FIRE_AT_WILL_PU."""
         def say(text: str) -> None:
@@ -4558,10 +4578,8 @@ class Sim:
                 continue
             if w.tech.energy_weapon:
                 w.salvo = w.tech.bank
-            elif not w.tech.volley:
+            else:
                 w.salvo = w.mag
-            elif w.salvo <= 0:                   # (one under way is not made longer)
-                w.salvo = min(w.mag, AD.volley(self.players.get(s.id), w.tech))
             n += w.salvo > 0
         if not n:
             return say(f"Fire at will: no weapon bears on {'them' if len(locks) > 1 else 'it'}.")
@@ -4575,8 +4593,8 @@ class Sim:
         for w in s.weapons:
             if w.salvo <= 0 or w.cooldown > 0:
                 continue
-            capped = not w.tech.energy_weapon and w.tech.volley > 0
-            quick = not capped or w.salvo > 1        # (the last of a capped volley: the usual cooldown)
+            capped = not w.tech.energy_weapon and w.tech.most > 0       # (a torpedo tube)
+            quick = not capped or w.salvo > 1        # (its last round: the usual cooldown)
             if not any(A.can_engage(self, s, w, t) for t in self.locks(s)) or not self._fire(s, w, salvo=quick):
                 w.salvo = 0
                 if capped:                           # (cut short: no new one at once either)

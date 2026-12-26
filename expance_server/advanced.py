@@ -5,7 +5,7 @@ have docked far enough out (`reach`). Each gives
 * LEVELS more upgrade levels to what the branch covers, on the pilot's ship
   and on the stations they upgrade (tech.max_level's `extra`): Defense the
   shield emitters and a sensor array's Intel resist, Combat every weapon and launcher and an array's Intel;
-* Combat: more torpedoes from a tube at once, fired at will (volley);
+  (a torpedo tube's magazine: one more level a rank, tech.Launcher.most);
 * lower prices: Defense for shield emitters and their upgrades, Combat for
   rounds and weapon upgrades.
 
@@ -15,11 +15,11 @@ munition. Prices never drop to what a station pays back for the same thing
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .galaxy import ring_of
 from .ships import FRAMES, MUNITIONS, OUTER_ITEMS, OUTER_PARTS, PARTS
-from .tech import ADVANCED_RANKS, COMBAT, DEFENSE, LEVELS_PER_RANK, max_level, upgrade_cost
+from .tech import ADVANCED_RANKS, COMBAT, DEFENSE, LEVELS_PER_RANK, StatId, top_level, upgrade_cost
 
 RINGS = (3, 6)                 # the ring each rank is first sold in
 COSTS = (2, 4)                 # points
@@ -55,13 +55,32 @@ def _rank(st, branch: str) -> int:
 
 def top(st, part: int, stat: int, base: bool = False) -> int:
     """The highest level this pilot can take `stat` of a part to."""
-    return max_level(stat, base, LEVELS_PER_RANK * _rank(st, PARTS[part].tech.branch_of(stat)))
+    tech = PARTS[part].tech
+    return top_level(tech, stat, base, _rank(st, tech.branch_of(stat)))
 
 
-def volley(st, tech) -> int:
-    """The most rounds this pilot's fire at will launches from a launcher
-    (tech.Launcher.volley, 0: its magazine): more with each rank of Combat."""
-    return tech.volley + LEVELS_PER_RANK * _rank(st, COMBAT) if tech.volley else 0
+def over(part: int, stat: int, level: int, top_: int) -> int:
+    """Credits back for the levels of a stat above `top_`."""
+    return sum(upgrade_cost(PARTS[part].cost, n) for n in range(top_ + 1, level + 1))
+
+
+def trim(st, design, kept) -> tuple:
+    """A torpedo tube's magazine from before it had a limit (tech.Launcher.most)
+    comes down to this pilot's: (design, kept, credits back)."""
+    back, mag = 0, StatId.MAGAZINE
+    for s, i, part in design.parts():
+        lvl = design.level(s, i, mag)
+        if lvl and part.tech.most and lvl > (most := top(st, part.id, mag)):
+            back += over(part.id, mag, lvl, most)
+            design = design.with_level(s, i, mag, most)
+    out = []
+    for k in kept:
+        lv = dict(k.levels)
+        if lv.get(mag) and PARTS[k.part].tech.most and lv[mag] > (most := top(st, k.part, mag)):
+            back += over(k.part, mag, lv[mag], most)
+            k = replace(k, levels=tuple(sorted({**lv, mag: most}.items())))
+        out.append(k)
+    return design, tuple(out), back
 
 
 def _off(price: int, rank: int) -> int:
@@ -96,6 +115,9 @@ def opened(old: int, new: int) -> list[str]:
     from .ships import ITEMS
     got = [PARTS[p].name for p, r in OUTER_PARTS.items() if old < r <= new]
     got += [ITEMS[i].name for i, r in OUTER_ITEMS.items() if old < r <= new]
+    from .stations import ADVANCED_RING
+    if old < ADVANCED_RING <= new:
+        got.append("Advanced starbases")
     return got + [f"Advanced training {ROMAN[k + 1]}" for k, r in enumerate(RINGS) if old < r <= new]
 
 
@@ -145,4 +167,4 @@ def unlock(sim, pid: int, branch: str) -> str:
 
 
 __all__ = ["BRANCHES", "COSTS", "DISCOUNT", "RINGS", "ROMAN", "blocked", "clean", "item_price",
-           "opened", "part_price", "reached", "ring_of", "sold", "top", "unlock", "volley", "upgrade_price"]
+           "opened", "part_price", "reached", "ring_of", "sold", "over", "top", "trim", "unlock", "upgrade_price"]

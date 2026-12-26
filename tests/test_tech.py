@@ -6,6 +6,7 @@ import json
 import pytest
 
 from expance_server import actions as A
+from expance_server import advanced as AD
 from expance_server import protocol as P
 from expance_server import ships as SH
 from expance_server import sim as S
@@ -189,65 +190,65 @@ def test_fire_at_will_empties_every_weapon_bearing_on_the_target(world):
     assert len(world.rockets) >= mag
 
 
-def test_a_torpedo_tube_launches_two_at_most_at_will(world):
-    pid, s = pilot(world)
-    undock(world, pid, s)
-    v = quiet_vex(world, s, ahead(s, 4000))
-    v.hull.keel = 10 ** 6
-    s.target = v.id
-    w = weapon(s, P_.ROCKET_POD)
-    w.part = P_.TORPEDO_TUBE
-    w.tech = SH.PARTS[P_.TORPEDO_TUBE].tech.upgraded({StatId.MAGAZINE: 3})
-    w.munition, w.mag, w.reload = ItemId.TORPEDO, 4, 0
-    s.cargo.pop(ItemId.TORPEDO, None)
-    assert w.tech.mag == 4 and w.tech.volley == 2
-    assert all(len(x) <= 15 for _, x in w.tech.lines())
-
-    def burst(ticks):
-        """Fire at will ordered again and again."""
-        for _ in range(ticks):
-            s.capacitor = s.hull.stats.capacitor
-            world.action(pid, Action.FIRE_AT_WILL)
-            world.step()
-    burst(round(w.tech.cooldown * 0.8))
-    assert w.mag == 2                                          # two, whatever is asked
-    burst(round(w.tech.cooldown * 0.6))
-    assert w.mag == 0                                          # the others after its cooldown
-    # Advanced Combat: two more a rank
-    for rank, n in ((1, 4), (2, 6)):
-        world.players[pid].advanced = {"combat": rank}
-        w.tech = SH.PARTS[P_.TORPEDO_TUBE].tech.upgraded({StatId.MAGAZINE: 7})
-        w.mag, w.cooldown, w.salvo = 8, 0, 0
-        world.rockets.clear()                                  # (none hits it meanwhile)
-        v.pos, v.vel = ahead(s, 4000), s.vel
-        burst(round(w.tech.cooldown * 0.8))
-        assert w.mag == 8 - n
-    world.players[pid].advanced = {}
-    w.tech = SH.PARTS[P_.TORPEDO_TUBE].tech.upgraded({StatId.MAGAZINE: 3})
-    # cut short after one: no fresh volley at once
-    w.mag, w.cooldown, w.salvo = 4, 0, 0
-    world.action(pid, Action.FIRE_AT_WILL)
-    world.step()
-    assert w.mag == 3 and w.salvo == 1
-    s.target = 0
-    run(world, 10)
-    assert w.mag == 3 and w.salvo == 0
-    s.target = v.id
-    burst(10)
-    assert w.mag == 3
-
-
-def test_the_part_page_says_how_many_a_tube_fires(world):
+def tube_ship(level):
     slots = [[0] * n for n in SH.FRAMES[FrameId.CORVETTE].slots]
     slots[0][:2] = P_.BRIDGE, P_.TORPEDO_TUBE
     slots[1][:2] = P_.FISSION, P_.FUSION_DRIVE
-    d = SH.Design(FrameId.CORVETTE, tuple(map(tuple, slots))).with_level(0, 1, StatId.MAGAZINE, 7)
-    pid, s = pilot(world, d)
-    for rank, text in ((0, "8, fires 2"), (1, "8, fires 4"), (2, "8, fires 6")):
-        world.players[pid].advanced = {"combat": rank} if rank else {}
+    slots[5][0] = P_.CARGO_HOLD
+    return SH.Design(FrameId.CORVETTE, tuple(map(tuple, slots))).with_level(0, 1, StatId.MAGAZINE, level)
+
+
+def test_a_torpedo_tube_launches_all_it_holds_at_will(world):
+    pid, s = pilot(world, tube_ship(1))
+    undock(world, pid, s)
+    v = quiet_vex(world, s, ahead(s, 4000))
+    s.target = v.id
+    w = weapon(s, P_.TORPEDO_TUBE)
+    assert w.mag == w.tech.mag == 2
+    s.cargo.pop(w.munition, None)
+    s.capacitor = s.hull.stats.capacitor
+    world.action(pid, Action.FIRE_AT_WILL)
+    run(world, round(3 * A.SALVO_TICKS) + 1)
+    assert w.mag == 0 and len(world.rockets) == 2
+
+
+def test_a_torpedo_tubes_magazine_goes_to_two_and_one_more_a_rank(world):
+    pid, s = pilot(world, tube_ship(0))
+    st = world.players[pid]
+    for rank, n in ((0, 1), (1, 2), (2, 3)):
+        st.advanced = {"combat": rank} if rank else {}
+        for base in (False, True):
+            assert AD.top(st, P_.TORPEDO_TUBE, StatId.MAGAZINE, base) == n
         page = WS.part_msg(world, pid, WS.OP_PART, 0, 1, 0)
-        assert dict(page.lines)["Magazine"] == text
+        assert next(u.max_level for u in page.upgrades if u.stat == StatId.MAGAZINE) == n
         P.encode(page)
+    assert dict(page.lines)["Magazine"] == "1 round"
+    assert AD.top(st, P_.ROCKET_POD, StatId.MAGAZINE) == 7     # the others as ever
+
+
+def test_bigger_torpedo_magazines_are_paid_back(world):
+    old = tube_ship(3)
+    pid, s = pilot(world, old)                                 # (launched: trimmed)
+    st, cost = world.players[pid], lambda *n: sum(T.upgrade_cost(SH.PARTS[P_.TORPEDO_TUBE].cost, k) for k in n)
+    assert s.design.level(0, 1, StatId.MAGAZINE) == 1 and weapon(s, P_.TORPEDO_TUBE).tech.mag == 2
+    assert st.design_dirty and st.credits_dirty
+    # saved elsewhere, damaged: it comes back there, and with its spare rounds
+    world.action(pid, Action.FIRE_AT_WILL)
+    kept = (SH.Kept(P_.TORPEDO_TUBE, 0, ((int(StatId.MAGAZINE), 7), (int(StatId.RELOAD), 2))),)
+    saved = json.loads(json.dumps(world.ship_state(pid)))
+    saved["design"], saved["mags"] = json.loads(json.dumps(old.to_json())), [4] * len(s.weapons)
+    saved["keel"] = s.hull.max_keel * 0.5
+    world.remove_player(pid)
+    pid = world.add_player("Old", 1000, kept=kept, advanced={"combat": 1})
+    s = world.launch(pid, old, saved)
+    st = world.players[pid]
+    assert s.hull.keel == pytest.approx(s.hull.max_keel * 0.5)
+    assert s.design.level(0, 1, StatId.MAGAZINE) == 2
+    assert dict(st.kept[0].levels) == {StatId.MAGAZINE: 2, StatId.RELOAD: 2}
+    assert st.credits == 1000 + cost(3) + cost(3, 4, 5, 6, 7)
+    w = weapon(s, P_.TORPEDO_TUBE)
+    assert w.mag == 3 and s.cargo[w.munition] == 1
+    assert world._trim_magazines(s, st) == 0                   # once
 
 
 def test_fire_at_will_needs_a_hostile_lock_and_a_weapon_bearing(world):
