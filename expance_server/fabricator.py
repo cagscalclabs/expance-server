@@ -156,7 +156,7 @@ def units(sim: Sim, stn: Station) -> list:
     ship = sim.ships.get(stn.ship)
     from .stations import SITES
     return [ship.hull.module_at(*SITES[k]) if ship is not None else None
-            for k, (p, _) in enumerate(stn.modules) if p == PartId.FABRICATOR]
+            for k, entry in enumerate(stn.modules) if entry[0] == PartId.FABRICATOR]
 
 
 def step(sim: Sim, stn: Station) -> None:

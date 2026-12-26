@@ -138,6 +138,7 @@ class Battle:
     kills: int = 0
     losses: int = 0                  # pilots' ships destroyed
     ticks: int = 0                   # ticks written
+    has_station: bool = False        # a player starbase is involved
 
 
 @dataclass
@@ -225,11 +226,11 @@ class Recorder:
                 self._frame(b, sim, indexes)
 
     def _filmable(self, sim, ids) -> bool:
-        """Action by or at a pilot, and not practice."""
+        """Action by or at a pilot (or a player starbase), and not practice."""
         ships = [sim.ships.get(i) for i in ids if i]
         if any(s is not None and s.practice for s in ships):
             return False
-        return any(s is not None and s.is_player for s in ships)
+        return any(s is not None and (s.is_player or s.kind == STARBASE) for s in ships)
 
     def _action(self, sim, sx: int, sy: int, pos: V.Vec, ids, shot: bool = False,
                 hit: bool = False) -> None:
@@ -260,6 +261,8 @@ class Recorder:
             s = sim.ships.get(i) if i else None
             if s is not None and not s.destroyed and s.kind != STARBASE:
                 best.participants.add(i)
+            elif s is not None and s.kind == STARBASE:
+                best.has_station = True
 
     def _merge(self) -> None:
         """Two battles under way with a ship in common are one battle: the
@@ -372,8 +375,8 @@ class Recorder:
             nearby_bolts, nearby_rockets, nearby_effects = (
                 index.query(b.anchor, BATTLE_FIELD, centre=centre) for index in indexes[1:])
         for s in nearby_ships:
-            if s.docked is not None or s.cloaked or s.kind == STARBASE or not sim.near(b.anchor, s.sx, s.sy):
-                continue                     # (player stations: not filmed; cloaked: not to be seen)
+            if s.docked is not None or s.cloaked or not sim.near(b.anchor, s.sx, s.sy):
+                continue                     # (cloaked: not to be seen)
             r = sim.rel_to(b.anchor, s.sx, s.sy, s.pos)
             d = V.dist(r, b.centre)
             part = s.id in b.participants
@@ -449,7 +452,7 @@ class Recorder:
         self.battles.remove(b)
         length = b.last - b.start
         names = sorted(set(b.players.values()))
-        if length < BATTLE_MIN_TICKS or b.hits == 0 or not names:
+        if length < BATTLE_MIN_TICKS or b.hits == 0 or (not names and not b.has_station):
             log.info("battle %s: %.1f s, %d hits: too slight to film", b.id, seconds(length), b.hits)
             self._abandon(b)
             return
@@ -461,10 +464,18 @@ class Recorder:
         b.fh.close()
         held = b.path.with_name(f"{b.id}.held.gz")
         os.replace(b.path, held)
-        log.info("battle %s: over after %.1f s (%s; %d Vex, %d kills): offered for filming",
-                 b.id, seconds(length), ", ".join(names), len(b.foes), b.kills)
-        self.offers.append(Offer(b.id, held, set(b.players), sim.ticks + OFFER_TICKS))
-        self.notices.extend((pid, OFFER_ON_TEXT if on else OFFER_TEXT) for pid in sorted(b.players))
+        if b.has_station and not self.full():
+            final = held.with_name(f"{b.id}.rec.gz")
+            os.replace(held, final)
+            log.info("battle %s: over after %.1f s (%s; %d Vex, %d kills): auto-queued (starbase)",
+                     b.id, seconds(length), ", ".join(names) or "AI", len(b.foes), b.kills)
+            self.done(final)
+            self.notices.extend((pid, OFFER_ON_TEXT if on else OFFER_TEXT) for pid in sorted(b.players))
+        else:
+            log.info("battle %s: over after %.1f s (%s; %d Vex, %d kills): offered for filming",
+                     b.id, seconds(length), ", ".join(names), len(b.foes), b.kills)
+            self.offers.append(Offer(b.id, held, set(b.players), sim.ticks + OFFER_TICKS))
+            self.notices.extend((pid, OFFER_ON_TEXT if on else OFFER_TEXT) for pid in sorted(b.players))
 
     # ---- the pilots' choice
     def take_notices(self) -> list[tuple[int, str]]:

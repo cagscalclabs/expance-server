@@ -241,7 +241,7 @@ def test_steel_finishes_it_after_the_build_time(world, clock):
     clock.t = st.done_at + 1
     for _ in range(S.CK.TICK_RATE):
         world.step()
-    assert st.modules == [[SN.FIRST_GENERATOR, {}]]          # it comes with a generator
+    assert [m[:2] for m in st.modules] == [[SN.FIRST_GENERATOR, {}]]   # it comes with a generator
     msgs = world.drain(pid)
     sec = [m for m in msgs if isinstance(m, P.Sector)][-1]
     b = sec.bodies[-1]
@@ -357,6 +357,47 @@ def test_the_pool_pays_for_slots_modules_and_ten_levels(world, clock):
     assert st.slots == n + 1
 
 
+def test_owner_rebuilds_modules_in_better_alloys(world, clock):
+    pid, s = pilot(world)
+    out_in_space(world, s)
+    st = found(world, pid, s)
+    finish(world, clock, pid, s, st)
+    st.credits, st.steel = 1_000_000, 1_000
+    st.modules.append([PartId.LASER, {}, SH.Alloy.STEEL])
+    SN.refit(world, st)
+    dock_at(world, pid, s, st)
+    open_station(world, pid, 2)
+
+    def rebuild_row(sim, rpid, mod_k, alloy):
+        rows = PN._rows(sim, rpid)
+        return next(i for i, row in enumerate(rows) if row.act == ("rebuild", mod_k, alloy))
+
+    # no titanium plates yet: row is dim (not green)
+    r = rebuild_row(world, pid, 1, SH.Alloy.TITANIUM)
+    assert PN._rows(world, pid)[r].flags == 0
+    # give the pilot some titanium and rebuild the laser in it
+    n = SH.build_plates(PartId.LASER)
+    s.cargo[SH.ItemId.TITANIUM] = n
+    p = key(world, pid, PanelId.STATION, PanelKey.ENTER, r, 2)
+    assert st.modules[1][2] == SH.Alloy.TITANIUM
+    assert s.cargo.get(SH.ItemId.TITANIUM, 0) == 0
+    assert "titanium" in p.note
+    # hull got more HP (design alloy applied through refit)
+    ship = world.ships[st.ship]
+    m = ship.hull.module_at(*SN.SITES[1])
+    base_hp = SH.PARTS[PartId.LASER].hp
+    assert m is not None and m.max_hp > base_hp
+    # members don't see rebuild rows at all — only the owner does
+    st.members.append("Bob")
+    bob, sb = pilot(world, "Bob")
+    out_in_space(world, sb)
+    dock_at(world, bob, sb, st)
+    open_station(world, bob, 2)
+    bob_rows = PN._rows(world, bob)
+    assert not any(isinstance(row.act, tuple) and len(row.act) > 0 and row.act[0] == "rebuild" for row in bob_rows)
+    assert st.modules[1][2] == SH.Alloy.TITANIUM
+
+
 def test_members_upgrade_but_only_the_owner_takes_away(world, clock):
     pid, s = pilot(world)
     out_in_space(world, s)
@@ -466,7 +507,7 @@ def test_stations_are_saved_and_come_back(tmp_path, clock):
     again = S.Sim(Galaxy(7470), stations=SN.StationBook(path, clock))
     (st2,) = again.book.stations.values()
     assert (st2.name, st2.credits, st2.members) == ("Kestrel", 1234, ["Bob"])
-    assert st2.modules[1] == [PartId.LASER, {T.StatId.DAMAGE: 4}]
+    assert st2.modules[1][:2] == [PartId.LASER, {T.StatId.DAMAGE: 4}]
     o2 = again.ships[st2.ship]
     assert o2.kind == ContactKind.STARBASE
     assert o2.hull.keel == pytest.approx(o2.hull.max_keel * 0.5, rel=1e-3)
@@ -481,7 +522,7 @@ def test_a_bad_station_file_is_survived(tmp_path):
         {"id": "two"}, "junk"]}))
     book = SN.StationBook(path)
     (st,) = book.stations.values()
-    assert st.modules == [[PartId.LASER, {}]] and st.slots == SN.STATION_MAX_SLOTS
+    assert [m[:2] for m in st.modules] == [[PartId.LASER, {}]] and st.slots == SN.STATION_MAX_SLOTS
     assert book.next_id == 5
 
 

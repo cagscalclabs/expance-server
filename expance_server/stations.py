@@ -54,8 +54,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .clock import TICK_RATE
-from .ships import (FRAMES, ITEMS, LAUNCHERS, MUNITIONS, PARTS, WEAPON_PARTS, Design, FrameId, GENERATORS, ItemCat, ItemId, PartId,
-                    build_plates)
+from .ships import (ALLOYS, FRAMES, ITEMS, LAUNCHERS, MUNITIONS, PARTS, WEAPON_PARTS, Alloy, Design,
+                    FrameId, GENERATORS, ItemCat, ItemId, PartId, build_plates)
 from . import advanced as AD
 from . import cloak as CL
 from . import fabricator as FB
@@ -199,7 +199,7 @@ class Station:
         return max(0, STATION_STEEL - self.built)
 
     def generators(self) -> int:
-        return sum(1 for p, _ in self.modules if p in GENERATORS)
+        return sum(1 for m in self.modules if m[0] in GENERATORS)
 
     def slot_price(self) -> tuple[int, int]:
         """(cr, steel) for the next slot."""
@@ -211,30 +211,51 @@ class Station:
         cr, steel = STATION_COST, STATION_STEEL
         for k in range(1, self.slots - STATION_SLOTS + 1):
             cr, steel = cr + SLOT_COST * k, steel + SLOT_STEEL * k
-        for part, levels in self.modules:
+        for i, entry in enumerate(self.modules):
+            part, levels = entry[0], entry[1]
             c, s = module_price(part)
             cr, steel = cr + c, steel + s
             cr += sum(upgrade_cost(PARTS[part].cost, n) for lvl in levels.values() for n in range(1, lvl + 1))
+            alloy = self.module_alloy(i)
+            if alloy:
+                cr += build_plates(part) * ITEMS[ALLOYS[alloy].item].price
         return cr, steel
 
     def move_price(self) -> tuple[int, int]:
         cr, steel = self.worth()
         return math.ceil(cr * MOVE_SHARE), math.ceil(steel * MOVE_SHARE)
 
+    def module_alloy(self, k: int) -> int:
+        """The alloy of the k-th module (Alloy.STEEL if not set)."""
+        m = self.modules[k]
+        return int(m[2]) if len(m) > 2 and int(m[2]) in ALLOYS else Alloy.STEEL
+
     def design(self) -> Design:
         """Its frame with the control hub and its modules (upgrades as mods)."""
         f = FRAMES[FrameId.STARBASE]
         rows = [[0] * n for n in f.slots]
+        alloy_rows = [[0] * n for n in f.slots]
         rows[0][0] = PartId.BRIDGE
         mods = []
-        for k, (part, levels) in enumerate(self.modules[:len(SITES)]):
+        any_alloy = False
+        for k, entry in enumerate(self.modules[:len(SITES)]):
+            part, levels = entry[0], entry[1]
+            alloy = self.module_alloy(k)
             s, i = SITES[k]
             rows[s][i] = part
+            alloy_rows[s][i] = alloy
+            if alloy:
+                any_alloy = True
             for stat, lvl in levels.items():
                 if lvl > 0:
                     mods.append((s, i, int(stat), int(lvl)))
-        return Design(FrameId.STARBASE, tuple(tuple(r) for r in rows),
-                      mods=tuple(sorted(mods)) or None)
+        d = Design(FrameId.STARBASE, tuple(tuple(r) for r in rows),
+                   mods=tuple(sorted(mods)) or None)
+        if any_alloy:
+            alloys = tuple(tuple(r) for r in alloy_rows)
+            d = Design(FrameId.STARBASE, d.slots, mods=d.mods,
+                       alloys=alloys)
+        return d
 
     # ---- rules (each raises StationError, or changes the record)
     def give(self, credits: int = 0, steel: int = 0) -> None:
@@ -256,13 +277,13 @@ class Station:
             raise StationError("No free slot: buy one first.")
         cr, st = module_price(part)
         self._charge(cr, st)
-        self.modules.append([int(part), {}])
+        self.modules.append([int(part), {}, Alloy.STEEL])
         if part == PartId.FABRICATOR:
             self.fabs.append(FB.blank())
         return f"Fitted a {PARTS[part].name.lower()}: {cr:,} cr, {st} steel."
 
     def detach(self, k: int) -> str:
-        part, levels = self._module(k)
+        part, levels, *_ = self._module(k)
         if part in GENERATORS and self.generators() <= 1:
             raise StationError("A station needs a generator.")
         back = int(PARTS[part].cost * DETACH_REFUND) + sum(
@@ -276,12 +297,12 @@ class Station:
 
     def fab_index(self, k: int) -> int:
         """Which of `fabs` module k is."""
-        return sum(1 for p, _ in self.modules[:k] if p == PartId.FABRICATOR)
+        return sum(1 for m in self.modules[:k] if m[0] == PartId.FABRICATOR)
 
     def upgrade(self, k: int, stat: int, by=None) -> str:
         """`by`: the pilot (PlayerState) ordering it: what they have
         unlocked counts (advanced.py)."""
-        part, levels = self._module(k)
+        part, levels, *_ = self._module(k)
         if stat not in upgrades_of(part):
             raise StationError("That does not upgrade.")
         lvl = levels.get(stat, 0) + 1
@@ -293,7 +314,7 @@ class Station:
         return f"Level {lvl}: {cr:,} cr."
 
     def downgrade(self, k: int, stat: int) -> str:
-        part, levels = self._module(k)
+        part, levels, *_ = self._module(k)
         lvl = levels.get(stat, 0)
         if lvl <= 0:
             raise StationError("Not upgraded.")
@@ -304,6 +325,26 @@ class Station:
             levels[stat] = lvl - 1
         self.credits += back
         return f"Down to level {lvl - 1}: {back:,} cr back."
+
+    def rebuild_module(self, k: int, alloy: int, cargo: dict) -> str:
+        """Rebuild module k in a better alloy; plates come from `cargo` (pilot's hold)."""
+        if self.faction:
+            raise StationError("Only player starbases can be rebuilt in a better alloy.")
+        part, *_ = self._module(k)
+        have = self.module_alloy(k)
+        if alloy not in ALLOYS:
+            raise StationError("Unknown alloy.")
+        if alloy <= have:
+            raise StationError(f"Already {ALLOYS[have].name.lower()} or better.")
+        item = ALLOYS[alloy].item
+        n = build_plates(part)
+        if cargo.get(item, 0) < n:
+            raise StationError(f"Needs {n} {ALLOYS[alloy].name.lower()} plates in the hold.")
+        cargo[item] -= n
+        if not cargo[item]:
+            del cargo[item]
+        self.modules[k] = [part, self.modules[k][1], alloy]
+        return f"Rebuilt in {ALLOYS[alloy].name.lower()}: {n} plates."
 
     def add_member(self, name: str) -> str:
         name = name.strip()
@@ -398,7 +439,9 @@ class Station:
                 "pos": [round(x, 1) for x in self.pos], "credits": self.credits,
                 "built": self.built, "done_at": self.done_at, "steel": self.steel,
                 "slots": self.slots, "founded": self.founded,
-                "modules": [[p, {str(k): v for k, v in lv.items()}] for p, lv in self.modules],
+                "modules": [[m[0], {str(k): v for k, v in m[1].items()},
+                             *([] if len(m) < 3 or not m[2] else [m[2]])]
+                            for m in self.modules],
                 "members": list(self.members), "hull": self.hull, "budget": self.budget,
                 "restock_at": self.restock_at,
                 "stock": {str(k): v for k, v in self.stock.items() if v > 0},
@@ -421,7 +464,10 @@ class Station:
         if len(pos) != 3:
             raise ValueError("bad pos")
         mods = []
-        for p, lv in d.get("modules") or ():
+        for entry in d.get("modules") or ():
+            if not isinstance(entry, list) or len(entry) < 2:
+                continue
+            p, lv = entry[0], entry[1]
             p = whole(p)
             if p not in STATION_PARTS or not isinstance(lv, dict):
                 continue
@@ -431,7 +477,10 @@ class Station:
                 if stat in upgrades_of(p) and isinstance(v, int) \
                         and 1 <= v <= level_limit(PARTS[p].tech, stat, base=True):
                     levels[stat] = v
-            mods.append([p, levels])
+            raw_alloy = entry[2] if len(entry) > 2 else 0
+            alloy = int(raw_alloy) if isinstance(raw_alloy, int) and not isinstance(raw_alloy, bool) \
+                and raw_alloy in ALLOYS else Alloy.STEEL
+            mods.append([p, levels, alloy])
         members = [m for m in d.get("members") or () if isinstance(m, str)
                    and 0 < len(m) <= CALLSIGN_MAX][:MAX_MEMBERS]
         name, owner = str(d["name"])[:NAME_MAX], str(d["owner"])[:CALLSIGN_MAX]
@@ -454,7 +503,7 @@ class Station:
         kit = [p for p in kit if p in STATION_PARTS][:slots - 1] if isinstance(kit, list) else None
         raw = d.get("fabs")
         raw = raw if isinstance(raw, list) else []
-        n = sum(1 for p, _ in mods[:slots] if p == PartId.FABRICATOR)
+        n = sum(1 for m in mods[:slots] if m[0] == PartId.FABRICATOR)
         fabs = [FB.clean(raw[i] if i < len(raw) else None) for i in range(n)]
         return cls(whole(d["id"], 1), name, owner, whole(sx, 0, 255), whole(sy, 0, 255), pos,
                    whole(d.get("credits", 0)), min(STATION_STEEL, whole(d.get("built", 0))),
@@ -721,16 +770,16 @@ def needs(sim, st: Station, k: int, stat: int | None = None) -> bool:
     """Does the place it stands in call for module k (or for its last level of `stat`)?"""
     if not 0 <= k < len(st.modules) or st.faction:
         return False
-    part, levels = st.modules[k]
+    part, levels = st.modules[k][0], st.modules[k][1]
     if part == PartId.RADIATOR:
         def cooling(mods) -> float:
-            return sum(PARTS[p].tech.upgraded(lv).cooling for p, lv in mods if p == PartId.RADIATOR)
+            return sum(PARTS[m[0]].tech.upgraded(m[1]).cooling for m in mods if m[0] == PartId.RADIATOR)
         less = [] if stat is None else [[part, {**levels, stat: max(0, levels.get(stat, 0) - 1)}]]
         heat = starlight(sim, st.sx, st.sy, st.pos)
         return heat > 0 and not cooled(heat, cooling(st.modules[:k] + less + st.modules[k + 1:]))
     if stat is not None:
         return False
-    return sum(1 for p, _ in st.modules if p == part) <= site_needs(sim, st.sx, st.sy, st.pos).get(part, 0)
+    return sum(1 for m in st.modules if m[0] == part) <= site_needs(sim, st.sx, st.sy, st.pos).get(part, 0)
 
 
 # ---- in the sim (a station is a Ship of kind STARBASE; these take the Sim) ----------
@@ -1242,11 +1291,11 @@ def short_of(sim, st: Station, sx: int, sy: int, pos) -> str:
     """What a finished station lacks to stand at `pos` ("" if nothing)."""
     want = site_needs(sim, sx, sy, pos)
     heat = starlight(sim, sx, sy, pos)
-    cooling = sum(PARTS[p].tech.upgraded(lv).cooling for p, lv in st.modules if p == PartId.RADIATOR)
+    cooling = sum(PARTS[m[0]].tech.upgraded(m[1]).cooling for m in st.modules if m[0] == PartId.RADIATOR)
     if PartId.RADIATOR in want and cooled(heat, cooling):
         del want[PartId.RADIATOR]                # (fewer, but better ones, will do)
     for part, n in want.items():
-        got = sum(1 for p, _ in st.modules if p == part)
+        got = sum(1 for m in st.modules if m[0] == part)
         if got < n or part == PartId.RADIATOR:
             return f"It needs {max(n, got + 1)} {PARTS[part].name.lower()}s there, has {got}."
     return ""
@@ -1324,10 +1373,10 @@ def tick(sim) -> None:
         if st.done_at and now >= st.done_at and not st.opened:
             st.opened = True
             if not st.modules:
-                st.modules.append([int(FIRST_GENERATOR), {}])
+                st.modules.append([int(FIRST_GENERATOR), {}, Alloy.STEEL])
                 if st.kit is None:                   # (founded before a site had one)
                     fit_kit(st, site_needs(sim, st.sx, st.sy, st.pos))
-                st.modules += [[p, {}] for p in st.kit]       # (paid for with it)
+                st.modules += [[p, {}, Alloy.STEEL] for p in st.kit]       # (paid for with it)
                 refit(sim, st)
                 sim.book.dirty = True
                 for pid, p in sim.players.items():

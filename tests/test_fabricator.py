@@ -317,7 +317,7 @@ def test_its_orders_survive_a_restart_and_go_with_it(world, clock):
     raw = json.loads(json.dumps(st.to_json()))
     raw["fabs"] = [{"make": 999, "keep": -4, "left": "x", "carry": {"4": 77}}]
     assert SN.Station.from_json(raw).fabs == [FB.blank(), FB.blank()]
-    first = next(k for k, (part, _) in enumerate(st.modules) if part == Pt.FABRICATOR)
+    first = next(k for k, entry in enumerate(st.modules) if entry[0] == Pt.FABRICATOR)
     st.detach(first)                                                        # the other one keeps its orders
     assert len(st.fabs) == 1 and st.fabs[0]["make"] == I.DART
 

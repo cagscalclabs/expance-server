@@ -93,6 +93,9 @@ class Drill:
     rows: list[tuple[int, str]] = field(default_factory=list)     # how it stands: (flags, cells)
     head: str = ""
     fallen: bool = False
+    wave_hull: list[float] = field(default_factory=list)   # module hp at wave start
+    wave_secs: list[float] = field(default_factory=list)   # section structure at wave start
+    wave_keel: float = 0.0                                 # keel at wave start
 
 
 class Drills:
@@ -138,12 +141,30 @@ class Drills:
         return "Here they come."
 
     def next(self, d: Drill) -> None:
+        o = self.sim.ships[d.st.ship]
+        h = o.hull
+        for k, m in enumerate(h.modules):
+            if k < len(d.wave_hull):
+                dmg = d.wave_hull[k] - m.hp
+                if dmg > 0:
+                    m.hp = min(m.max_hp, m.hp + dmg * 0.5)
+        for k, sec in enumerate(h.sections):
+            if k < len(d.wave_secs):
+                dmg = d.wave_secs[k] - sec.structure
+                if dmg > 0:
+                    sec.structure = min(sec.max_structure, sec.structure + dmg * 0.5)
+        keel_dmg = d.wave_keel - h.keel
+        if keel_dmg > 0:
+            h.keel = min(h.max_keel, h.keel + keel_dmg * 0.5)
         d.wave += 1
         self._send_wave(d)
 
     def _send_wave(self, d: Drill) -> None:
         sim, w = self.sim, WAVES[d.wave]
         o = sim.ships[d.st.ship]
+        d.wave_hull = [m.hp for m in o.hull.modules]
+        d.wave_secs = [sec.structure for sec in o.hull.sections]
+        d.wave_keel = o.hull.keel
         rng = sim.rng
         way = V.norm((rng.uniform(-1, 1), rng.uniform(-1, 1), rng.uniform(-0.4, 0.4)), (1.0, 0.0, 0.0))
         down = V.norm(sim.gravity(o)[0])
@@ -331,7 +352,7 @@ class Drills:
         """(flags, cells, what ENTER does, about it)"""
         if d.state == REPORT:
             top = [(P.PANEL_ROW_GOOD, f"Next wave: {WAVES[d.wave + 1].text}", "next",
-                    "[enter] when you are ready.|Damage stays until the test ends."),
+                    "[enter] when you are ready.|Half this wave's damage heals first."),
                    (0, "End the test", "end", "The station goes back to how it was|before it.")]
             return top + [(P.PANEL_ROW_HEAD, f"{d.st.name} now", "", "")] + [
                 (f, c, "", "") for f, c in d.rows]

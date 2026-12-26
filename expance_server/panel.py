@@ -53,7 +53,8 @@ from . import protocol as P
 from . import stations as SN
 from . import treaty as TY
 from .protocol import PanelId, PanelKey, UiClass, UiSub, UiKey, UiMask, UI_F_SEL, UI_F_REFIT
-from .ships import (BASE_PARTS, BLUEPRINT_PAY, ITEMS, MODULE_ITEM, OUTER_ITEMS, PARTS, PartId, PRACTICE_ITEM, STATION_MODULES, ItemCat, ItemId, buildable,
+from .ships import (ALLOYS, BASE_PARTS, BLUEPRINT_PAY, ITEMS, MODULE_ITEM, OUTER_ITEMS, PARTS, PartId,
+                    PRACTICE_ITEM, STATION_MODULES, ItemCat, ItemId, build_plates, buildable,
                     cargo_kg, fit_module)
 from .store import POINTS
 from .tech import STATS
@@ -734,11 +735,14 @@ def _rows_station(sim, pid, s, ui) -> list[Row]:
                         f"[enter]: one more module slot for|{_fmt(cr)} cr and {steel} steel plates."))
     rows.append(Row(HEAD, f"Modules {len(stn.modules)}/{stn.slots}"))
     ship = sim.ships.get(stn.ship)
-    for k, (part, levels) in enumerate(stn.modules):
+    s = sim.ships.get(pid)
+    for k, entry in enumerate(stn.modules):
+        part, levels = entry[0], entry[1]
+        alloy = stn.module_alloy(k)
         pt = PARTS[part]
         m = ship.hull.module_at(*SN.SITES[k]) if ship is not None and k < len(SN.SITES) else None
         hp = f"{round(100 * m.hp / m.max_hp)}%" if m is not None and m.max_hp else ""
-        rows.append(Row(0, f"{pt.name}|{hp}|", ("module", k),
+        rows.append(Row(0, f"{pt.name}|{hp}|{ALLOYS[alloy].name}", ("module", k),
                         f"{pt.blurb}|" + ("[del] detaches it." if owner else "Upgrade its stats below.")))
         for stat in SN.upgrades_of(part):
             lvl = levels.get(stat, 0)
@@ -748,6 +752,17 @@ def _rows_station(sim, pid, s, ui) -> list[Row]:
                             ("stat", k, stat),
                             "[+] upgrades it from the pool." + ("|[-] takes a level off (half back)."
                                                                if owner else "")))
+        if owner and not stn.faction:
+            for a, spec in ALLOYS.items():
+                if a <= alloy:
+                    continue
+                n = build_plates(part)
+                have = s.cargo.get(spec.item, 0) if s is not None else 0
+                rows.append(Row(GOOD if have >= n else 0,
+                                f"  Rebuild {spec.name.lower()}|{n} pl.|in hold: {have}",
+                                ("rebuild", k, a),
+                                f"[enter]: rebuild in {spec.name.lower()}.|"
+                                f"{n} {spec.name.lower()} plates from your hold."))
         if part == PartId.FABRICATOR:
             rows += _rows_fab(stn, stn.fab_index(k), owner)
     if len(stn.modules) < stn.slots:
@@ -1033,6 +1048,13 @@ def _keys_station(sim, pid, s, st, ui, row, key, text) -> str:
                 f["keep"] = max(1, min(FB.KEEP_MAX, k))
             f["why"] = ""
             return _changed(sim, stn, "", refit=False)
+        if act[0] == "rebuild" and key == PanelKey.ENTER:
+            if not owner:
+                return "!Only the owner rebuilds modules."
+            s = sim.ships.get(pid)
+            if s is None:
+                return "!Not in a ship."
+            return _changed(sim, stn, stn.rebuild_module(act[1], act[2], s.cargo))
         if act[0] == "module" and key == PanelKey.DEL:
             if not owner:
                 return "!Only the owner detaches modules."
