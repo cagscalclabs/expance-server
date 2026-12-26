@@ -1117,8 +1117,8 @@ def test_nothing_to_dock_with_or_orbit(world):
     world.action(pid, Action.DOCK_ORBIT)
     assert s.orbit is None and s.docked is None
     # nothing to dock with: the station screen for space (found one here)
-    (p,) = [m for m in world.drain(pid) if isinstance(m, P.Panel)]
-    assert p.panel == P.PanelId.SPACE and p.flags & P.PANEL_SHOW
+    (p,) = [m for m in world.drain(pid) if isinstance(m, P.Ui)]
+    assert p.class_ == P.UiClass.DOCK and p.sub == P.UiSub.SPACE
 
 
 def test_orbit_needs_sublight(world):

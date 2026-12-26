@@ -2,7 +2,7 @@
 never reaches the chat. Its answer goes to that pilot alone. They work from the
 PDA too (pda.py), where Remote stands in for the pilot's game session.
 
-Everyone has /help, /id, /who, /msg and /spar. The rest are for admins: the accounts
+Everyone has /help, /id, /who, /msg (/m), /r (/reply) and /spar. The rest are for admins: the accounts
 listed in --admins (EXPANCE_ADMINS), by account id, which /id tells. A server
 without sign-in has no admins, for there anyone can play under any callsign.
 COMMANDS (below) is the list; README.md describes them.
@@ -49,6 +49,9 @@ COMMANDS: dict[str, tuple[str, bool]] = {
     "id": ("/id", False),
     "who": ("/who", False),
     "msg": ("/msg NAME TEXT", False),
+    "m": ("/m NAME TEXT", False),
+    "r": ("/r TEXT", False),
+    "reply": ("/reply TEXT", False),
     "spar": ("/spar NAME|accept|reject", False),
     "say": ("/say TEXT", True),
     "kick": ("/kick NAME [TIME]", True),
@@ -351,7 +354,9 @@ class Commands:
                 if srv.oidc is not None:
                     there = srv.private(s.key, key, text)
                     return f"To {other}{'' if there else ' (away: kept for them)'}: {text}"
-                self.online(key).send(P.Chat(0, s.name, (PM_MARK + text)[:P.MAX_CHAT]))
+                recip = self.online(key)
+                recip.send(P.Chat(0, s.name, (PM_MARK + text)[:P.MAX_CHAT]))
+                recip.last_pm_from = s.name
                 log.info("private message %s to %s", s.name, other)
                 return f"To {other}: {text}"
         else:
@@ -359,6 +364,19 @@ class Commands:
                 return ("Nobody of that callsign is online." if srv.oidc is None
                         else "Nobody has that callsign.")
         return f"Usage: {usage}"
+
+    def do_m(self, s: Session, args: str, usage: str) -> str:
+        return self.do_msg(s, args, "/msg NAME TEXT")
+
+    def do_r(self, s: Session, args: str, usage: str) -> str:
+        return self.do_reply(s, args, usage)
+
+    def do_reply(self, s: Session, args: str, usage: str) -> str:
+        if not s.last_pm_from:
+            return "No message to reply to."
+        if not args:
+            return f"Usage: {usage}"
+        return self.do_msg(s, f"{s.last_pm_from} {args}", "/msg NAME TEXT")
 
     def do_spar(self, s: Session, args: str, usage: str) -> str:
         """A dogfight that costs nothing (spar.py)."""

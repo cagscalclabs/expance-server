@@ -56,8 +56,8 @@ def treaty(sim, s):
     run(sim, 40)
     sim.action(s.id, Action.DOCK_ORBIT)
     msgs = sim.drain(s.id)
-    p = [m for m in msgs if isinstance(m, P.Panel)][-1]
-    assert p.flags & P.PANEL_SHOW and p.title == sim.treaties.talks[s.id].boss.name
+    p = [m for m in msgs if isinstance(m, P.Ui)][-1]
+    assert p.title == sim.treaties.talks[s.id].boss.name
     said = texts(msgs)
     p = key(sim, s, PanelKey.ENTER, row_of(p, TY.OFFER))
     while "Go on" in p.rows[-1].cells:
@@ -142,7 +142,7 @@ def test_leaving_and_refusing_cost_nothing(sim):
     b = comer(sim, "Bee", sector=relic_sector(SEED))
     run(sim, 40)
     sim.action(b.id, Action.DOCK_ORBIT)
-    p = [m for m in sim.drain(b.id) if isinstance(m, P.Panel)][-1]
+    p = [m for m in sim.drain(b.id) if isinstance(m, P.Ui)][-1]
     assert "channel is closed" in key(sim, b, PanelKey.ENTER, row_of(p, "Not now")).rows[0].cells
     assert sim.players[b.id].points["diplomacy"] == 1 and not sim.players[b.id].treaties
 

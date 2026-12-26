@@ -2427,10 +2427,12 @@ class Sim:
         if st is not None:
             st.outbox.append(msg)
 
-    def announce(self, text: str, kind: str) -> None:
+    def announce(self, text: str, kind: str, exclude: int | None = None) -> None:
         """What every pilot should know: an ALERT to those who are on, and the
-        news (news.py) for the rest."""
+        news (news.py) for the rest. exclude: skip that pid's in-game alert."""
         for pid in self.players:
+            if pid == exclude:
+                continue
             for line in lines(text):
                 self.send(pid, P.Msg(Channel.ALERT, line))
         self.news.post(text, kind)
@@ -4955,8 +4957,8 @@ class Sim:
     def panel_ui(self, pid: int) -> PN.UiState:
         return PN._ui(self, pid)
 
-    def panel_op(self, pid: int, msg: P.PanelOp) -> P.Panel | None:
-        """A key on a PANEL screen (panel.py), answered with PANEL."""
+    def panel_op(self, pid: int, msg: P.PanelOp | P.UiAck) -> P.Ui | None:
+        """A key on a UI screen (panel.py), answered with UI."""
         if pid not in self.players:
             return None
         return PN.op(self, pid, msg)

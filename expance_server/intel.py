@@ -96,7 +96,7 @@ class Intel:
             ui = PN._ui(sim, pid)
             ui.panel, ui.tab, ui.sel = P.PanelId.INTEL, 0, 0
             self.open[pid] = t.id
-            return PN.build(sim, pid, flags=P.PANEL_SHOW)
+            return PN.build(sim, pid)
         elif s.docked is not None:
             self._say(pid, "Scan: not while docked.")
         elif s.eff(P.System.SENSORS) <= 0:

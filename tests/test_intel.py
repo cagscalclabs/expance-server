@@ -58,7 +58,7 @@ def test_a_scan_that_works_then_the_screen():
     got, said = math_key(sim, pid)
     assert got is None and "[math] shows it" in said[0] and pid not in v.hostile
     got, said = math_key(sim, pid)
-    assert got.panel == PanelId.INTEL and got.flags & P.PANEL_SHOW and not said
+    assert got.class_ == P.UiClass.SENSORS and got.sub == P.UiSub.SCAN and not said
     assert got.title == f"Scan: {v.name}"
     text = "\n".join(c for _, c, _ in IN.rows(v))
     for sec, _, part in v.design.parts():
@@ -122,12 +122,12 @@ def test_the_screen_follows_the_ship_and_fits():
     gun = next(m for m in v.hull.modules if m.part == Pt.LASER)
     gun.hp, v.hull.modules[-1].scrambled = 0.0, 5.0
     sim.intel.step()
-    msg = next(m for m in sim.drain(pid) if isinstance(m, P.Panel))
-    assert not msg.flags & P.PANEL_SHOW and any("destroyed" in r.cells for r in msg.rows)
+    msg = next(m for m in sim.drain(pid) if isinstance(m, P.Ui))
+    assert any("destroyed" in r.cells for r in msg.rows)
     assert any("scrambled" in c for _, c, _ in IN.rows(v))
     sim.discard(v.id)
     sim.intel.step()
-    assert "lost" in next(m for m in sim.drain(pid) if isinstance(m, P.Panel)).rows[0].cells
+    assert "lost" in next(m for m in sim.drain(pid) if isinstance(m, P.Ui)).rows[0].cells
     for d in [t.design for t in SH.TEMPLATES] + [SH.VEX_CORONA_DESIGN, SH.CUSTODIAN_DESIGN]:
         v.design, v.hull = d, hull_of(d)
         sim._arm(v)

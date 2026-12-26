@@ -555,8 +555,8 @@ def test_an_open_screen_keeps_up():
     take(sim, pid, "race")
     key(sim, pid, PanelKey.OPEN)
     second(sim, 5)
-    got = [m for m in sim.drain(pid) if isinstance(m, P.Panel)]
-    assert 1 <= len(got) <= 3 and not any(m.flags & P.PANEL_SHOW for m in got)
+    got = [m for m in sim.drain(pid) if isinstance(m, P.Ui)]
+    assert 1 <= len(got) <= 3
     key(sim, pid, PanelKey.CLOSE)
     second(sim, 5)
-    assert not [m for m in sim.drain(pid) if isinstance(m, P.Panel)]
+    assert not [m for m in sim.drain(pid) if isinstance(m, P.Ui)]

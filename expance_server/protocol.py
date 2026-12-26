@@ -18,7 +18,7 @@ from . import clock
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 30
+PROTO_MINOR = 31
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = clock.TICK_RATE   # ticks (and VIEWs) a second
@@ -96,6 +96,7 @@ class MsgType(IntEnum):
     SYSTEMS_OP = 0x19
     CHAT_SEND = 0x1A
     PANEL_OP = 0x1B
+    UI_ACK = 0x1C
     DESIGN = 0x20
     ASSET = 0x21
     ASSET_MANIFEST = 0x22
@@ -127,6 +128,7 @@ class MsgType(IntEnum):
     PART = 0xA7
     PANEL = 0xA8
     HINT = 0xA9
+    UI = 0xAA
 
 
 class RejectReason(IntEnum):
@@ -1852,6 +1854,18 @@ class Panel(Message):
         m.detail, m.note, m.keys = r.str(), r.str(), r.str()
         return m
 
+    def to_ui(self, class_: int, sub: int, keymask: int = 0) -> "Ui":
+        """Convert to a Ui message for the wire (1.31+). Strips PANEL_SHOW."""
+        ui_flags = 0
+        if self.flags & PANEL_SEL:   ui_flags |= UI_F_SEL
+        if self.flags & PANEL_REFIT: ui_flags |= UI_F_REFIT
+        return Ui(class_=class_, sub=sub, tab=self.tab, tabs=list(self.tabs),
+                  sel=self.sel, flags=ui_flags, keymask=keymask,
+                  title=self.title, corner=self.corner, info=self.info,
+                  cols=list(self.cols), heads=self.heads, total=self.total,
+                  first=self.first, rows=list(self.rows), detail=self.detail,
+                  note=self.note, keys=self.keys)
+
 
 @dataclass
 class PanelOp(Message):
@@ -1869,6 +1883,158 @@ class PanelOp(Message):
     @classmethod
     def read(cls, r):
         return cls(r.u8(), r.u8(), r.u8(), r.u8(), r.str())
+
+
+# ---- UI: unified screen protocol (1.31) ------------------------------------------
+# MSG_UI replaces MSG_PANEL; MSG_UI_ACK replaces MSG_PANEL_OP.
+# Unknown class or sub: the calculator logs "Unknown screen [class.sub]" and shows
+# only CLEAR — adding a new screen never breaks an old client.
+
+class UiClass(IntEnum):
+    DOCK    = 1   # station / waypoint / planet menus
+    CARGO   = 2   # hold, blueprints, points
+    SENSORS = 3   # scan result
+    POWER   = 4   # power management (nav-only: data via MSG_POWER)
+    SYSTEMS = 5   # parts and repair (nav-only: data via MSG_SYSTEMS)
+    MAP     = 6   # sector chart / galaxy (nav-only)
+
+
+class UiSub(IntEnum):
+    # UiClass.DOCK
+    WAYPOINT = 1   # NPC waypoint station: Buy | Sell | Store | Refit
+    STATION  = 2   # player station: Store | Refit | [Buy] | Station
+    SPACE    = 3   # [y=] in space: found station / build site
+    # UiClass.CARGO
+    HOLD     = 1   # Systems + Cargo tabs
+    MISSIONS = 2   # Sector + Tactical + Missions tabs
+    # UiClass.SENSORS
+    SCAN     = 1   # locked ship, once read: shields and modules
+    # UiClass.POWER / SYSTEMS / MAP
+    OVERVIEW = 1
+    PART_STAT = 2  # UiClass.SYSTEMS: one part's stat view
+    GALAXY   = 2   # UiClass.MAP: galaxy grid
+
+
+class UiKey(IntEnum):
+    """Action codes sent in MSG_UI_ACK (same values as PanelKey for compat)."""
+    OPEN   = 0
+    SELECT = 1
+    TAB    = 2
+    ADD    = 3
+    SUB    = 4
+    ENTER  = 5
+    DEL    = 6
+    SECOND = 7
+    TEXT   = 8
+    CLOSE  = 9
+
+
+class UiMask(IntEnum):
+    """Bitmask in MSG_UI: which keys the client may send back."""
+    SELECT = 0x01
+    TAB    = 0x02
+    ADD    = 0x04
+    SUB    = 0x08
+    ENTER  = 0x10
+    DEL    = 0x20
+    SECOND = 0x40
+    TYPE   = 0x80
+
+
+UI_F_SEL   = 0x01   # UI flags: jump to row `sel`
+UI_F_REFIT = 0x02   # open the shipyard on ENTER
+
+
+@dataclass
+class Ui(Message):
+    """UI (0xAA): a screen the server lays out (1.31). Replaces PANEL."""
+    TYPE: ClassVar[int] = MsgType.UI
+    class_: int = UiClass.DOCK
+    sub: int = UiSub.WAYPOINT
+    tab: int = 0
+    tabs: list[str] = field(default_factory=list)
+    sel: int = 0
+    flags: int = 0
+    keymask: int = 0
+    title: str = ""
+    corner: str = ""
+    info: str = ""
+    cols: list[int] = field(default_factory=list)
+    heads: str = ""
+    total: int = 0
+    first: int = 0
+    rows: list[PanelRow] = field(default_factory=list)
+    detail: str = ""
+    note: str = ""
+    keys: str = ""
+
+    def write(self, w):
+        w.u8(self.class_).u8(self.sub).u8(self.tab)
+        tabs = self.tabs[:MAX_PANEL_TABS]
+        w.u8(len(tabs))
+        for t in tabs:
+            w.str(t[:10])
+        w.u8(self.sel).u8(self.flags).u8(self.keymask)
+        w.str(self.title[:26]).str(self.corner[:18]).str(self.info[:52])
+        cols = self.cols[:MAX_PANEL_COLS]
+        w.u8(len(cols))
+        for c in cols:
+            w.u8(c)
+        w.str(self.heads[:52])
+        tail = Writer()
+        tail.str(self.detail[:104]).str(self.note[:52]).str(self.keys[:120])
+        room = MAX_FRAME - 1 - len(w.buf) - 3 - len(tail.buf)
+        rows = []
+        for r in self.rows[:MAX_PANEL_ROWS]:
+            n = 2 + len(r.cells[:PANEL_CELL])
+            if n > room:
+                break
+            rows.append(r)
+            room -= n
+        w.u8(self.total).u8(self.first).u8(len(rows))
+        for r in rows:
+            w.u8(r.flags).str(r.cells[:PANEL_CELL])
+        w.buf += tail.buf
+
+    @classmethod
+    def read(cls, r):
+        m = cls(r.u8(), r.u8(), r.u8())
+        n = r.u8()
+        if n > MAX_PANEL_TABS:
+            raise ProtocolError("UI: too many tabs")
+        m.tabs = [r.str() for _ in range(n)]
+        m.sel, m.flags, m.keymask = r.u8(), r.u8(), r.u8()
+        m.title, m.corner, m.info = r.str(), r.str(), r.str()
+        n = r.u8()
+        if n > MAX_PANEL_COLS:
+            raise ProtocolError("UI: too many cols")
+        m.cols = [r.u8() for _ in range(n)]
+        m.heads = r.str()
+        m.total, m.first, n = r.u8(), r.u8(), r.u8()
+        if n > MAX_PANEL_ROWS:
+            raise ProtocolError("UI: too many rows")
+        m.rows = [PanelRow(r.u8(), r.str()) for _ in range(n)]
+        m.detail, m.note, m.keys = r.str(), r.str(), r.str()
+        return m
+
+
+@dataclass
+class UiAck(Message):
+    """UI_ACK (0x1C), client to server: a key on a UI screen. Replaces PANEL_OP."""
+    TYPE: ClassVar[int] = MsgType.UI_ACK
+    class_: int = 0
+    sub: int = 0
+    tab: int = 0
+    row: int = 0
+    key: int = 0
+    text: str = ""
+
+    def write(self, w):
+        w.u8(self.class_).u8(self.sub).u8(self.tab).u8(self.row).u8(self.key).str(self.text[:16])
+
+    @classmethod
+    def read(cls, r):
+        return cls(r.u8(), r.u8(), r.u8(), r.u8(), r.u8(), r.str())
 
 
 MAX_SYSTEM_ROWS = 24      # SYSTEMS rows (6 sections x 4 slots)

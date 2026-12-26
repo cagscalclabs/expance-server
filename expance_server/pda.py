@@ -61,7 +61,7 @@ NO_PILOT = ("This account has no pilot yet. Play once on your calculator: that i
             "choose your callsign.")
 MAX_RSS = 100
 RSS_TITLES = {"map": "The map", "boss": "Boss destroyed", "tech": "New blueprint", "invasion": "Invasion",
-              "server": "Server notice"}
+              "server": "Server notice", "join": "New pilot"}
 
 
 class Sessions:

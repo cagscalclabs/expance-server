@@ -94,7 +94,7 @@ def test_engine_max_warp_upgrade_adds_a_quarter_a_half_then_one():
     fusion = SH.PARTS[P_.FUSION_DRIVE].tech
     assert StatId.WARP in fusion.upgrades and T.max_level(StatId.WARP) == 3
     got = [fusion.upgraded({StatId.WARP: n}).warp for n in (1, 2, 3)]
-    assert got == pytest.approx([2.25, 2.75, 3.75])
+    assert got == pytest.approx([2.35, 2.70, 3.05])
     assert fusion.upgraded({StatId.WARP: 2, StatId.THRUST: 1}).thrust == \
         pytest.approx(fusion.thrust * 1.1)
     # an engine with no warp has none to raise
@@ -102,7 +102,7 @@ def test_engine_max_warp_upgrade_adds_a_quarter_a_half_then_one():
     assert StatId.WARP not in ion.upgrades and StatId.THRUST in ion.upgrades
     assert ion.upgraded({StatId.WARP: 3}).warp == 0.0
     assert [ln for ln in fusion.upgraded({StatId.WARP: 1}).lines() if ln[0] == "Warp"] == \
-        [("Warp", "2.25")]
+        [("Warp", "2.35")]
 
 
 def test_warp_engines_stack_best_plus_a_share_of_the_rest():
@@ -118,7 +118,7 @@ def test_a_warp_upgrade_is_part_of_the_design():
     aft = list(PATROL.slots[Section.AFT])
     i = aft.index(P_.FUSION_DRIVE)
     d = dataclasses.replace(PATROL, mods=((int(Section.AFT), i, int(StatId.WARP), 2),))
-    assert SH.validate(d).warp == pytest.approx(2.75)
+    assert SH.validate(d).warp == pytest.approx(2.70)
     assert SH.Design.from_json(d.to_json()).level(Section.AFT, i, StatId.WARP) == 2
     # a saved warp level on an ion drive is dropped on load
     ion = SH._d(FrameId.SKIFF, (0, 0), (P_.ION_DRIVE, 0), (0, 0), (0, 0), (P_.BRIDGE,),

@@ -23,7 +23,7 @@ from . import fx as FX
 from . import protocol as P
 from . import vec as V
 from .clock import TICK_RATE, ticks
-from .protocol import Channel, PanelId, PanelKey
+from .protocol import Channel, PanelId, PanelKey, UiClass, UiSub, UiMask, UI_F_SEL
 from .ships import ATTACK_SHIPS, ITEMS, MUNITIONS, PARTS, Design, PartId
 
 if TYPE_CHECKING:                                   # pragma: no cover
@@ -340,19 +340,20 @@ class Drills:
             (0, f"{name}|{how}", "", "") for name, how in d.done] + [
             (P.PANEL_ROW_HEAD, f"{d.st.name} at the end", "", "")] + [(f, c, "", "") for f, c in d.rows]
 
-    def panel(self, d: Drill, note: str = "", show: bool = False) -> P.Panel:
+    def panel(self, d: Drill, note: str = "", show: bool = False) -> P.Ui:
         from .panel import WINDOW, _selectable, Row
         lines = self._lines(d)
         ui = self.sim.panel_ui(d.pid)
         ui.sel = _selectable([Row(f, c) for f, c, _, _ in lines], ui.sel, 1)
         first = max(0, min(ui.sel - WINDOW // 2, len(lines) - WINDOW))
-        return P.Panel(PanelId.STATION, 0, ["Test"], ui.sel, P.PANEL_SEL | (P.PANEL_SHOW if show else 0),
-                       "Defense test", f"Wave {d.wave + 1} of {len(WAVES)}", d.head[:52], [0], "",
-                       len(lines), first, [P.PanelRow(f, c[:P.PANEL_CELL]) for f, c, _, _ in lines[first:first + WINDOW]],
-                       lines[ui.sel][3][:104], note[:52], "[enter] choose  [clear] end the test"
-                       if d.state == REPORT else "[enter] choose  [clear] back")
+        km = int(UiMask.SELECT | UiMask.ENTER)
+        return P.Ui(UiClass.DOCK, UiSub.STATION, 0, ["Test"], ui.sel, UI_F_SEL, km,
+                    "Defense test", f"Wave {d.wave + 1} of {len(WAVES)}", d.head[:52], [0], "",
+                    len(lines), first, [P.PanelRow(f, c[:P.PANEL_CELL]) for f, c, _, _ in lines[first:first + WINDOW]],
+                    lines[ui.sel][3][:104], note[:52], "[enter] choose  [clear] end the test"
+                    if d.state == REPORT else "[enter] choose  [clear] back")
 
-    def op(self, d: Drill, msg: P.PanelOp) -> P.Panel | None:
+    def op(self, d: Drill, msg: P.PanelOp | P.UiAck) -> P.Ui | None:
         """A key on that panel. None: it is closed (the caller shows the station's)."""
         from .panel import Row, _selectable
         ui = self.sim.panel_ui(d.pid)

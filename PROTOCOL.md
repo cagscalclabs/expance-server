@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.30
+# ExpanCE wire protocol, version 1.31
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).

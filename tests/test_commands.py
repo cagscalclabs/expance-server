@@ -27,8 +27,6 @@ ADMIN = frozenset({account_key("id-admin")})
 
 async def join(server, port, name, sub, launch=False):
     """In the game as `name`, through a saved sign-in (no provider needed)."""
-    if server.store.callsign(account_key(sub)) is None:
-        server.store.claim(account_key(sub), name)
     c = await Client.connect(port)
     # A cancelled login's thread still finishes its request, and would take
     # an account a test meant for the next sign-in: so it asks nobody.
@@ -62,6 +60,12 @@ async def say(c, line):
     c.said = " / ".join(f"{m.sender}: {m.text}" if isinstance(m, P.Chat) else m.text
                         for m in seen if isinstance(m, (P.Chat, P.Msg)))
     return c.said
+
+
+async def drain(c):
+    """Discard any messages already queued at this client (e.g. join alerts)."""
+    c.send(P.Ping(76))
+    await c.until(lambda m: isinstance(m, P.Pong) and m.token == 76)
 
 
 async def rejected(c):
@@ -150,6 +154,7 @@ def test_admin_commands_are_for_admins(provider):                  # noqa: F811
     async def t(server, port):
         a = await join(server, port, "BOSS", "id-admin")
         b = await join(server, port, "Ace", "id-ace")
+        await drain(a)
         for verb, (_, admins) in C.COMMANDS.items():
             if admins:
                 assert await say(b, f"/{verb} BOSS") == "No such command. Try /help."
@@ -204,6 +209,7 @@ def test_private_messages(provider, caplog):                       # noqa: F811
         a = await join(server, port, "Ace", "a")
         b = await join(server, port, "Ace 2", "b")
         c = await join(server, port, "Cid", "c")
+        await drain(a); await drain(b)
         assert await say(a, "/msg ace 2 the Secret plan") == "To Ace 2: the Secret plan"
         m, _ = await b.until(lambda m: isinstance(m, P.Chat))
         assert (m.sender, m.text) == ("Ace", "[PM] the Secret plan")
@@ -215,6 +221,15 @@ def test_private_messages(provider, caplog):                       # noqa: F811
         await say(a, "/msg Cid " + "x" * 55)
         m, _ = await c.until(lambda m: isinstance(m, P.Chat))
         assert m.text == "[PM] " + "x" * 55
+        # /m shorthand
+        assert await say(a, "/m Cid hello") == "To Cid: hello"
+        # /r with no prior message
+        assert await say(a, "/r hi") == "No message to reply to."
+        # /reply after receiving a PM — Ace 2 sends to Ace, Ace replies with /r
+        assert await say(b, "/msg Ace ping") == "To Ace: ping"
+        _, _ = await a.until(lambda m: isinstance(m, P.Chat))   # consume the PM
+        assert await say(a, "/r pong") == "To Ace 2: pong"
+        assert await say(a, "/reply pong again") == "To Ace 2: pong again"
     game(provider, t)
     assert "private message Ace to Ace 2" in caplog.text and "Secret" not in caplog.text
 
@@ -223,6 +238,7 @@ def test_say_reaches_everyone_and_the_website(provider):           # noqa: F811
     async def t(server, port):
         a = await join(server, port, "BOSS", "id-admin")
         b = await join(server, port, "Ace", "a")
+        await drain(a)
         assert await say(a, "/say Party at Mars") == "SERVER: Party at Mars"
         assert "SERVER: Party at Mars" in await say(b, "/id")
         line, = json.loads(server.chat_json(0))["lines"]
@@ -234,6 +250,7 @@ def test_mute_covers_chat_and_messages(provider):                  # noqa: F811
     async def t(server, port):
         a = await join(server, port, "BOSS", "id-admin")
         b = await join(server, port, "Ace", "a")
+        await drain(a)
         assert await say(a, "/mute Ace 10m") == "Ace muted for 10 minutes."
         assert "You are muted" in await say(b, "hello")
         assert await say(b, "/msg BOSS hello") == "You are muted."
@@ -261,6 +278,7 @@ def test_kick_and_ban(provider, tmp_path):                         # noqa: F811
     async def t(server, port):
         a = await join(server, port, "BOSS", "id-admin")
         b = await join(server, port, "Ace", "id-ace")
+        await drain(a)
         assert await say(a, "/kick ace") == "Ace kicked."
         assert (await rejected(b)).reason == P.RejectReason.REMOVED
         b = await join(server, port, "Ace", "id-ace")               # straight back
@@ -301,6 +319,7 @@ def test_ip_ban(provider, monkeypatch):                            # noqa: F811
         a = await join(server, port, "BOSS", "id-admin")
         b = await join(server, port, "Ace", "a")
         c = await join(server, port, "Bee", "b")
+        await drain(a); await drain(b)
         assert "local address" in await say(a, "/ip-ban Ace")
         server.last_ip[account_key("a")] = b.sess.ip = c.sess.ip = "8.8.8.8"
         a.sess.ip = "8.8.8.8"

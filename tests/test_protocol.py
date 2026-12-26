@@ -156,6 +156,17 @@ VECTORS = [
            + bytes([3]) + b"A|B" + bytes([3]) + b"!No" + bytes([3]) + b"+/-")),
     (P.PanelOp(P.PanelId.STATION, 2, 5, P.PanelKey.TEXT, "Kestrel"),
      frame(0x1B, bytes([1, 2, 5, 8, 7]) + b"Kestrel")),
+    (P.UiAck(P.UiClass.DOCK, P.UiSub.STATION, 2, 5, P.UiKey.TEXT, "Kestrel"),
+     frame(0x1C, bytes([1, 2, 2, 5, 8, 7]) + b"Kestrel")),
+    (P.Ui(P.UiClass.DOCK, P.UiSub.STATION, 1, ["Buy", "Sell"], 2, P.UI_F_SEL, 0xFF,
+          "Waypoint", "9 cr", "Cart", [40, 0], "Item|Qty|Cr", 3, 0,
+          [P.PanelRow(P.PANEL_ROW_HEAD, "Ammo"), P.PanelRow(0, "Torpedo|4|800")],
+          "A|B", "!No", "+/-"),
+     frame(0xAA, bytes([1, 2, 1, 2, 3]) + b"Buy" + bytes([4]) + b"Sell"
+           + bytes([2, 1, 0xFF, 8]) + b"Waypoint"
+           + bytes([4]) + b"9 cr" + bytes([4]) + b"Cart" + bytes([2, 40, 0, 11]) + b"Item|Qty|Cr"
+           + bytes([3, 0, 2, 1, 4]) + b"Ammo" + bytes([0, 13]) + b"Torpedo|4|800"
+           + bytes([3]) + b"A|B" + bytes([3]) + b"!No" + bytes([3]) + b"+/-")),
 ]
 
 
@@ -173,7 +184,7 @@ def test_type_codes_match_spec():
     expect = {"HELLO": 1, "PING": 2, "BYE": 3, "PROOF": 4, "INPUT": 0x10, "SCAN": 0x12,
               "ACTION": 0x13, "VIEW_ACK": 0x14, "POWER_SET": 0x15, "COURSE": 0x16,
               "TRADE": 0x17, "TARGET": 0x18, "SYSTEMS_OP": 0x19, "CHAT_SEND": 0x1A,
-              "PANEL_OP": 0x1B,
+              "PANEL_OP": 0x1B, "UI_ACK": 0x1C,
               "DESIGN": 0x20, "ASSET": 0x21, "ASSET_MANIFEST": 0x22,
               "WELCOME": 0x81, "REJECT": 0x82, "PONG": 0x83, "LOGIN": 0x84, "TOKENS": 0x85,
               "CHALLENGE": 0x86,
@@ -183,7 +194,7 @@ def test_type_codes_match_spec():
               "NOTICE": 0x9B, "CHAT": 0x9C, "PARTS": 0xA0,
               "DESIGN_RESULT": 0xA1, "FRAMES": 0xA2, "TEMPLATES": 0xA3,
               "ASSET_RESULT": 0xA4, "MARKET": 0xA5,
-              "SYSTEMS": 0xA6, "PART": 0xA7, "PANEL": 0xA8, "HINT": 0xA9}
+              "SYSTEMS": 0xA6, "PART": 0xA7, "PANEL": 0xA8, "HINT": 0xA9, "UI": 0xAA}
     assert {m.name: m.value for m in P.MsgType} == expect
     assert set(P.REGISTRY) == set(expect.values())
 
@@ -368,7 +379,7 @@ def test_frame_too_long():
 # ---- 1.1+ specifics ---------------------------------------------------------
 
 def test_version_constants():
-    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 30)
+    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 31)
     assert (P.Hello(name="x").major, P.Hello(name="x").minor) == P.PROTO_VERSION
 
 

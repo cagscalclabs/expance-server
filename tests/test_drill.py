@@ -83,11 +83,11 @@ def test_a_base_is_tried_wave_by_wave_and_all_is_undone():
         fight(sim, pid)
         assert leftovers(sim) == ([], []) and not st.foes
         msgs = sim.drain(pid)
-        shown = next(i for i, m in enumerate(msgs) if isinstance(m, P.Panel))
+        shown = next(i for i, m in enumerate(msgs) if isinstance(m, P.Ui))
         docked = [i for i, m in enumerate(msgs) if isinstance(m, P.Status) and m.flags & StatusFlags.DOCKED]
         assert docked and docked[0] < shown                      # or the client would put the panel away
         p = msgs[shown]
-        assert p.panel == PanelId.STATION and p.flags & P.PANEL_SHOW and P.encode(p)
+        assert p.class_ == P.UiClass.DOCK and P.encode(p)
         if k + 1 < len(DR.WAVES):
             assert p.rows[0].cells.startswith("Next wave: ") and d.state == DR.REPORT
             hurt = state(sim, st)
@@ -227,7 +227,7 @@ def test_clear_between_waves_ends_it_and_the_panel_comes_back_if_missed():
     begin(sim, pid)
     fight(sim, pid)
     p = key(sim, pid, PanelId.STATION, PanelKey.OPEN)            # (it was on the chart when the wave ended)
-    assert p.title == "Defense test" and not p.flags & P.PANEL_SHOW
+    assert p.title == "Defense test"
     for r in range(p.total):
         q = key(sim, pid, PanelId.STATION, PanelKey.SELECT, r)
         assert P.encode(q) and all(len(x) <= 39 for x in q.detail.split("|"))

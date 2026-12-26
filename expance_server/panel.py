@@ -52,13 +52,53 @@ from . import intel as IN
 from . import protocol as P
 from . import stations as SN
 from . import treaty as TY
-from .protocol import PanelId, PanelKey
+from .protocol import PanelId, PanelKey, UiClass, UiSub, UiKey, UiMask, UI_F_SEL, UI_F_REFIT
 from .ships import (BASE_PARTS, BLUEPRINT_PAY, ITEMS, MODULE_ITEM, OUTER_ITEMS, PARTS, PartId, PRACTICE_ITEM, STATION_MODULES, ItemCat, ItemId, buildable,
                     cargo_kg, fit_module)
 from .store import POINTS
 from .tech import STATS
 
 ORDERED_ITEMS = tuple(sorted(ITEMS.values(), key=lambda i: (i.cat, i.id)))
+
+# ---- UI class/sub helpers (1.31) ------------------------------------------------
+
+_UI_TO_PANEL = {
+    (UiClass.DOCK, UiSub.WAYPOINT): PanelId.STATION,
+    (UiClass.DOCK, UiSub.STATION):  PanelId.STATION,
+    (UiClass.DOCK, UiSub.SPACE):    PanelId.SPACE,
+    (UiClass.CARGO, UiSub.HOLD):    PanelId.CARGO,
+    (UiClass.CARGO, UiSub.MISSIONS):PanelId.MISSIONS,
+    (UiClass.SENSORS, UiSub.SCAN):  PanelId.INTEL,
+}
+
+_KEYMASK = {
+    UiClass.DOCK:    int(UiMask.SELECT | UiMask.TAB | UiMask.ADD | UiMask.SUB |
+                        UiMask.ENTER | UiMask.DEL | UiMask.SECOND | UiMask.TYPE),
+    UiClass.CARGO:   int(UiMask.SELECT | UiMask.TAB | UiMask.ENTER | UiMask.DEL | UiMask.SECOND),
+    UiClass.SENSORS: int(UiMask.SELECT | UiMask.SECOND),
+}
+
+
+def _dock_sub(sim, s) -> int:
+    b = _berth(sim, s)
+    if b is None or b[0] == "w":
+        return UiSub.WAYPOINT
+    return UiSub.STATION
+
+
+def _ui_class_sub(sim, s, ui) -> tuple[int, int]:
+    if ui.panel == PanelId.INTEL:     return UiClass.SENSORS, UiSub.SCAN
+    if ui.panel == PanelId.MISSIONS:  return UiClass.CARGO,   UiSub.MISSIONS
+    if ui.panel == PanelId.CARGO:     return UiClass.CARGO,   UiSub.HOLD
+    if ui.panel == PanelId.SPACE:     return UiClass.DOCK,    UiSub.SPACE
+    return UiClass.DOCK, _dock_sub(sim, s)
+
+
+def _panel_id_from(msg) -> int:
+    """Normalize PanelOp or UiAck to a PanelId for internal routing."""
+    if isinstance(msg, P.UiAck):
+        return _UI_TO_PANEL.get((msg.class_, msg.sub), PanelId.NONE)
+    return msg.panel
 POINT_HELP = {"diplomacy": "Share blueprints, help the attacked.|Hostiles may spare you. Attacks cost 1.",
               "combat": "Win a fight against pilots; the Vex|Corona's end, once, to all who hit it.",
               "stealth": "Destroy the Umbra in void space.|A cloak level costs one."}
@@ -156,15 +196,16 @@ def _ui(sim, pid) -> UiState:
 # ---- entry points (Sim.panel_op, Sim._dock_or_orbit) -----------------------------------
 
 
-def op(sim, pid: int, msg: P.PanelOp) -> P.Panel | None:
+def op(sim, pid: int, msg: P.PanelOp | P.UiAck) -> P.Ui | None:
     st = sim.players.get(pid)
     s = sim.ships.get(pid)
     if st is None or s is None:
         return None
     ui = _ui(sim, pid)
     key = msg.key
-    if msg.panel == PanelId.STATION and (test := sim.drills.reporting(pid)) is not None:
-        if key == PanelKey.CLOSE:                # between two waves of a test (drill.py)
+    panel_id = _panel_id_from(msg)
+    if panel_id == PanelId.STATION and (test := sim.drills.reporting(pid)) is not None:
+        if key == PanelKey.CLOSE:
             sim.drills.stop(pid)
         else:
             ui.panel = PanelId.STATION
@@ -176,28 +217,28 @@ def op(sim, pid: int, msg: P.PanelOp) -> P.Panel | None:
         ui.panel = PanelId.NONE
         sim.treaties.closed(pid)
         return None
-    if key == PanelKey.OPEN and msg.panel == PanelId.INTEL:
+    if key == PanelKey.OPEN and panel_id == PanelId.INTEL:
         return sim.intel.press(pid)
     if key == PanelKey.OPEN:
-        if msg.panel not in (PanelId.STATION, PanelId.CARGO, PanelId.SPACE, PanelId.MISSIONS):
+        if panel_id not in (PanelId.STATION, PanelId.CARGO, PanelId.SPACE, PanelId.MISSIONS):
             return None
-        if ui.panel != msg.panel:
+        if ui.panel != panel_id:
             ui.sel = 0
-        ui.panel = msg.panel
+        ui.panel = panel_id
         ui.sure = False
-        if msg.panel == PanelId.CARGO:
+        if panel_id == PanelId.CARGO:
             ui.tab = 1
-        elif msg.panel == PanelId.MISSIONS:
+        elif panel_id == PanelId.MISSIONS:
             ui.tab = 2
-        elif msg.panel == PanelId.STATION and (ui.tab >= len(_tabs(sim, s)) or msg.tab == 0xFF):
+        elif panel_id == PanelId.STATION and (ui.tab >= len(_tabs(sim, s)) or msg.tab == 0xFF):
             ui.tab = 0
-        if msg.panel == PanelId.SPACE:
+        if panel_id == PanelId.SPACE:
             return space_panel(sim, s, show=False)
         return build(sim, pid)
-    if s.spar and key in (PanelKey.ENTER, PanelKey.DEL, PanelKey.TEXT):    # (the hold is put back after it)
+    if s.spar and key in (PanelKey.ENTER, PanelKey.DEL, PanelKey.TEXT):
         note = "!Not during a dogfight."
         return space_panel(sim, s, note, show=False) if ui.panel == PanelId.SPACE else build(sim, pid, note)
-    if msg.panel != ui.panel:
+    if panel_id != ui.panel:
         return build(sim, pid, "!That screen is closed.") if ui.panel else None
     if ui.panel == PanelId.SPACE:
         return space_op(sim, pid, msg)
@@ -219,8 +260,8 @@ def op(sim, pid: int, msg: P.PanelOp) -> P.Panel | None:
     ui.sel = _selectable(rows, i, 1)
     row = rows[ui.sel]
     if row.act == ("refit",) and key == PanelKey.ENTER:
-        # the client opens the shipyard; [y=] brings it back here after
-        return P.Panel(PanelId.STATION, ui.tab, [], 0, P.PANEL_REFIT, "Refit")
+        sub = _dock_sub(sim, s)
+        return P.Ui(UiClass.DOCK, sub, ui.tab, [], 0, UI_F_REFIT, 0, "Refit")
     note = _act(sim, pid, ui, row, key, msg.text)
     return build(sim, pid, note or "")
 
@@ -237,7 +278,7 @@ def _selectable(rows: list[Row], i: int, step: int) -> int:
     return max(0, min(len(rows) - 1, j))
 
 
-def build(sim, pid: int, note: str = "", flags: int = 0) -> P.Panel:
+def build(sim, pid: int, note: str = "", flags: int = 0) -> P.Ui:
     """The panel the pilot has open, as it stands."""
     st = sim.players[pid]
     s = sim.ships.get(pid)
@@ -246,7 +287,7 @@ def build(sim, pid: int, note: str = "", flags: int = 0) -> P.Panel:
         return space_panel(sim, s, note=note, show=False)
     if ui.panel == PanelId.STATION and _berth(sim, s) is None:
         ui.panel = PanelId.NONE
-        return P.Panel(PanelId.STATION, 0, [], 0, 0, "Not docked", "", "", note="!Not docked.")
+        return P.Ui(UiClass.DOCK, UiSub.WAYPOINT, 0, [], 0, 0, 0, "Not docked", note="!Not docked.")
     rows = _rows(sim, pid)
     ui.sel = _selectable(rows, ui.sel, 1) if rows else 0
     if ui.panel == PanelId.MISSIONS:
@@ -274,11 +315,16 @@ def build(sim, pid: int, note: str = "", flags: int = 0) -> P.Panel:
     first = max(0, min(ui.sel - WINDOW // 2, total - WINDOW))
     window = rows[first:first + WINDOW]
     detail = rows[ui.sel].detail if rows else ""
-    return P.Panel(ui.panel, ui.tab, tabs, min(255, ui.sel), flags | P.PANEL_SEL, title[:26],
-                   corner[:18], info[:52], cols, heads,
-                   min(255, total), min(255, first),
-                   [P.PanelRow(r.flags, r.cells[:P.PANEL_CELL]) for r in window],
-                   detail[:104], note[:52], keys[:120])
+    class_, sub = _ui_class_sub(sim, s, ui)
+    km = _KEYMASK.get(class_, int(UiMask.SELECT | UiMask.ENTER))
+    ui_flags = UI_F_SEL
+    if flags & P.PANEL_REFIT:
+        ui_flags |= UI_F_REFIT
+    return P.Ui(class_, sub, ui.tab, tabs, min(255, ui.sel), ui_flags, km, title[:26],
+                corner[:18], info[:52], cols, heads,
+                min(255, total), min(255, first),
+                [P.PanelRow(r.flags, r.cells[:P.PANEL_CELL]) for r in window],
+                detail[:104], note[:52], keys[:120])
 
 
 def _layout(sim, s, kind: str) -> tuple[str, list[int], str, str]:
@@ -1040,7 +1086,7 @@ def _take(sim, s, item: int, n: int) -> None:
 # ---- [y=] in space: found a station, or bring steel to the site --------------------------
 
 
-def space_panel(sim, s, note: str = "", show: bool = True) -> P.Panel:
+def space_panel(sim, s, note: str = "", show: bool = True) -> P.Ui:
     pid = s.id
     st = sim.players[pid]
     ui = _ui(sim, pid)
@@ -1049,14 +1095,13 @@ def space_panel(sim, s, note: str = "", show: bool = True) -> P.Panel:
         return hail_panel(sim, t, st, ui, note, show)
     rows = _rows_space(sim, s, st)
     ui.sel = _selectable(rows, ui.sel, 1)
-    cap = sim.hold_capacity(s)
     info = f"Credits {_fmt(st.credits)}  Steel aboard {s.cargo.get(ItemId.STEEL, 0)}"
-    return P.Panel(PanelId.SPACE, 0, ["Station"], ui.sel,
-                   P.PANEL_SEL | (P.PANEL_SHOW if show else 0), "Nothing in range",
-                   "", info[:52], [0], "", len(rows), 0,
-                   [P.PanelRow(r.flags, r.cells[:P.PANEL_CELL]) for r in rows[:WINDOW]],
-                   rows[ui.sel].detail[:104] if rows else "",
-                   note[:52], "[enter] choose  [clear] back")
+    km = int(UiMask.SELECT | UiMask.ENTER | UiMask.SECOND)
+    return P.Ui(UiClass.DOCK, UiSub.SPACE, 0, ["Station"], ui.sel, UI_F_SEL, km,
+                "Nothing in range", "", info[:52], [0], "", len(rows), 0,
+                [P.PanelRow(r.flags, r.cells[:P.PANEL_CELL]) for r in rows[:WINDOW]],
+                rows[ui.sel].detail[:104] if rows else "",
+                note[:52], "[enter] choose  [clear] back")
 
 
 def _hail_rows(t, st) -> list[Row]:
@@ -1073,17 +1118,18 @@ def _hail_rows(t, st) -> list[Row]:
     return rows
 
 
-def hail_panel(sim, t, st, ui, note: str = "", show: bool = True) -> P.Panel:
+def hail_panel(sim, t, st, ui, note: str = "", show: bool = True) -> P.Ui:
     rows = _hail_rows(t, st)
     ui.sel = _selectable(rows, ui.sel, 1)
     last = t.state == TY.TALK and t.page == len(t.pages) - 1
-    return P.Panel(PanelId.SPACE, 0, ["Hail"], ui.sel, P.PANEL_SEL | (P.PANEL_SHOW if show else 0),
-                   t.boss.name[:26], "", "", [0], "", len(rows), 0,
-                   [P.PanelRow(r.flags, r.cells[:P.PANEL_CELL]) for r in rows[:WINDOW]],
-                   rows[ui.sel].detail[:104], note[:52], "[clear] end" if last else "[enter] choose  [clear] back")
+    km = int(UiMask.SELECT | UiMask.ENTER)
+    return P.Ui(UiClass.DOCK, UiSub.SPACE, 0, ["Hail"], ui.sel, UI_F_SEL, km,
+                t.boss.name[:26], "", "", [0], "", len(rows), 0,
+                [P.PanelRow(r.flags, r.cells[:P.PANEL_CELL]) for r in rows[:WINDOW]],
+                rows[ui.sel].detail[:104], note[:52], "[clear] end" if last else "[enter] choose  [clear] back")
 
 
-def _hail_op(sim, s, st, ui, t, msg: P.PanelOp) -> P.Panel:
+def _hail_op(sim, s, st, ui, t, msg: P.PanelOp | P.UiAck) -> P.Ui:
     rows = _hail_rows(t, st)
     ui.sel = _selectable(rows, min(msg.row, len(rows) - 1), 1 if msg.row >= ui.sel else -1)
     act, note = rows[ui.sel].act, ""
@@ -1094,8 +1140,10 @@ def _hail_op(sim, s, st, ui, t, msg: P.PanelOp) -> P.Panel:
             sim.treaties.turn(s.id)
         else:
             sim.treaties.decline(s.id)
-            return P.Panel(PanelId.SPACE, 0, ["Hail"], 0, P.PANEL_SEL, t.boss.name[:26], "", "", [0], "", 1, 0,
-                           [P.PanelRow(HEAD, "The channel is closed.")], "", "", "[clear] back")
+            km = int(UiMask.SELECT)
+            return P.Ui(UiClass.DOCK, UiSub.SPACE, 0, ["Hail"], 0, UI_F_SEL, km,
+                        t.boss.name[:26], "", "", [0], "", 1, 0,
+                        [P.PanelRow(HEAD, "The channel is closed.")], "", "", "[clear] back")
         ui.sel = 0
     return space_panel(sim, s, note, show=False)
 
@@ -1202,7 +1250,7 @@ def station_site(s) -> tuple:
     return V.add(s.pos, V.mul(s.frame.fwd, SN.STATION_DEPLOY))
 
 
-def space_op(sim, pid: int, msg: P.PanelOp) -> P.Panel | None:
+def space_op(sim, pid: int, msg: P.PanelOp | P.UiAck) -> P.Ui | None:
     s = sim.ships.get(pid)
     st = sim.players.get(pid)
     if s is None or st is None:

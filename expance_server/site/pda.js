@@ -5,7 +5,7 @@
   'use strict';
   const $ = id => document.getElementById(id);
   const POLL = 3000, MAX_SHOWN = 500, SEEN = 'expance-pda-seen';
-  const KIND = { map: 'The map', boss: 'Boss destroyed', tech: 'New blueprint', invasion: 'Invasion', server: 'Server notice' };
+  const KIND = { map: 'The map', boss: 'Boss destroyed', tech: 'New blueprint', invasion: 'Invasion', server: 'Server notice', join: 'New pilot' };
   let last = { chat: 0, news: 0, mail: 0, alerts: 0 }, me, first = true, timer = 0, busy = false, again = false, gen = 0;
   let tab = 'chat', open = null, freshChat = 0, endgame = {}, skew = 0;
   let mail = [], unread = new Set(), news = [];

@@ -118,7 +118,7 @@ AIM_MAX = 0.15                # ... all its arrays together (more, and torpedoes
 LESS_FLOOR = 0.25             # "less" stats come down to at most this share
 
 
-WARP_STEPS = (0.25, 0.50, 1.00)   # warp factor each engine upgrade level adds (+1.75 at 3)
+WARP_STEPS = (0.35, 0.35, 0.35)   # warp factor each engine upgrade level adds (+1.05 at 3)
 
 STATS: dict[int, StatSpec] = {s.id: s for s in (
     StatSpec(StatId.DAMAGE, "Damage", 0.10, "mul"),

@@ -18,7 +18,7 @@ from .store import _write
 log = logging.getLogger("expance.news")
 
 KEEP = 500
-KINDS = ("map", "boss", "tech", "invasion", "server")
+KINDS = ("map", "boss", "tech", "invasion", "server", "join")
 LINE = 96                      # characters of a MSG that a calculator shows
 
 

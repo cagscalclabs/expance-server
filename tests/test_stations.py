@@ -76,8 +76,8 @@ def found(sim, pid, s, name="Kestrel"):
         s.vel = V.ZERO
         sim.action(pid, Action.DOCK_ORBIT)
         assert V.dist(at, s.pos) < 1.0
-    (p,) = [m for m in sim.drain(pid) if isinstance(m, P.Panel)]
-    assert p.panel == PanelId.SPACE and p.flags & P.PANEL_SHOW
+    (p,) = [m for m in sim.drain(pid) if isinstance(m, P.Ui)]
+    assert p.class_ == P.UiClass.DOCK and p.sub == P.UiSub.SPACE
     p = key(sim, pid, PanelId.SPACE, PanelKey.TEXT, 0, text=name)
     st = sim.book.of_owner(sim.players[pid].name)
     assert st is not None, p.note
@@ -275,7 +275,7 @@ def test_owner_and_members_dock_and_others_are_refused(world, clock):
     out_in_space(world, s)
     st = found(world, pid, s)
     dock_at(world, pid, s, st)                                # its owner: the screen to deliver steel at
-    assert s.docked is None and any(isinstance(m, P.Panel) for m in world.drain(pid))
+    assert s.docked is None and any(isinstance(m, P.Ui) for m in world.drain(pid))
     finish(world, clock, pid, s, st)
     dock_at(world, pid, s, st)
     assert s.docked == len(world.galaxy.sector(s.sx, s.sy).bodies) and s.berth == st.id
@@ -964,8 +964,8 @@ def test_the_owner_finds_an_unfinished_site_again(world, clock):
     assert world.dist(s, o) < SN.STATION_NEAR
     assert any("deliver steel" in m.text for m in world.drain(pid) if isinstance(m, P.Msg))
     world.action(pid, Action.DOCK_ORBIT)                     # and there [y=] does
-    (p,) = [m for m in world.drain(pid) if isinstance(m, P.Panel)]
-    assert p.panel == PanelId.SPACE and p.rows[0].cells.startswith("Deliver steel")
+    (p,) = [m for m in world.drain(pid) if isinstance(m, P.Ui)]
+    assert p.class_ == P.UiClass.DOCK and p.sub == P.UiSub.SPACE and p.rows[0].cells.startswith("Deliver steel")
     other, _ = pilot(world, "Bob")                           # nobody else is told
     for _ in range(S.CK.ticks(2)):
         world.step()

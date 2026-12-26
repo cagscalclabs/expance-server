@@ -207,6 +207,7 @@ class Session:
         self.last_status: bytes | None = None
         self.last_status_tick = -10_000
         self.launched = False
+        self.last_pm_from: str | None = None   # callsign of last PM received, for /r
         self.notice_sent = False
         self.views_skipped = 0
         self.view_error_logged = False
@@ -475,7 +476,7 @@ class Session:
             self.send(sim.trade(self.pid, msg.item, msg.count))
         elif isinstance(msg, P.SystemsOp):
             self.send(sim.systems(self.pid, msg.op, msg.section, msg.slot, msg.alloy))
-        elif isinstance(msg, P.PanelOp):
+        elif isinstance(msg, (P.PanelOp, P.UiAck)):
             reply = sim.panel_op(self.pid, msg)
             if reply is not None:
                 self.send(reply)
@@ -620,17 +621,18 @@ class Session:
             self.reject(*refusal)
             self.close()
             return False
-        if bound is None:
+        new_account = bound is None
+        if new_account:
             srv.store.claim(key, name)
             log.info("%s: account %r claimed callsign %r", self.peer, username or "?", name)
         elif bound.lower() != name.lower():
             srv.rename(key, bound, name)
-        self.welcome(name, key)
+        self.welcome(name, key, new_account=new_account)
         if issue:
             self.send(P.Tokens(*srv.session_tokens.issue(key)))
         return True
 
-    def welcome(self, name: str, key: str | None = None) -> bool:
+    def welcome(self, name: str, key: str | None = None, new_account: bool = False) -> bool:
         """Join the game as `name`, the pilot record under `key` (the account,
         or the callsign on a server without sign-in)."""
         self.key = key or name
@@ -649,6 +651,12 @@ class Session:
         credits = self.server.sim.players[self.pid].credits
         log.info("%s: joined as %r id=%d (%s, %d cr)", self.peer, name, self.pid,
                  "saved design" if saved else "new pilot", credits)
+        if saved is None and (key is None or new_account):
+            text = f"{name} has joined the server!"
+            for s in self.server.playing():
+                if s.pid != self.pid:
+                    s.send(P.Msg(P.Channel.ALERT, text))
+            self.server.news.post(text, "join")
         flags = P.WelcomeFlags.HAS_DESIGN if saved else P.WelcomeFlags.NONE
         self.send(P.Welcome(P.PROTO_MAJOR, P.PROTO_MINOR, self.pid, self.server.rate,
                             int(flags), self.server.motd))
@@ -1247,6 +1255,7 @@ class GameServer:
         name = self.store.callsign(sender) or "?"
         if there is not None:
             self._pm(there, name, text)
+            there.last_pm_from = name
         self.mail.send(sender, to, text, read=there is not None)
         log.info("private message %s to %s", name, self.store.callsign(to))
         return there is not None
@@ -1260,7 +1269,9 @@ class GameServer:
         """A pilot launches: what was written to them meanwhile."""
         got = self.mail.unread(s.key) if self.oidc is not None else []
         for x in got[-MAIL_AT_LAUNCH:]:
-            self._pm(s, self.store.callsign(x["a"]) or "(gone)", x["text"])
+            sender_name = self.store.callsign(x["a"]) or "(gone)"
+            self._pm(s, sender_name, x["text"])
+            s.last_pm_from = sender_name
         if len(got) > MAIL_AT_LAUNCH:        # (those stay unread)
             s.send(P.Msg(P.Channel.SYSTEM, f"{len(got) - MAIL_AT_LAUNCH} older messages are on your PDA "
                                            "(the website's /pda)."))

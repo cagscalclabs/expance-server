@@ -356,14 +356,14 @@ def test_the_feed_and_the_rss(provider):                          # noqa: F811
         server.sim.announce(EG.FELL_TEXT, "invasion")
         b = Browser(server)
         j = await b.feed()
-        assert [x["kind"] for x in j["news"]] == ["server", "invasion"]
+        assert [x["kind"] for x in j["news"]] == ["join", "server", "invasion"]
         assert (await b.feed(news=j["last"]["news"]))["news"] == []
         r = b.site.handle(W.Request("GET", "/news.xml", "", {}, b"", "8.8.8.8"))
         assert r.status == 200 and r.ctype.startswith("application/rss+xml")
         items = ET.fromstring(r.body).findall("channel/item")
-        assert [i.findtext("description") for i in items] == [EG.FELL_TEXT, "Party <b>at</b> Mars & beyond"]
+        assert [i.findtext("description") for i in items] == [EG.FELL_TEXT, "Party <b>at</b> Mars & beyond", "BOSS has joined the server!"]
         assert items[0].findtext("title").startswith("Invasion: As the relic falls")
-        assert len({i.findtext("guid") for i in items}) == 2 and items[0].findtext("pubDate").endswith("GMT")
+        assert len({i.findtext("guid") for i in items}) == 3 and items[0].findtext("pubDate").endswith("GMT")
     game(provider, t)
 
 

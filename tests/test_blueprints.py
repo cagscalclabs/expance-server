@@ -22,8 +22,8 @@ from expance_server.store import POINTS, PilotStore, SharedBook
 from tests.test_bosses import WARDEN, body, boss
 from tests.test_sim import pilot, run, texts
 
-DRIVES = {Pt.ADVANCED_DRIVE: (4.0, 5.75), Pt.CORONA_DRIVE: (7.0, 8.75),
-          Pt.SLIPSTREAM: (10.0, 11.75)}
+DRIVES = {Pt.ADVANCED_DRIVE: (4.0, 5.05), Pt.CORONA_DRIVE: (7.0, 8.05),
+          Pt.SLIPSTREAM: (10.0, 11.05)}
 
 
 @pytest.fixture
@@ -87,8 +87,8 @@ def test_a_slipstream_drive_does_not_stack(sol):
         return SH.derive(d).warp
     slip, corona = Pt.SLIPSTREAM, Pt.CORONA_DRIVE
     for aft in ((slip,), (slip, slip, slip), (slip, corona), (corona, slip, Pt.FUSION_DRIVE)):
-        assert warp(*aft) == pytest.approx(11.75)
-    assert warp(slip, corona, corona) == pytest.approx(14.0)   # (the two others' own stack)
+        assert warp(*aft) == pytest.approx(11.05)
+    assert warp(slip, corona, corona) == pytest.approx(12.88)  # (the two others' own stack)
 
 
 @pytest.mark.parametrize("drive", [Pt.CORONA_DRIVE, Pt.SLIPSTREAM])
