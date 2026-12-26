@@ -213,6 +213,17 @@ def test_a_torpedo_tube_launches_two_at_most_at_will(world):
     assert w.mag == 2                                          # two, whatever is asked
     burst(round(w.tech.cooldown * 0.6))
     assert w.mag == 0                                          # the others after its cooldown
+    # Advanced Combat: two more a rank
+    for rank, n in ((1, 4), (2, 6)):
+        world.players[pid].advanced = {"combat": rank}
+        w.tech = SH.PARTS[P_.TORPEDO_TUBE].tech.upgraded({StatId.MAGAZINE: 7})
+        w.mag, w.cooldown, w.salvo = 8, 0, 0
+        world.rockets.clear()                                  # (none hits it meanwhile)
+        v.pos, v.vel = ahead(s, 4000), s.vel
+        burst(round(w.tech.cooldown * 0.8))
+        assert w.mag == 8 - n
+    world.players[pid].advanced = {}
+    w.tech = SH.PARTS[P_.TORPEDO_TUBE].tech.upgraded({StatId.MAGAZINE: 3})
     # cut short after one: no fresh volley at once
     w.mag, w.cooldown, w.salvo = 4, 0, 0
     world.action(pid, Action.FIRE_AT_WILL)
@@ -224,6 +235,19 @@ def test_a_torpedo_tube_launches_two_at_most_at_will(world):
     s.target = v.id
     burst(10)
     assert w.mag == 3
+
+
+def test_the_part_page_says_how_many_a_tube_fires(world):
+    slots = [[0] * n for n in SH.FRAMES[FrameId.CORVETTE].slots]
+    slots[0][:2] = P_.BRIDGE, P_.TORPEDO_TUBE
+    slots[1][:2] = P_.FISSION, P_.FUSION_DRIVE
+    d = SH.Design(FrameId.CORVETTE, tuple(map(tuple, slots))).with_level(0, 1, StatId.MAGAZINE, 7)
+    pid, s = pilot(world, d)
+    for rank, text in ((0, "8, fires 2"), (1, "8, fires 4"), (2, "8, fires 6")):
+        world.players[pid].advanced = {"combat": rank} if rank else {}
+        page = WS.part_msg(world, pid, WS.OP_PART, 0, 1, 0)
+        assert dict(page.lines)["Magazine"] == text
+        P.encode(page)
 
 
 def test_fire_at_will_needs_a_hostile_lock_and_a_weapon_bearing(world):

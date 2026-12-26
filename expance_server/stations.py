@@ -18,6 +18,8 @@ restart does not lose the work). A finished station:
   and upgrades are paid from it. Modules take BASE_MAX_UPGRADE_LEVELS
   levels in each stat their part upgrades (tech.max_level(base=True)),
   more for a pilot who has unlocked them (advanced.py);
+* is built heavier: its shields and armor plates are worth STATION_WARD times
+  what they are on a ship;
 * fights back: its weapons (STATION_MIGHT times as strong as on a ship; its
   launchers load from the stock) turn all round onto anyone who attacked it in
   the last STATION_FOE_S (other players may attack it; the Vex leave it be).
@@ -81,7 +83,8 @@ STATION_NEAR = 20_000.0       # m: how close a pilot must be to deliver steel to
 SITE_STOP = 300.0             # m beyond its radius: where the autopilot to a site stops
 STATION_G_MAX = 2.0           # m/s^2: the most pull a site may feel (it holds station)
 STATION_RADIUS = 300.0        # m (drawn, docked at, hit)
-STATION_MIGHT = 1.5           # its weapons do this many times their damage aboard a ship
+STATION_MIGHT = 1.5           # its weapons do this many times their damage aboard a ship ...
+STATION_WARD = 1.5            # ... and its shields (pool, recharge) and armor plates are worth this many times as much
 STATION_FOE_S = 60            # s it remembers who attacked it
 STATION_REPAIR = 0.02         # fraction of its hull a second, once STATION_CALM_S unhurt
 STATION_CALM_S = 30
@@ -141,7 +144,8 @@ MAX_NOTICES = 6               # kept a pilot while they are away
 # who may build them (panel.py)
 STATION_PARTS = (PartId.FISSION, PartId.FUSION_REACTOR, PartId.LIGHT_SHIELD, PartId.SHIELD,
                  PartId.HEAVY_SHIELD, *WEAPON_PARTS, PartId.FUSION_DRIVE, PartId.SENSOR, PartId.CAPACITOR,
-                 PartId.RADIATOR, PartId.ARMOR, PartId.CARGO_HOLD, PartId.FABRICATOR)
+                 PartId.RADIATOR, PartId.ARMOR, PartId.CARGO_HOLD, PartId.FABRICATOR,
+                 PartId.ADVANCED_SHIELDS, PartId.ADVANCED_EMITTER)
 FIRST_GENERATOR = PartId.FISSION
 # what a supply run buys: the rounds (what a ship needs to fight)
 SUPPLY_ITEMS = tuple(i.id for i in sorted(ITEMS.values(), key=lambda i: i.id)
@@ -911,6 +915,9 @@ def spawn(sim, st: Station):
     ship.might = STATION_MIGHT
     if st.faction:
         fortify(st, ship)
+    else:
+        ship.ward = STATION_WARD
+        plate(ship.hull)
     restore_hull(ship.hull, st.hull)
     ship.capacitor = ship.hull.stats.capacitor
     ship.shield = sim.shield_max(ship)
@@ -918,6 +925,14 @@ def spawn(sim, st: Station):
     sim.ships[sid] = ship
     sim.station_ships[sid] = st
     return ship
+
+
+def plate(hull) -> None:
+    """A pilot's station: its armor plates are worth STATION_WARD of a ship's
+    (a hull as new: call it before the damage is put back)."""
+    for x in hull.sections:
+        more = (x.max_armor - hull.frame.base_armor) * (STATION_WARD - 1.0)
+        x.max_armor, x.armor = x.max_armor + more, x.armor + more
 
 
 def fortify(st: Station, ship) -> None:
@@ -980,6 +995,8 @@ def refit(sim, st: Station) -> None:
         keep.setdefault(m.part, []).append(m.hp / max(1e-9, m.max_hp))
     d = st.design()
     h = Hull(d, old.rng)
+    if not st.faction:
+        plate(h)
     for x, y in zip(h.sections, old.sections):
         x.structure = x.max_structure * (y.structure / max(1e-9, y.max_structure))
         x.armor = min(x.max_armor, y.armor)

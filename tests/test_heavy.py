@@ -288,9 +288,9 @@ def test_the_part_page_shows_the_free_levels(world):
     P.encode(amp)
 
 
-def test_a_station_has_no_use_for_them():
+def test_a_station_can_fit_them():
     from expance_server.stations import STATION_PARTS
-    assert not SH.PERSONAL & set(STATION_PARTS)
+    assert SH.PERSONAL <= set(STATION_PARTS)              # (who may fit them: test_starbase_strength)
 
 
 # ---- the whole purchase, over the wire

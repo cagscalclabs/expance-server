@@ -33,6 +33,7 @@ everything itself, so repairs end there.
 """
 from __future__ import annotations
 
+import dataclasses
 import logging
 import math
 from dataclasses import dataclass
@@ -660,6 +661,8 @@ def part_msg(sim: Sim, pid: int, op: int, section: int, slot: int, arg: int) -> 
     else:
         health = m.health if m is not None else 1.0
         hp, max_hp = (round(m.hp), round(m.max_hp)) if m is not None else (0, 0)
+    if isinstance(tech, Launcher) and tech.volley:
+        tech = dataclasses.replace(tech, volley=AD.volley(st, tech))
     lines = [("Mass", f"{part.mass} t"),
              ("Power", f"{part.power:+.1f} PU/s" if part.power else "none")] + tech.lines()
     if m is not None:

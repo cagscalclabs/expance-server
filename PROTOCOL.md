@@ -210,7 +210,7 @@ facets together.
 from the capacitor (refused with a MESSAGE otherwise). Every weapon that is
 ready and has the target in its arc then empties: an energy weapon fires
 its volley (its Volley stat, PART), a launcher its magazine (a torpedo tube
-two rounds at most, then its usual cooldown), one shot per
+two rounds at most, two more per rank of Advanced Combat, then its usual cooldown), one shot per
 weapon every 0.2 s while the target stays in its arc and the power holds.
 STATUS `flags2` 0x02 is set while a volley is under way. Ordinary fire
 (controls 0x0100) still works meanwhile.

@@ -282,7 +282,8 @@ target in its arc, `actions.py has_target`; the others hold their fire; rocket
 pods alternate), [mode] cycles groups, [X,T,θ,n] **engages** (below) and
 [alpha] orders **fire at will**: 5 PU from the capacitor, and
 every weapon with the locked hostile in its arc empties at it (a launcher
-its magazine, but a torpedo tube two at most; an energy weapon its volley). After a screen change [2nd]
+its magazine, but a torpedo tube two at most, four or six with Advanced
+Combat; an energy weapon its volley). After a screen change [2nd]
 fires only once it has been released, so a key pressed on a menu never
 fires. Each weapon fires out of its section's mount (fore, aft, port,
 starboard, dorsal, ventral) and engages only within its arc: 45° either
@@ -712,10 +713,14 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
   factor per level, the same as on a ship; each level costs 35 % of the
   part's price × the level). A station needs a generator: the last one
   cannot be detached.
-- **Its weapons** do 1.5 times their damage aboard a ship (`STATION_MIGHT`).
+- **Its weapons** do 1.5 times their damage aboard a ship (`STATION_MIGHT`), and its
+  shields (pool and recharge) and armor plates are worth 1.5 times as much
+  (`STATION_WARD`; not the Time-shifters' bases, which have their own strength).
   Launchers load from the station's stock, homing rounds first, and turn onto
   the target; their rounds go off only at those the station fights. A
-  blueprint weapon (the solar pulse) is offered to pilots who may build it.
+  blueprint weapon (the solar pulse) is offered to pilots who may build it, and so are
+  the Advanced shields and the Advanced emitter: only who has unlocked one can fit it,
+  but it works for the whole station, and any member can upgrade it.
 - **Power** comes only from its generators: the first is free, and none need
   gas.
 - **An unfinished site** is on no chart. Its owner has a green mark on it in

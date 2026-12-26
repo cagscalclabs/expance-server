@@ -512,10 +512,6 @@ class Amplifier(Tech):
     gain: int = 1
     BOOST: ClassVar = {StatId.GAIN: (("gain",), True)}
 
-    @property
-    def base_upgrades(self):
-        return ()                       # (ships only)
-
     def lines(self):
         return [("Feeds", self.feeds), ("Boost", f"+{self.gain} level{'s' if self.gain > 1 else ''}")]
 

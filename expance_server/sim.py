@@ -579,6 +579,7 @@ class Ship:
     ai_age: int = 0         # Vex: ticks in INSPECT (gives up after VEX_INSPECT_MAX)
     clan: str = "Vex"       # HOSTILE: whose ship it is
     might: float = 1.0      # HOSTILE: the damage it does, times this (galaxy.danger)
+    ward: float = 1.0       # a station: its shields' pool and recharge, times this (stations.STATION_WARD)
     # at warp with another ship (wake.py). A Ghost: the pilot whose wake it rides, where in it
     # (behind, right, up of that ship) and the warp factor it keeps up with
     wake: int = 0
@@ -657,7 +658,7 @@ class Ship:
         for part in SHIELDS:
             for m in self.hull.working(part):
                 if m.efficiency > 0:
-                    out[m.section] = out.get(m.section, 0.0) + m.tech.pool * m.efficiency
+                    out[m.section] = out.get(m.section, 0.0) + m.tech.pool * m.efficiency * self.ward
         return out
 
     @property
@@ -3383,7 +3384,7 @@ class Sim:
             for m in emitters:
                 sec = m.section
                 if sec in fmax:
-                    s.facets[sec] = min(fmax[sec], s.facets.get(sec, 0.0) + m.tech.recharge * k)
+                    s.facets[sec] = min(fmax[sec], s.facets.get(sec, 0.0) + m.tech.recharge * s.ward * k)
         s.facets = {} if s.blackout else {sec: min(v, fmax[sec])
                                            for sec, v in s.facets.items() if sec in fmax}
 
@@ -3566,7 +3567,7 @@ class Sim:
         pools: dict[int, float] = {}
         for part in SHIELDS:
             for m in s.hull.by_part.get(part, ()):
-                pools[m.section] = pools.get(m.section, 0.0) + m.tech.pool
+                pools[m.section] = pools.get(m.section, 0.0) + m.tech.pool * s.ward
         if not pools:
             return (255,) * len(A.SECTION_AXES)
         fmax = s.facet_max()
@@ -4533,7 +4534,7 @@ class Sim:
     # ---- fire at will (ACTION 10)
     def _fire_at_will(self, s: Ship) -> None:
         """Every weapon with a locked target in its arc empties at it: a
-        launcher its magazine (a torpedo tube Launcher.volley of it, then its
+        launcher its magazine (a torpedo tube advanced.volley of it, then its
         cooldown as ever), an energy weapon a volley of its bank's shots
         (each paid from the capacitor). The order itself costs
         FIRE_AT_WILL_PU."""
@@ -4556,7 +4557,7 @@ class Sim:
             elif not w.tech.volley:
                 w.salvo = w.mag
             elif w.salvo <= 0:                   # (one under way is not made longer)
-                w.salvo = min(w.mag, w.tech.volley)
+                w.salvo = min(w.mag, AD.volley(self.players.get(s.id), w.tech))
             n += w.salvo > 0
         if not n:
             return say(f"Fire at will: no weapon bears on {'them' if len(locks) > 1 else 'it'}.")

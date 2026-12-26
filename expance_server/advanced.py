@@ -5,6 +5,7 @@ have docked far enough out (`reach`). Each gives
 * LEVELS more upgrade levels to what the branch covers, on the pilot's ship
   and on the stations they upgrade (tech.max_level's `extra`): Defense the
   shield emitters and a sensor array's Intel resist, Combat every weapon and launcher and an array's Intel;
+* Combat: more torpedoes from a tube at once, fired at will (volley);
 * lower prices: Defense for shield emitters and their upgrades, Combat for
   rounds and weapon upgrades.
 
@@ -55,6 +56,12 @@ def _rank(st, branch: str) -> int:
 def top(st, part: int, stat: int, base: bool = False) -> int:
     """The highest level this pilot can take `stat` of a part to."""
     return max_level(stat, base, LEVELS_PER_RANK * _rank(st, PARTS[part].tech.branch_of(stat)))
+
+
+def volley(st, tech) -> int:
+    """The most rounds this pilot's fire at will launches from a launcher
+    (tech.Launcher.volley, 0: its magazine): more with each rank of Combat."""
+    return tech.volley + LEVELS_PER_RANK * _rank(st, COMBAT) if tech.volley else 0
 
 
 def _off(price: int, rank: int) -> int:
@@ -138,4 +145,4 @@ def unlock(sim, pid: int, branch: str) -> str:
 
 
 __all__ = ["BRANCHES", "COSTS", "DISCOUNT", "RINGS", "ROMAN", "blocked", "clean", "item_price",
-           "opened", "part_price", "reached", "ring_of", "sold", "top", "unlock", "upgrade_price"]
+           "opened", "part_price", "reached", "ring_of", "sold", "top", "unlock", "volley", "upgrade_price"]

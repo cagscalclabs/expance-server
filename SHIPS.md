@@ -223,8 +223,9 @@ saved with the ship). A new launcher loads its family's first round.
 **Fire at will** (ACTION 10, 5 PU from the capacitor, a hostile lock):
 every weapon with the target in its arc empties at it, one shot or round
 every 0.2 s: an energy weapon its volley (above, each shot paid as usual),
-a launcher its magazine. A torpedo tube launches **two at most**, however far its
-magazine is upgraded, then has its usual 3 s cooldown before anything more.
+a launcher its magazine. A torpedo tube launches **two at most**, four with Advanced
+Combat I and six with II (`advanced.volley`), however big its magazine, then has its
+usual 3 s cooldown before anything more.
 
 | Shield | Pool | Recharge | Draw while recharging |
 |---|---|---|---|
@@ -601,7 +602,8 @@ launchers). Upgraded twice, they give 2, then 3.
 - Masses: Advanced shields (10 t) are a shield emitter's coils (8 t) and a quarter as
   much again in control gear; the Advanced emitter (11 t) is a pulse-forming network
   with its cooled bus bars, as heavy as a beam laser.
-- Any ship can fit them. The blueprints come with the heavy ships and are the buyer's
+- Any ship can fit them, and so can a starbase (for a pilot who has unlocked them), on
+  top of its 1.5 times. The blueprints come with the heavy ships and are the buyer's
   alone (`ships.PERSONAL`): the Refit tab of a Waypoint or their own station unlocks
   the part for them, never for others, and pays nothing. Lost with the ship if it is
   not unlocked first; buying the ship again (from another) brings it back.

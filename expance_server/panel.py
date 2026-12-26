@@ -800,7 +800,7 @@ def _rows_station(sim, pid, s, ui) -> list[Row]:
         if part == PartId.FABRICATOR:
             rows += _rows_fab(stn, stn.fab_index(k), owner)
     if len(stn.modules) < stn.slots:
-        rows.append(Row(HEAD, f"Fit a module|weapons x{SN.STATION_MIGHT:g}"))
+        rows.append(Row(HEAD, f"Fit a module|combat x{SN.STATION_MIGHT:g}"))
         for part in SN.STATION_PARTS:
             if not buildable(part, sim.builds(pid)):
                 continue
