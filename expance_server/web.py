@@ -90,6 +90,7 @@ PAGES = {"/": "index.html", "/map": "map.html", "/help": "help.html", "/legal": 
          "/pda": "pda.html"}
 FILES = {"/index.css": "index.css", "/map.css": "map.css", "/doc.css": "doc.css",
          "/site.js": "site.js", "/map.js": "map.js", "/films.js": "films.js",
+         "/keypad.js": "keypad.js",
          "/assets/sky-wide.webp": "assets/sky-wide.webp",
          "/assets/sky-tall.webp": "assets/sky-tall.webp",
          "/pda.css": "pda.css", "/pda.js": "pda.js", "/pda-sw.js": "pda-sw.js",

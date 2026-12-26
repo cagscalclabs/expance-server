@@ -31,7 +31,7 @@ TAKEDOWN = {"kind": "takedown", "name": "Pat Doe", "email": "pat@example.org",
 def test_pages_and_headers():
     s = site(operator="Ops <b>")
     for path in ("/", "/map", "/help", "/legal", "/contact", "/robots.txt", "/status.json",
-                 "/index.css", "/map.css", "/doc.css", "/site.js", "/map.js",
+                 "/index.css", "/map.css", "/doc.css", "/site.js", "/map.js", "/keypad.js",
                  "/assets/sky-wide.webp", "/assets/sky-tall.webp", "/legal/"):
         r = get(s, path)
         assert r.status == 200, path
