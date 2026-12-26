@@ -668,9 +668,11 @@ is the buyer's alone, never shared (SHIPS.md, Advanced shields and emitters).
 A pilot can build a station of their own (`stations.py`, `panel.py`):
 
 - **Founding**: [y=] in empty space opens the station screen; "Found a
-  station here" (a name, up to 12 characters) costs **50,000 cr** and puts a
+  station here" (a name, up to 12 characters) costs **50,000 cr**, 25,000 more for
+  each one the pilot has already (`STATION_COST_MORE`), and puts a
   construction site 3 km ahead. The site must be 100 km from any other
-  station and off any surface. One station a pilot.
+  station and off any surface. A pilot can have five (`MAX_OWNED`),
+  building sites included, and one in a sector.
 - **Harsh places** (`site_needs`): a finished station feels where it stands,
   for good. It is founded with the modules that takes, in slots of its own;
   the price has them, the slots past the fourth and all their steel. At most
@@ -770,7 +772,7 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
   the guns come first. Upgrades: Efficiency (4 % less material and power a level) and
   Speed (+20 %), ten levels each. Several work side by side. Recipes: SHIPS.md.
 - **Moving it** (`stations.move`): [y=] in space, where it is to go, has "Move ...
-  here" for its owner. It takes 10 % of what the station has cost so far (founding,
+  here" for its owner, a row for each of theirs (never into a sector with another of theirs). It takes 10 % of what the station has cost so far (founding,
   slots, modules, levels), credits from its pool and steel from its stores, and comes
   with everything in it. The place must be one where a station could be founded, and
   it must have the modules a harsh one calls for. It is out of action for 30 minutes

@@ -2034,9 +2034,9 @@ class Sim:
         ended = self._take_up_work(ship, st, saved, resumed)
         if ship.docked is not None:
             AD.reached(self, pid, ship.sx, ship.sy)
-        own = self.book.of_owner(st.name)
-        if own is not None and own.complete(self.book.now()):
-            AD.reached(self, pid, own.sx, own.sy)
+        for own in self.book.owned(st.name):
+            if own.complete(self.book.now()):
+                AD.reached(self, pid, own.sx, own.sy)
         FB.learn(st, [i for d in st.stored.values() for i in d])
         back = self._trim_magazines(ship, st)
         self._fit_cargo(ship, sell=True)
@@ -2664,8 +2664,8 @@ class Sim:
             self.send(s.id, PN.space_panel(self, s))
             return
         if s.orbit is not None:
-            own = self.book.of_owner(s.name)
-            self._leave_orbit(s, "Leaving orbit." if own is not None and own.done_at else
+            own = self.book.owned(s.name)
+            self._leave_orbit(s, "Leaving orbit." if len(own) >= SN.MAX_OWNED and all(x.done_at for x in own) else
                               "Leaving orbit. [y=] now: your station.")
             s.left_orbit = self.ticks
             return
@@ -2681,9 +2681,8 @@ class Sim:
                     s.dock_req = idx
                     return say("Docking: slowing down.")
                 return self._dock(s, idx)
-        own = self.book.of_owner(s.name)
-        site = self.ships.get(own.ship) if own is not None and not own.complete(self.book.now()) else None
-        if site is not None and self.dist(s, site) <= SN.STATION_NEAR \
+        sites = [o for x in self.book.unfinished(s.name) if (o := self.ships.get(x.ship)) is not None]
+        if any(self.near(s, o.sx, o.sy) and self.dist(s, o) <= SN.STATION_NEAR for o in sites) \
                 or self.ticks - s.left_orbit <= SITE_TICKS:
             # their building site wants steel; or by a planet, where [y=] is for
             # orbit, just out of it: this is how a station is founded there

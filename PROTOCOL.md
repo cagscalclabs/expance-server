@@ -1044,7 +1044,7 @@ same STATUS and panel follow.
 Panel 2 is the cargo hold (tabs Systems, Cargo; the client shows its own
 Systems screen for tab 0). Panel 3 comes with flag 0x04 as the answer to
 ACTION 9 with nothing in range: found a station there (a text row: its
-name; 50,000 credits) or deliver steel plates to one being built, or have the pilot's
+name; from 50,000 credits) or deliver steel plates to one being built, or have the pilot's
 finished station move here (ENTER twice). While somebody
 hails the pilot, ACTION 9 is answered with that talk instead, wherever the ship is.
 

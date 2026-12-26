@@ -47,7 +47,7 @@ callsign; later the OIDC subject). A saved design that no longer validates
 | Heavy Cruiser (ring 4+) | 3/3/3/3/3/3 | 70 | 140 | 180 t | 120 PU | 30,000 cr | 8 |
 | Heavy Corvette (ring 4+) | 3/3/3/3/3/3 | 120 | 260 | 340 t | 160 PU | 40,000 cr | 16 |
 | Vex raider (AI only) | 2/2/1/1/1/1 | 45 | 60 | 70 t | 40 PU | — | 5 |
-| Starbase (player stations only) | 3/3/3/2/2/2 | 3,000 | 15,000 | 2,500 t | 400 PU | 50,000 cr founding | 120 |
+| Starbase (player stations only) | 3/3/3/2/2/2 | 3,000 | 15,000 | 2,500 t | 400 PU | 50,000 cr founding (+25,000 for each owned) | 120 |
 
 The **heavy ships** are sold only at a Waypoint in ring 4 or further out
 (`HullFrame.ring`, `ships.sold_elsewhere`); a pilot who has one refits it at any

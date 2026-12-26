@@ -138,7 +138,7 @@ class UiState:
     budget: int | None = None                     # Store: the daily budget being set
     give_cr: int = 0
     give_steel: int = 0
-    sure: bool = False                            # Missions: [del] was pressed once
+    sure: bool | tuple = False                    # Missions: [del] was pressed once; a move: the row [enter] was
     where: object = None                          # the berth these carts are for
 
     @property
@@ -1227,49 +1227,55 @@ def _hail_op(sim, s, st, ui, t, msg: P.PanelOp | P.UiAck) -> P.Ui:
 
 
 def _rows_space(sim, s, st) -> list[Row]:
-    stn = sim.book.of_owner(st.name)
-    rows = []
-    if stn is None:
+    """At most WINDOW rows: two for each station being built or moved, one for each
+    finished one, one to found another while there may be more."""
+    own = sim.book.owned(st.name)
+    sites = sim.book.unfinished(st.name)
+    sites.sort(key=lambda x: (x.sx, x.sy) != (s.sx, s.sy))       # (one in this sector first)
+    rows = [r for stn in sites for r in _rows_site(sim, s, stn)]
+    if len(own) < SN.MAX_OWNED:
         why, kit = site_problem(sim, s), site_kit(sim, s)
-        cost = _fmt(SN.founding_cost({} if SN.too_harsh(kit) else kit))
+        cost = _fmt(SN.founding_cost({} if SN.too_harsh(kit) else kit, len(own)))
         rows.append(Row(TEXT | (DIM if why else 0),
                         f"Found a station here|{cost} cr", ("found",),
                         (f"!{why}" if why else f"[enter], name it, [enter]: {cost} cr.") +
                         (f"|{f'With {SN.kit_text(kit)}'[:39]}" if kit and not SN.too_harsh(kit) else
                          f"|Then {SN.STATION_STEEL} steel plates finish it.")))
-        return rows
+    for stn in own:
+        if stn in sites:
+            continue
+        cr, steel = stn.move_price()
+        why = move_refused(sim, s, stn)
+        rows.append(Row(DIM if why else 0, f"Move {stn.name} here|{_fmt(cr)}+{steel}st", ("move", stn.id),
+                        _wrap(f"!{why}") if why else
+                        f"From {stn.sx},{stn.sy}, paid from its pool and|stores. Out of action for {SN.MOVE_S // 60} min."))
+    return rows
+
+
+def _rows_site(sim, s, stn) -> list[Row]:
+    """One that is being built or moved: the way to it, and what it waits for."""
     ship = sim.ships.get(stn.ship)
     near = ship is not None and sim.near(s, ship.sx, ship.sy) and \
         sim.dist(s, ship) <= SN.STATION_NEAR
-    now = sim.book.now()
-    if stn.complete(now):
-        rows.append(Row(DIM, f"{stn.name}: finished|{stn.sx},{stn.sy}", (),
-                        "Fly to it on the chart, [y=] to dock."))
-        cr, steel = stn.move_price()
-        why = move_refused(sim, s, stn)
-        rows.append(Row(DIM if why else 0, f"Move {stn.name} here|{_fmt(cr)}+{steel}st", ("move",),
-                        _wrap(f"!{why}") if why else
-                        f"[enter]: paid from its pool and stores.|It is out of action for {SN.MOVE_S // 60} min."))
-        return rows
-    elif stn.moving:
-        left = max(0, round((stn.done_at - now) / 60))
+    left = max(0, round((stn.done_at - sim.book.now()) / 60))
+    rows = []
+    if not near and ship is not None:            # (it is on no chart until it is finished)
+        from .guide import far
+        away = far(sim.dist(s, ship)) + " away" if (s.sx, s.sy) == (ship.sx, ship.sy) else "another sector"
+        rows.append(Row(GOOD, f"Fly to {stn.name}|{ship.sx},{ship.sy}", ("goto", stn.id),
+                        f"[enter] sets the autopilot to your|site: {away}."))
+    if stn.moving:
         rows.append(Row(DIM, f"{stn.name}: moving in|{left} min", (),
                         "Out of action until then: no guns, no|shields, no docking."))
     elif stn.done_at:
-        left = max(0, round((stn.done_at - now) / 60))
         rows.append(Row(DIM, f"{stn.name}: building|{left} min", (),
                         "All the steel is in: it is being finished."))
     else:
         rows.append(Row(0 if near else DIM,
-                        f"Deliver steel|{stn.built}/{SN.STATION_STEEL}", ("deliver",),
+                        f"Deliver steel to {stn.name}|{stn.built}/{SN.STATION_STEEL}", ("deliver", stn.id),
                         ("[enter] unloads the steel aboard." if near else
                          f"!Within {SN.STATION_NEAR / 1000:.0f} km of {stn.name} to deliver.")
                         + f"|{stn.steel_wanted()} more plates to go."))
-    if not near and ship is not None:            # (it is on no chart until it is finished)
-        from .guide import far
-        away = far(sim.dist(s, ship)) + " away" if (s.sx, s.sy) == (ship.sx, ship.sy) else "another sector"
-        rows.insert(0, Row(GOOD, f"Fly to {stn.name}|{ship.sx},{ship.sy}", ("goto",),
-                           f"[enter] sets the autopilot to your|site: {away}."))
     return rows
 
 
@@ -1278,18 +1284,28 @@ def site_problem(sim, s) -> str:
     st = sim.players.get(s.id)
     if st is None:
         return "No pilot."
-    if sim.book.of_owner(st.name) is not None:
-        return "You have a station already."
+    own = sim.book.owned(st.name)
+    if len(own) >= SN.MAX_OWNED:
+        return f"You have {SN.MAX_OWNED} stations already."
+    if one := _one_here(own, s):
+        return f"{one.name} is in this sector."
     kit = site_kit(sim, s)
     if why := place_problem(sim, s) or SN.too_harsh(kit):
         return why
-    if st.credits < SN.founding_cost(kit):
-        return f"It costs {_fmt(SN.founding_cost(kit))} cr."
+    if st.credits < SN.founding_cost(kit, len(own)):
+        return f"It costs {_fmt(SN.founding_cost(kit, len(own)))} cr."
     return ""
+
+
+def _one_here(own, s):
+    """The one of these stations that is in s's sector (a pilot may have one in each)."""
+    return next((x for x in own if (x.sx, x.sy) == (s.sx, s.sy)), None)
 
 
 def move_refused(sim, s, stn) -> str:
     """Why the pilot's station cannot move to where s is ('' if it can)."""
+    if one := _one_here([x for x in sim.book.owned(stn.owner) if x is not stn], s):
+        return f"{one.name} is in this sector."
     return SN.move_problem(sim, stn) or place_problem(sim, s, stn) or \
         SN.short_of(sim, stn, s.sx, s.sy, station_site(s))
 
@@ -1341,14 +1357,14 @@ def space_op(sim, pid: int, msg: P.PanelOp | P.UiAck) -> P.Ui | None:
     ui = _ui(sim, pid)
     ui.sel = _selectable(rows, min(msg.row, len(rows) - 1), 1)
     act = rows[ui.sel].act
+    stn = sim.book.stations.get(act[1]) if len(act) > 1 else None        # (its row is one of theirs)
     sure, ui.sure = ui.sure, False
-    if act == ("move",) and msg.key == PanelKey.ENTER:
-        stn = sim.book.of_owner(st.name)
+    if act[:1] == ("move",) and msg.key == PanelKey.ENTER:
         if why := move_refused(sim, s, stn):
             return space_panel(sim, s, f"!{why}", show=False)
-        if not sure:
-            ui.sure = True
-            return space_panel(sim, s, "!Move it here? Press [enter] again.", show=False)
+        if sure != act:                          # (of this one, not of another)
+            ui.sure = act
+            return space_panel(sim, s, f"!Move {stn.name}? Press [enter] again.", show=False)
         SN.move(sim, stn, s.sx, s.sy, station_site(s))
         return space_panel(sim, s, f"{stn.name} is on its way.", show=False)
     if act == ("found",) and msg.key == PanelKey.TEXT:
@@ -1359,22 +1375,21 @@ def space_op(sim, pid: int, msg: P.PanelOp | P.UiAck) -> P.Ui | None:
         if not name or not P.is_valid_text(name):
             return space_panel(sim, s, "!Name: 1-12 characters.", show=False)
         kit = site_kit(sim, s)
-        st.credits -= SN.founding_cost(kit)
+        st.credits -= SN.founding_cost(kit, len(sim.book.owned(st.name)))
         st.credits_dirty = True
         stn = sim.book.found(name, st.name, s.sx, s.sy, station_site(s))
         SN.fit_kit(stn, kit)
         SN.spawn(sim, stn)
         return space_panel(sim, s, f"{name} founded: bring {SN.STATION_STEEL} steel.",
                            show=False)
-    if act == ("goto",) and msg.key == PanelKey.ENTER:
-        ship = sim.ships.get(sim.book.of_owner(st.name).ship)
+    if act[:1] == ("goto",) and msg.key == PanelKey.ENTER:
+        ship = sim.ships.get(stn.ship)
         if ship is None or s.destroyed:
             return space_panel(sim, s, "!Not now.", show=False)
         sim.seek(s, ship, SN.STATION_RADIUS + SN.SITE_STOP)
         return space_panel(sim, s, "Course set.", show=False)
-    if act == ("deliver",) and msg.key == PanelKey.ENTER:
-        stn = sim.book.of_owner(st.name)
-        ship = sim.ships.get(stn.ship) if stn is not None else None
+    if act[:1] == ("deliver",) and msg.key == PanelKey.ENTER:
+        ship = sim.ships.get(stn.ship)
         if ship is None or not sim.near(s, ship.sx, ship.sy) or \
                 sim.dist(s, ship) > SN.STATION_NEAR:
             return space_panel(sim, s, f"!Fly within {SN.STATION_NEAR / 1000:.0f} km first.",

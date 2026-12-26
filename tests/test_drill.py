@@ -28,7 +28,7 @@ def base(*parts, name="Ann"):
     pid, s = pilot(sim, name)
     out_in_space(sim, s)
     found(sim, pid, s)
-    st = sim.book.of_owner(name)
+    st = sim.book.owned(name)[-1]
     finish(sim, clock, pid, s, st)
     st.slots = 12
     st.modules += [[int(p), {}] for p in parts]
@@ -114,7 +114,7 @@ def test_a_weak_base_falls_and_is_not_lost(monkeypatch):
         sim.damage(sim.ships[st.ship], (1.0, 0.0, 0.0), Damage(kinetic=5000.0), i)
     sim.step()
     assert d.state == DR.DONE and "fell to the AI skiffs" in d.head
-    assert st.ship in sim.ships and sim.book.of_owner("Ann") is st and state(sim, st) == was
+    assert st.ship in sim.ships and sim.book.owned("Ann")[-1] is st and state(sim, st) == was
     assert leftovers(sim)[0] == []
 
 

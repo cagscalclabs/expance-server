@@ -336,7 +336,7 @@ def ready(sim, clock):
 
 def move_row(sim, pid):
     s = sim.ships[pid]
-    return next((i, r) for i, r in enumerate(PN._rows_space(sim, s, sim.players[pid])) if r.act == ("move",))
+    return next((i, r) for i, r in enumerate(PN._rows_space(sim, s, sim.players[pid])) if r.act[:1] == ("move",))
 
 
 def test_a_starbase_moves_for_a_tenth_of_what_it_cost(world, clock):
@@ -357,7 +357,7 @@ def test_a_starbase_moves_for_a_tenth_of_what_it_cost(world, clock):
     assert not sim.charted(s.sx, s.sy) and not sim._may_dock(s, st)[0]      # nothing works yet
     SN.step(sim, o)
     assert o.shield == 0 and sim.book.finished_of("Ann") == 0
-    assert "moving in" in PN._rows_space(sim, s, sim.players[pid])[-1].cells
+    assert any("moving in" in r.cells for r in PN._rows_space(sim, s, sim.players[pid]))
     back = SN.Station.from_json(json.loads(json.dumps(st.to_json())))
     assert back.moving and back.moved == st.moved and back.done_at == st.done_at
     clock.t += SN.MOVE_S + 1

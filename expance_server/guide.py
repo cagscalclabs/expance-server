@@ -63,8 +63,9 @@ class Guide:
                     aims.append((Color.CYAN, self.errand(pid, s, st.errand)))
                 if st.mission is not None:
                     aims.append((Color.YELLOW, self.patrol(s, st)))
-                stn = self.sim.book.of_owner(st.name)
-                if stn is not None and stn.ship and not stn.opened:      # their building site: on no chart
+                sites = [x for x in self.sim.book.owned(st.name) if x.ship and not x.opened]
+                sites.sort(key=lambda x: (x.sx, x.sy) != (s.sx, s.sy))   # (the hint is of the first: one here, if any)
+                for stn in sites:                                        # their building sites: on no chart
                     aims.append((Color.GREEN, self.site(s, stn)))
             self.sim.aims[pid] = aims
             hint = P.Hint(0, 0, 0, NONE, 0, "")

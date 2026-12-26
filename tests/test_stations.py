@@ -79,7 +79,7 @@ def found(sim, pid, s, name="Kestrel"):
     (p,) = [m for m in sim.drain(pid) if isinstance(m, P.Ui)]
     assert p.class_ == P.UiClass.DOCK and p.sub == P.UiSub.SPACE
     p = key(sim, pid, PanelId.SPACE, PanelKey.TEXT, 0, text=name)
-    st = sim.book.of_owner(sim.players[pid].name)
+    st = sim.book.owned(sim.players[pid].name)[-1]
     assert st is not None, p.note
     return st
 
@@ -144,7 +144,7 @@ def test_founding_charges_and_puts_a_site_in_space_but_not_on_the_chart(world):
                    for sec in snap["sectors"] for b in sec["bodies"])
     assert not any(x["id"] == o.id for x in snap["ships"])
     # one each
-    assert "already" in PN.site_problem(world, s)
+    assert "in this sector" in PN.site_problem(world, s)
 
 
 def by_the_sun(sim, s, ls):
@@ -200,7 +200,7 @@ def test_by_a_brighter_star_it_burns_without_them(world, monkeypatch):
     for _ in range(S.CK.ticks(1800)):
         world.step()
         texts += [m.text for m in world.drain(pid) if isinstance(m, P.Msg)]
-        if world.book.of_owner("Ann") is None:
+        if not world.book.owned("Ann"):
             break
     assert any("overheating" in x for x in texts)
     assert any("destroyed by the heat" in x for x in texts)
@@ -222,7 +222,7 @@ def test_a_site_is_refused_where_it_cannot_stand(world, where, why):
     assert why in PN.site_problem(world, s)
     p = key(world, pid, PanelId.SPACE, PanelKey.OPEN)
     p = key(world, pid, PanelId.SPACE, PanelKey.TEXT, 0, text="Nope")
-    assert p.note.startswith("!") and world.book.of_owner("Ann") is None
+    assert p.note.startswith("!") and not world.book.owned("Ann")
 
 
 def test_steel_finishes_it_after_the_build_time(world, clock):
@@ -1046,7 +1046,7 @@ def test_a_site_survives_a_restart_where_it_was(tmp_path, clock, by):
     SN.save_hulls(w)
     w.book.save()
     w, body = start(ALPHA_EPOCH_UNIX + down)
-    st = w.book.of_owner("Ann")
+    st = w.book.owned("Ann")[-1]
     assert st.built == 100 and not st.done_at
     assert V.dist(V.sub(w.ships[st.ship].pos, body()), was) < 5e4       # (the 2 s the first world ran)
     st.built = SN.STATION_STEEL                                # finishing goes on while it is down
@@ -1056,7 +1056,7 @@ def test_a_site_survives_a_restart_where_it_was(tmp_path, clock, by):
     w, _ = start(ALPHA_EPOCH_UNIX + 2 * down)
     for _ in range(S.CK.ticks(2)):
         w.step()
-    assert w.book.of_owner("Ann").opened
+    assert w.book.owned("Ann")[-1].opened
 
 
 # ---- harsh places (site_needs) ----------------------------------------------------------------
@@ -1100,8 +1100,8 @@ def test_a_station_in_a_harsh_place_comes_with_what_it_takes_and_lasts(clock, wh
     cost = SN.founding_cost(needs)
     assert 300_000 - sim.players[pid].credits == cost > SN.STATION_COST
     st = SN.Station.from_json(json.loads(json.dumps(st.to_json())))       # (what is saved has it too)
-    assert st.kit == sim.book.of_owner("Ann").kit
-    st = sim.book.of_owner("Ann")
+    assert st.kit == sim.book.owned("Ann")[-1].kit
+    st = sim.book.owned("Ann")[-1]
     finish(sim, clock, pid, s, st)
     n = sum(needs.values())
     assert sorted(m[0] for m in st.modules[1:]) == sorted(p for p, k in needs.items() for _ in range(k))
@@ -1158,7 +1158,7 @@ def test_without_its_drives_it_sinks_until_they_are_mended(clock):
         m.hp = 0.0
     for _ in range(S.CK.ticks(1800)):
         sim.step()
-        if sim.book.of_owner("Ann") is None:
+        if not sim.book.owned("Ann"):
             break
     assert any("destroyed by gravity" in m.text for m in sim.drain(pid) if isinstance(m, P.Msg))
 
@@ -1187,3 +1187,85 @@ def test_a_stations_drives_do_not_upgrade(world):
     st.add_module(PartId.FUSION_DRIVE)
     with pytest.raises(SN.StationError):
         st.upgrade(0, T.StatId.THRUST)
+
+
+# ---- several stations ---------------------------------------------------------------------------
+
+def at_sector(sim, s, sx, sy):
+    s.sx, s.sy = sx, sy
+    sim.activate_around(sx, sy)
+    out_in_space(sim, s)
+
+
+def space_rows(sim, pid):
+    return PN._rows_space(sim, sim.ships[pid], sim.players[pid])
+
+
+def test_a_pilot_has_up_to_five_stations_one_in_a_sector(world, clock):
+    from expance_server.guide import Color
+    pid, s = pilot(world, credits=10 ** 7)
+    out_in_space(world, s)
+    x, y = s.sx, s.sy
+    one = found(world, pid, s, "One")
+    s.pos = V.add(s.pos, (0.0, 0.0, 4 * SN.STATION_MIN_SEP))
+    assert PN.site_problem(world, s) == "One is in this sector."
+    for k, name in enumerate(("Two", "Three", "Four", "Five"), 1):
+        at_sector(world, s, x + k, y)
+        i = next(i for i, r in enumerate(space_rows(world, pid)) if r.act == ("found",))
+        price = 50_000 + 25_000 * k
+        assert space_rows(world, pid)[i].cells.endswith(f"|{price:,} cr")
+        world.players[pid].credits = price - 1
+        assert PN.site_problem(world, s) == f"It costs {price:,} cr."
+        world.players[pid].credits = price
+        p = key(world, pid, PanelId.SPACE, PanelKey.TEXT, i, text=name)
+        assert "founded" in p.note and world.players[pid].credits == 0, p.note
+        rows = space_rows(world, pid)
+        assert len(rows) <= PN.WINDOW and rows[0].cells.startswith(f"Deliver steel to {name}")   # the one here first
+    own = world.book.owned("Ann")
+    assert [st.name for st in own] == ["One", "Two", "Three", "Four", "Five"] and own[0] is one
+    at_sector(world, s, x + 5, y)
+    assert "5 stations" in PN.site_problem(world, s)
+    assert not any(r.act == ("found",) for r in space_rows(world, pid))
+    for r in space_rows(world, pid):
+        assert len(r.cells) <= P.PANEL_CELL and all(len(d) <= 42 for d in r.detail.split("|"))
+    # steel goes to the one that is near, whichever row is first
+    at_sector(world, s, x + 2, y)
+    s.pos, s.cargo[ItemId.STEEL] = V.add(world.ships[own[2].ship].pos, (0.0, 3000.0, 0.0)), 40
+    i = next(i for i, r in enumerate(space_rows(world, pid)) if r.act == ("deliver", own[2].id))
+    key(world, pid, PanelId.SPACE, PanelKey.ENTER, i)
+    assert [st.built for st in own] == [0, 0, 40, 0, 0]
+    # and all of them are marked, the one in this sector first
+    world.guide.step()
+    sites = [a for c, a in world.aims[pid] if c == Color.GREEN]
+    assert len(sites) == 5 and "Three" in sites[0].text
+
+
+def test_each_of_several_stations_moves_by_itself(world, clock):
+    pid, s = pilot(world, credits=10 ** 7)
+    out_in_space(world, s)
+    x, y = s.sx, s.sy
+    own = []
+    for k in range(3):
+        at_sector(world, s, x + k, y)
+        st = world.book.found(f"S{k}", "Ann", s.sx, s.sy, PN.station_site(s))
+        SN.fit_kit(st, {})
+        SN.spawn(world, st)
+        st.built, st.done_at, st.credits, st.steel = SN.STATION_STEEL, clock.t, 10 ** 6, 5000
+        own.append(st)
+    clock.t += 1
+    SN.tick(world)
+    assert world.book.finished_of("Ann") == 3
+    world.ticks += 20_000
+    s.pos = V.add(s.pos, (0.0, 0.0, 4 * SN.STATION_MIN_SEP))         # in the third one's sector
+    assert PN.move_refused(world, s, own[0]) == "S2 is in this sector."
+    assert PN.move_refused(world, s, own[2]) == ""
+    at_sector(world, s, x + 4, y)
+    key(world, pid, PanelId.SPACE, PanelKey.OPEN)
+
+    def press(st):
+        i = next(i for i, r in enumerate(space_rows(world, pid)) if r.act == ("move", st.id))
+        return key(world, pid, PanelId.SPACE, PanelKey.ENTER, i)
+    assert "S0" in press(own[0]).note
+    assert "S1" in press(own[1]).note and not any(st.moving for st in own)      # another's row: asked again
+    press(own[1])
+    assert [st.moving for st in own] == [False, True, False] and (own[1].sx, own[1].sy) == (x + 4, y)

@@ -68,10 +68,12 @@ from .tech import ADVANCED_RANKS, StatId, level_limit, top_level, upgrade_cost
 
 log = logging.getLogger("expance.stations")
 
-STATION_COST = 50_000         # cr to found one
+STATION_COST = 50_000         # cr to found one ...
+STATION_COST_MORE = 25_000    # ... and this much more for each the pilot has already
 STATION_STEEL = 250           # steel plates to finish it (98 kg each: 24.5 t, three hold-loads)
 STATION_BUILD_S = 1800        # s to finish once the steel is all there (real time)
 STATION_SLOTS = 4             # module slots it starts with
+MAX_OWNED = 5                 # stations a pilot can have, one of them in a sector
 STATION_MAX_SLOTS = 12
 SLOT_COST = 8_000             # cr for the k-th slot bought: k x this ...
 SLOT_STEEL = 20               # ... and k x this many steel plates
@@ -700,8 +702,14 @@ class StationBook:
     def now(self) -> float:
         return self.clock()
 
-    def of_owner(self, name: str) -> Station | None:
-        return next((s for s in self.stations.values() if s.owned_by(name)), None)
+    def owned(self, name: str) -> list[Station]:
+        """All a pilot's stations, building sites too, oldest first."""
+        return sorted((s for s in self.stations.values() if s.owned_by(name)), key=lambda s: s.id)
+
+    def unfinished(self, name: str) -> list[Station]:
+        """Those of them being built or moved."""
+        now = self.now()
+        return [s for s in self.owned(name) if not s.complete(now)]
 
     def deals_of(self, name: str) -> int:
         return self.deals.get(name.lower(), 0)
@@ -887,8 +895,8 @@ def too_harsh(needs: dict[int, int]) -> str:
         max(needs, key=needs.get), "Too harsh here for any station.")
 
 
-def founding_cost(needs: dict[int, int]) -> int:
-    """cr to found a station with that: modules, slots past the first ones, and the
+def founding_cost(needs: dict[int, int], owned: int = 0) -> int:
+    """cr to found a station with that, for a pilot who has `owned` already: modules, slots past the first ones, and the
     steel of both."""
     n = sum(needs.values())
     cr, steel = 0, 0
@@ -897,7 +905,7 @@ def founding_cost(needs: dict[int, int]) -> int:
         cr, steel = cr + k * c, steel + k * s
     for k in range(1, max(0, n + 1 - STATION_SLOTS) + 1):
         cr, steel = cr + SLOT_COST * k, steel + SLOT_STEEL * k
-    return STATION_COST + cr + steel * ITEMS[ItemId.STEEL].price
+    return STATION_COST + STATION_COST_MORE * owned + cr + steel * ITEMS[ItemId.STEEL].price
 
 
 def kit_text(needs: dict[int, int]) -> str:
