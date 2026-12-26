@@ -202,7 +202,8 @@ and luminosity, densities).
   is 10 m/s² (at least 3 radii). It goes around gravity wells and bodies in
   the way.
   Manual steering, [+]/[−] or "cancel course" hands control back.
-- Camera: third person by default (75 m behind, 20 m up); [zoom] toggles the
+- Camera: third person by default (75 m behind, 20 m up;
+  further for the heavy ships); [zoom] toggles the
   first-person cockpit.
 
 ## Power
@@ -418,7 +419,10 @@ turns the ship to one target, so it is not available with more than one locked.
 in one section pool. A hit goes to the facet whose section axis is nearest
 its direction (ties to the stronger), so one emitter covers the ship and two
 split it in half. Facets charge from their own emitters; `Ship.shield` is
-their total (setting it shares a total out by the facets' pools).
+their total (setting it shares a total out by the facets' pools). The pilot
+moves charge between them (`shields.py`): [(] shares it equally, [)] sends it
+to the facets hit in the last 5 s from the others. It is free and instant, but
+makes no charge: the sides it leaves are bare until their emitters refill them.
 
 ## Credits
 
@@ -647,11 +651,16 @@ of it are saved with the pilot (`Errand.to_json`).
 
 ## What a ring opens
 
-Some things are first sold a way out: Auto-repair (ring 1), Advanced training I and II
-(rings 3 and 6) and electrum plate (ring 6). A pilot gets them by docking at any
+Some things are first sold a way out: Auto-repair (ring 1), the Quantum drive
+(ring 3), Advanced training I and II (rings 3 and 6) and electrum plate (ring 6). A pilot gets them by docking at any
 station in that ring once, or by owning a finished starbase there. From then on
 **every** station sells them to that pilot, in every ring (`advanced.reached`,
 `PlayerState.reach`, saved). It is each pilot's own, and is told in a message.
+
+The two **heavy ships** (Heavy Cruiser, Heavy Corvette) are stricter: only the
+shipyard of a Waypoint in ring 4 or further out builds them, every time. The
+shipyard lists them everywhere and says where to go. Each brings a blueprint that
+is the buyer's alone, never shared (SHIPS.md, Advanced shields and emitters).
 
 ## Player stations
 

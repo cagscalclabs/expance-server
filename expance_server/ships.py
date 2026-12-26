@@ -25,9 +25,9 @@ from enum import IntEnum
 
 from . import actions as A
 from .clock import fticks, ticks
-from .tech import (ArmorPlate, AutoRepair, Bridge, Capacitor, Cloak, Drive, Emitter, Fabricator, Family, Fit, Generator, Hold,
+from .tech import (ENERGY_PARTS, SHIELD_PARTS, WARP_TOP, Amplifier, ArmorPlate, AutoRepair, Bridge, Capacitor, Cloak, Drive, Emitter, Fabricator, Family, Fit, Generator, Hold,
                    Interposer, Launcher, Munition, Radiator, Rcs, Sensor, Shield, StatId, STATS, Tech,
-                   level_limit, stack_warp)
+                   level_limit, ship_warp)
 
 ARC = A.WEAPON_ARC   # every weapon's half-angle (dorsal/ventral mounts see wider: A.mount_arc)
 
@@ -123,6 +123,9 @@ class PartId(IntEnum):
     QI_DRIVE = 30        # (from a blueprint: the Relic's)
     ARC_CANNON = 31      # (from a blueprint: a magnetar's)
     FABRICATOR = 32      # (likewise; only starbases fit it: BASE_PARTS)
+    ADVANCED_SHIELDS = 33    # these two from the heavy ships' blueprints (HullFrame.blueprint)
+    ADVANCED_EMITTER = 34
+    QUANTUM_DRIVE = 35   # sold from ring 3 outward (OUTER_PARTS)
 
 
 class ItemId(IntEnum):
@@ -180,18 +183,24 @@ PARTS: dict[int, Part] = {p.id: p for p in (
     Part(P_.WARP_DRIVE, "Warp drive", "WARP", Cat.ENGINE, 2600, 22, -12.0,
          mask(Section.AFT), 25, "0.2c sublight, warp 3.", Drive(3.5e6, 0.2, 3.0)),
     # (no drive a shipyard sells to everyone is rated above warp 4; the faster ones
-    # are Vex designs, from blueprints)
+    # are Vex designs, from blueprints, and the Quantum drive, sold from ring 3)
     # a bigger fusion chamber (18 t in the fusion drive) and a compact Vex warp coil:
     # still lighter than the Warp drive (22 t), whose coil is an older, bulkier one
     Part(P_.ADVANCED_DRIVE, "Advanced drive", "ADRV", Cat.ENGINE, 3400, 20, -10.0,
          mask(Section.AFT), 28, "0.35c sublight, warp 4.", Drive(5.5e6, 0.35, 4.0)),
     # a bigger coil than the Warp drive's, and shielding against a star: the heaviest
     Part(P_.CORONA_DRIVE, "Corona drive", "CDRV", Cat.ENGINE, 6800, 26, -14.0,
-         mask(Section.AFT), 32, "0.4c sublight, warp 7.", Drive(7.0e6, 0.4, 7.0)),
+         mask(Section.AFT), 32, "0.4c sublight, warp 7.", Drive(7.0e6, 0.4, 7.0, holds=3)),
     # two coils round one core, to hold a second field inside the first: heavier than
     # the Corona drive's single one (26 t). Its field takes no other drive's beside it
     Part(P_.SLIPSTREAM, "Slipstream drive", "SLIP", Cat.ENGINE, 14000, 30, -18.0,
-         mask(Section.AFT), 34, "0.4c, warp 10. Won't stack.", Drive(6.0e6, 0.4, 10.0, alone=True)),
+         mask(Section.AFT), 34, "0.4c, warp 10. Won't stack.", Drive(6.0e6, 0.4, 10.0, holds=1, field="slipstream")),
+    # a Corona drive's coil (26 t) and the cryostat that keeps its core coherent: 2 t more.
+    # It is the one fast drive a station sells (OUTER_PARTS). Its field takes one other like
+    # it, and nearly all of that one's factor: two, fully upgraded, just beat three Corona drives
+    Part(P_.QUANTUM_DRIVE, "Quantum drive", "QDRV", Cat.ENGINE, 12000, 28, -16.0,
+         mask(Section.AFT), 33, "0.4c, warp 8.5. Two stack.",
+         Drive(6.5e6, 0.4, 8.5, holds=2, field="quantum", share=0.9)),
     Part(P_.RCS, "RCS cluster", "RCS", Cat.MANEUVER, 400, 4, -1.0, ALL, 15,
          "Faster turning.", Rcs(6000.0)),
     # energy weapons: (family, arc, fire), then cooldown (ticks), energy, damage,
@@ -269,6 +278,14 @@ PARTS: dict[int, Part] = {p.id: p for p in (
     # five-axis machining centre alone is about 20 t). No section takes it: a ship can't
     Part(P_.FABRICATOR, "Fabricator", "FAB", Cat.UTILITY, 12000, 40, -6.0, 0, 24,
          "Makes goods from steel. 6 PU/s", Fabricator(0.5)),
+    # a bank of field shapers and the phase clock that keeps the emitters in step: an
+    # emitter's own coils (8 t) and a quarter as much again in control gear
+    Part(P_.ADVANCED_SHIELDS, "Advanced shields", "ASHD", Cat.UTILITY, 16000, 10, -3.0, ALL, 20,
+         "+1 level on all shield stats.", Amplifier(SHIELD_PARTS)),
+    # a pulse-forming network and cooled bus bars to every energy weapon: the same mass
+    # as a beam laser with its optics and supply (11 t)
+    Part(P_.ADVANCED_EMITTER, "Advanced emitter", "AEMT", Cat.UTILITY, 18000, 11, -3.0, ALL, 20,
+         "+1 level on energy gun stats.", Amplifier(ENERGY_PARTS)),
 )}
 del P_, L, PL, DS, SL, EL
 
@@ -278,13 +295,17 @@ del P_, L, PL, DS, SL, EL
 BLUEPRINT_PAY = 10_000       # cr for sharing one at a Waypoint (and a diplomacy point)
 BLUEPRINTS = frozenset({PartId.ADVANCED_DRIVE, PartId.CORONA_DRIVE, PartId.SOLAR_PULSE,
                         PartId.CLOAK, PartId.SLIPSTREAM, PartId.QI_DRIVE, PartId.ARC_CANNON,
-                        PartId.FABRICATOR})
+                        PartId.FABRICATOR, PartId.ADVANCED_SHIELDS, PartId.ADVANCED_EMITTER})
+# these come with a ship the pilot bought (HullFrame.blueprint): theirs alone wherever they are
+# handed in, never shared, and no pay for it
+PERSONAL = frozenset({PartId.ADVANCED_SHIELDS, PartId.ADVANCED_EMITTER})
+AMPLIFIERS = (PartId.ADVANCED_SHIELDS, PartId.ADVANCED_EMITTER)
 BASE_PARTS = frozenset({PartId.FABRICATOR})     # only starbases fit them (stations.STATION_PARTS)
 
 
 # parts only sold to pilots who have docked this many rings out (PlayerState.reach); from then
 # on every station sells them (session.handle_design)
-OUTER_PARTS = {PartId.AUTO_REPAIR: 1}
+OUTER_PARTS = {PartId.AUTO_REPAIR: 1, PartId.QUANTUM_DRIVE: 3}
 
 
 def sold_further_out(old: Design | None, new: Design, ring: int) -> int | None:
@@ -574,11 +595,19 @@ class HullFrame:
     capacitor: float    # built-in capacitor, PU
     player: bool = True
     bridge_fatal: bool = True   # losing the bridge destroys it (a station: only its keel)
+    room: int = 4               # slots a section can grow to with hardpoint kits (<= MAX_SLOTS)
+    drive: float = 1.0          # x its engines' thrust and its RCS's turning
+    swift: float = 1.0          # x its engines' sublight speed and warp factor
+    thrift: float = 1.0         # x what its systems draw (not life support, nor shots)
+    ring: int = 0               # sold only at a Waypoint this far out or further (0: anywhere)
+    blueprint: int = 0          # the part whose blueprint comes with it (PERSONAL)
 
 
 class FrameId(IntEnum):
     SKIFF = 1
     CORVETTE = 2
+    HEAVY_CRUISER = 3
+    HEAVY_CORVETTE = 4
     VEX_RAIDER = 100
     VEX_CHAMPION = 101   # boss: Pluto's champion
     VEX_CORONA = 102     # boss: in orbit around the Sun
@@ -589,6 +618,15 @@ FRAMES: dict[int, HullFrame] = {f.id: f for f in (
     HullFrame(FrameId.SKIFF, "Skiff", (2, 2, 2, 2, 1, 1), 40, 70, 60, 1000, 8, 1, 40.0),
     HullFrame(FrameId.CORVETTE, "Corvette", (3, 3, 2, 2, 2, 2), 60, 110, 140, 2500, 8, 2,
               60.0),
+    # the heavy ships. The cruiser is built for speed: a corvette's beam, half as long
+    # again (56 m), so by its skin 1.4 x a corvette's 140 t, less for a lighter truss. The
+    # heavy corvette is the battleship: 60 m, 1.5 x a corvette every way (2.25 x the skin:
+    # 315 t) and thicker plating on it
+    HullFrame(FrameId.HEAVY_CRUISER, "Heavy Cruiser", (3, 3, 3, 3, 3, 3), 70, 140, 180, 30_000, 8, 6,
+              120.0, room=5, drive=1.3, swift=1.15, thrift=0.8, ring=4,
+              blueprint=PartId.ADVANCED_SHIELDS),
+    HullFrame(FrameId.HEAVY_CORVETTE, "Heavy Corvette", (3, 3, 3, 3, 3, 3), 120, 260, 340, 40_000, 16, 7,
+              160.0, room=5, ring=4, blueprint=PartId.ADVANCED_EMITTER),
     HullFrame(FrameId.VEX_RAIDER, "Vex raider", (2, 2, 1, 1, 1, 1), 45, 60, 70, 0, 5, 3,
               40.0, player=False),
     # the bosses (easter eggs): a corvette-sized champion and a heavy ship
@@ -608,7 +646,7 @@ FRAMES: dict[int, HullFrame] = {f.id: f for f in (
               400.0, player=False, bridge_fatal=False),
 )}
 
-MAX_SLOTS = 4                 # per section, wire limit (hardpoint kits stop there)
+MAX_SLOTS = 5                 # per section, wire limit (hardpoint kits stop at HullFrame.room)
 START_CREDITS = 15_000
 DAILY_CREDITS = 2_500            # every pilot, once a day
 DAILY_PER_STATION = 500          # ... and for each finished starbase they own
@@ -694,9 +732,28 @@ class Design:
             rest.append((int(s), int(i), int(stat), int(level)))
         return dataclasses.replace(self, mods=tuple(sorted(rest)) or None)
 
-    def tech_at(self, s: int, i: int) -> Tech:
-        """The tech of the part in (s, i) as built: with its upgrades."""
-        return PARTS[self.slots[s][i]].tech.upgraded(self.levels(s, i))
+    def tech_at(self, s: int, i: int, gains: dict[str, int] | None = None) -> Tech:
+        """The tech of the part in (s, i) as built: with its upgrades, and the
+        free levels of the amplifiers aboard (`gains`: of those that work now)."""
+        tech, levels = PARTS[self.slots[s][i]].tech, self.levels(s, i)
+        if tech.fed_by:
+            free = (self.gains() if gains is None else gains).get(tech.fed_by, 0)
+            if free:
+                levels = {stat: levels.get(stat, 0) + free for stat in tech.upgrades}
+        return tech.upgraded(levels)
+
+    def gains(self) -> dict[str, int]:
+        """{Amplifier.feeds: free levels}, every amplifier aboard working."""
+        got = self.__dict__.get("_gains")
+        if got is None:                          # once per design (it is frozen)
+            got = {}
+            if any(self.count(p) for p in AMPLIFIERS):
+                for s, i, p in self.parts():
+                    if p.id in AMPLIFIERS:
+                        t = p.tech.upgraded(self.levels(s, i))
+                        got[t.feeds] = max(got.get(t.feeds, 0), t.gain)
+            object.__setattr__(self, "_gains", got)
+        return got
 
     def count(self, pid: int) -> int:
         counts = self.__dict__.get("_counts")
@@ -977,7 +1034,7 @@ class Stats:
     draw: float = 0.0          # PU/s full-load continuous draw
     accel: float = 0.0         # m/s^2 combat acceleration
     sublight: float = 0.0      # m/s max sublight speed
-    warp: float = 0.0          # max warp factor (tech.stack_warp of the warp engines)
+    warp: float = 0.0          # max warp factor (tech.ship_warp of the warp engines)
     turn: float = BASE_TURN    # deg/s
     cooling: float = 0.0       # heat/s from radiators at full level
     rockets: int = 0           # ready rounds in all launchers' magazines
@@ -989,8 +1046,7 @@ class Stats:
     weapons: int = 0
     thrust: float = 0.0        # N, all engines
     turn_k: float = 0.0        # RCS turning (deg/s x t)
-    warp_drives: list[float] = field(default_factory=list)   # each warp engine's factor
-    lone_drives: list[float] = field(default_factory=list)   # ... of those that don't stack
+    warp_drives: list = field(default_factory=list)          # each warp engine: (factor, its Drive)
 
 
 def derive(d: Design) -> Stats:
@@ -1011,7 +1067,11 @@ def derive(d: Design) -> Stats:
             st.rockets += t.mag
         if p.is_weapon:
             st.weapons += 1
-    st.warp = stack_warp(st.warp_drives, st.lone_drives)
+    st.warp = min(WARP_TOP, ship_warp(st.warp_drives) * f.swift)
+    st.sublight *= f.swift
+    st.thrust *= f.drive
+    st.turn_k *= f.drive
+    st.draw *= f.thrift
     st.mass = round(mass)
     m = max(1, st.mass)
     st.accel = st.thrust / (m * 1000.0)
@@ -1041,6 +1101,15 @@ def refit_charge(old: Design | None, new: Design, price=None) -> int:
     return int(round(charge))
 
 
+def sold_elsewhere(old: Design | None, new: Design, ring: int) -> str:
+    """Why the frame of `new` can't be bought where the pilot is ('' if it can, or is
+    theirs already): `ring` of the Waypoint they are docked at, -1 if at none."""
+    f = FRAMES[new.frame]
+    if not f.ring or ring >= f.ring or old is not None and old.frame == new.frame:
+        return ""
+    return f"{f.name}: a Waypoint in ring {f.ring}+."
+
+
 class DesignError(ValueError):
     pass
 
@@ -1054,7 +1123,7 @@ def validate(d: Design, allow_ai: bool = False) -> Stats:
     if len(d.slots) != NSECT:
         raise DesignError("Design needs all 6 sections.")
     for s, row in enumerate(d.slots):
-        if len(row) != f.slots[s] + d.extra_at(s) or len(row) > MAX_SLOTS:
+        if len(row) != f.slots[s] + d.extra_at(s) or len(row) > f.room:
             raise DesignError(f"Wrong slot count: {SECTION_NAMES[s]}.")
         for pid in row:
             if pid == 0:

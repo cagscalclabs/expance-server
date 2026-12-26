@@ -49,6 +49,7 @@ from .sprites import SpriteCache
 from .spatial import MIN_ENTITIES, SpatialIndex
 from . import workshop as WS
 from . import spar as SQ
+from . import shields as SD
 from . import stations as SN
 from . import panel as PN
 from .clock import fticks, ticks
@@ -84,9 +85,9 @@ from . import intel as IN
 from . import temper as TE
 from . import wake as WK
 from .news import News, lines
-from .tech import AIM_MAX, Emitter, Launcher, Munition, stack_warp
+from .tech import AIM_MAX, SHIELD_PARTS, WARP_TOP, Emitter, Launcher, Munition, ship_warp
 from .store import POINTS, SharedBook
-from .ships import (ALLOYS, AMMO, BLUEPRINT_PAY, EMITTERS, LASERS, LAUNCHERS, MUNITIONS, SHIELDS, WEAPON_PARTS,
+from .ships import (ALLOYS, AMMO, BLUEPRINT_PAY, PERSONAL, EMITTERS, LASERS, LAUNCHERS, MUNITIONS, SHIELDS, WEAPON_PARTS,
                     C, ENGINES, FRAMES, GENERATORS, ITEMS, PARTS, POD_RELOAD_TICKS,
                     POD_ROCKETS, REFUND_RATE, SECTION_NAMES, SELL_RATE, SENSOR_BASE,
                     SENSOR_PER_ARRAY, START_CREDITS, DAILY_CREDITS, DAILY_PER_STATION, VEX_DESIGN, WARP_DRAW_FACTOR, Design,
@@ -503,6 +504,7 @@ class Ship:
     # facet, covering the hits nearest its axis (see facet_for); `shield`
     # is their total
     facets: dict[int, float] = field(default_factory=dict)
+    facet_hit: dict[int, int] = field(default_factory=dict)   # facet -> tick a shot last hit it
     shield_cd: int = 0
     levels: list[int] = field(default_factory=lambda: [LEVEL_MAX] * NSYS)
     req: list[float] = field(default_factory=lambda: [0.0] * NSYS)   # PU/s asked
@@ -2576,6 +2578,8 @@ class Sim:
             self.send(s.id, P.Msg(Channel.SYSTEM, f"Mode {COMBAT_MODES[s.combat_mode]}."))
         elif action == Action.MULTI_TARGET:
             self._toggle_multi(s)
+        elif action in (Action.SHIELDS_EQUAL, Action.SHIELDS_HIT):
+            SD.order(self, s, action == Action.SHIELDS_HIT)
         elif action == Action.TOGGLE_CAMERA:
             s.third_person = not s.third_person
         elif action == Action.ALL_STOP and s.course is not None and s.course.follow:
@@ -2765,27 +2769,41 @@ class Sim:
         p = self.players.get(s.id)
         if p is None or not p.blueprints or s.docked is None:
             return
-        self.send(s.id, P.Msg(Channel.SYSTEM, {
-            "share": f"Blueprints aboard: share them with every pilot in the Refit tab, "
-                     f"{BLUEPRINT_PAY:,} cr each.",
-            "own": "Blueprints aboard: unlock them for yourself in the Refit tab.",
-            "": "Blueprints aboard: take them to a Waypoint or your own station."}
-            [self._blueprint_place(s)]))
+        where = self._blueprint_place(s)
+        if where == "share" and p.blueprints - PERSONAL:
+            self.send(s.id, P.Msg(Channel.SYSTEM, "Blueprints aboard: share them with every pilot in the "
+                                                  f"Refit tab, {BLUEPRINT_PAY:,} cr each."))
+            if not p.blueprints & PERSONAL:
+                return
+        self.send(s.id, P.Msg(Channel.SYSTEM, "Blueprints aboard: unlock them for yourself in the Refit tab."
+                              if where else "Blueprints aboard: take them to a Waypoint or your own station."))
+
+    def frame_bought(self, pid: int, frame: int) -> None:
+        """The pilot bought this frame (not one they had): its blueprint, if it has one
+        and it is not theirs yet, is aboard."""
+        p, part = self.players[pid], FRAMES[frame].blueprint
+        if not part or part in p.unlocked or part in p.blueprints:
+            return
+        p.blueprints.add(part)
+        p.record_dirty = True
+        self.send(pid, P.Msg(Channel.SYSTEM, f"Aboard: the {PARTS[part].name} blueprint, yours alone. "
+                                             "Unlock it in the Refit tab."))
 
     def redeem_blueprint(self, pid: int, part: int) -> str:
         """Hand in a blueprint where the pilot is docked. At their own
         station: the part is in their shipyard (to buy), nobody else's. At a
         Waypoint: in everyone's, for good, for BLUEPRINT_PAY and a
-        diplomacy point. Returns the panel's note."""
+        diplomacy point. One that came with a ship (PERSONAL) is the pilot's
+        alone at either. Returns the panel's note."""
         p, s = self.players[pid], self.ships.get(pid)
         if s is None or s.docked is None or part not in p.blueprints:
             return "!That blueprint is not aboard."
         name, where = PARTS[part].name, self._blueprint_place(s)
         if not where:
             return "!Only at a Waypoint or your own station."
-        if where == "own":
+        if where == "own" or part in PERSONAL:
             if part in p.unlocked:
-                return "!Yours already. A Waypoint pays for it."
+                return "!Yours already." + ("" if part in PERSONAL else " A Waypoint pays for it.")
             p.unlocked.add(part)
             p.blueprints.discard(part)
             p.record_dirty = p.catalog_dirty = True
@@ -3203,19 +3221,16 @@ class Sim:
         for pid in _SUBLIGHT_DRIVES:
             for m in s.hull.working(pid):
                 best = max(best, m.tech.sublight * C * m.efficiency)
-        return best
+        return best * s.hull.frame.swift
 
     def sublight_cap(self, s: Ship) -> float:
         return self.sublight_rating(s) * s.levels[System.ENGINES] / LEVEL_MAX
 
     def warp_rating(self, s: Ship) -> float:
         """Max warp from the working warp engines (each x its health),
-        stacked like the design's (tech.stack_warp)."""
-        fs: tuple[list[float], list[float]] = ([], [])
-        for pid in _WARP_DRIVES:
-            for m in s.hull.working(pid):
-                fs[m.tech.alone].append(m.tech.warp * m.efficiency)
-        return stack_warp(*fs)
+        stacked like the design's (tech.ship_warp)."""
+        return min(WARP_TOP, ship_warp((m.tech.warp * m.efficiency, m.tech) for pid in _WARP_DRIVES
+                                       for m in s.hull.working(pid)) * s.hull.frame.swift)
 
     def warp_cap(self, s: Ship) -> float:
         """Highest warp factor allowed now (engine health x engine level)."""
@@ -3259,8 +3274,8 @@ class Sim:
         return self._warp_now(s) * min(1.0, s.ratio)
 
     def _drive_draw(self, s: Ship) -> float:
-        return sum(-PARTS[e].power * m.efficiency for e in ENGINES
-                   for m in s.hull.working(e))
+        return s.hull.frame.thrift * sum(-PARTS[e].power * m.efficiency for e in ENGINES
+                                         for m in s.hull.working(e))
 
     def _target_speed(self, s: Ship) -> float:
         """Speed the flight assist is steering for this tick (before brownout)."""
@@ -3271,6 +3286,8 @@ class Sim:
 
     def _step_power(self, s: Ship) -> None:
         h = s.hull
+        if h.amplify():                           # an amplifier lost, or back
+            self.rearm(s)
         st = h.stats
         gen = fusion = economy = 0.0
         dry = GA.dry(s)
@@ -3313,6 +3330,12 @@ class Sim:
             * lv[System.WEAPONS]
         req[System.COOLING] = RADIATOR_DRAW * len(h.working(PartId.RADIATOR)) * lv[System.COOLING]
         req[System.RCS] = RCS_DRAW * len(h.working(PartId.RCS)) * lv[System.RCS]
+        for m in h.amps:                          # each off the share of what it feeds
+            if m.online:
+                k = System.SHIELDS if m.tech.feeds == SHIELD_PARTS else System.WEAPONS
+                req[k] -= PARTS[m.part].power * lv[k]
+        if h.frame.thrift != 1.0:                 # (the engines' has it: _drive_draw)
+            req = [r if k == System.ENGINES else r * h.frame.thrift for k, r in enumerate(req)]
         req[System.LIFE] = LIFE_DRAW if any(m.hp > 0 for m in h.by_part.get(PartId.BRIDGE, ())) \
             else 0.0
         demand = sum(req)
@@ -3702,7 +3725,7 @@ class Sim:
         else:
             dl = VW.DrawList()
         third = s.third_person or s.watch != 0
-        cam = VW.Camera.for_ship(V.ZERO, s.frame, third) if not s.watch else \
+        cam = VW.Camera.for_ship(V.ZERO, s.frame, third, s.radius) if not s.watch else \
             VW.Camera.behind(s.frame, DR.WATCH_BACK, DR.WATCH_UP, V.mul(s.frame.up, DR.WATCH_AIM))
         flags = VW.VIEW_THIRD if third else 0
         if s.warp:
@@ -5603,7 +5626,9 @@ class Sim:
         self._fight_hit(target, attacker, weapon, total)
         if target.boss is not None and total > 0 and attacker in self.players:
             target.fought.add(self.players[attacker].name.lower())
-        facet = target.facet_for(body) if target.shield > 0 else None
+        facet = target.facet_for(body)
+        if facet is not None and attacker != target.id and total > 0:
+            target.facet_hit[facet] = self.ticks
         charge = target.facets.get(facet, 0.0) if facet is not None else 0.0
         if charge > 0 and total > 0:
             soak = min(charge, total * (1.0 - pierce))

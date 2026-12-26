@@ -18,7 +18,7 @@ from . import clock
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 32
+PROTO_MINOR = 34
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = clock.TICK_RATE   # ticks (and VIEWs) a second
@@ -30,7 +30,7 @@ MAX_STR = 255
 GALAXY_SIZE = 256         # sectors per axis
 FIX_ONE = 65536           # fix32: light-seconds with 16 fraction bits
 NSECT = 6
-MAX_SLOTS = 4             # per section in a design
+MAX_SLOTS = 5             # per section in a design (1.34)
 MAX_WEAPONS = 8           # STATUS weapon list
 MAX_EXTRA = 2             # STATUS: locks besides the target (1.32)
 MAX_CONTACTS = 16
@@ -173,6 +173,8 @@ class Action(IntEnum):
     CLOAK = 15           # the cloaking device on / off (1.26)
     INTERPOSE = 16       # the QI Drive: jump to the course that is set (1.27)
     MULTI_TARGET = 17    # one lock at a time, or as many as the sensors keep (1.32)
+    SHIELDS_EQUAL = 18   # share the shields' charge equally between the facets (1.33)
+    SHIELDS_HIT = 19     # ... or send it to those under attack
 
 
 class System(IntEnum):
@@ -2044,7 +2046,7 @@ class UiAck(Message):
         return cls(r.u8(), r.u8(), r.u8(), r.u8(), r.u8(), r.str())
 
 
-MAX_SYSTEM_ROWS = 24      # SYSTEMS rows (6 sections x 4 slots)
+MAX_SYSTEM_ROWS = 30      # SYSTEMS rows (6 sections x 5 slots)
 
 
 @dataclass

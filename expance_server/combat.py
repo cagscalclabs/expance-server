@@ -39,7 +39,7 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass, field
 
-from .ships import (ALLOYS, FRAMES, NSECT, PARTS, Alloy, Design,
+from .ships import (ALLOYS, AMPLIFIERS, FRAMES, NSECT, PARTS, Alloy, Design,
                     ADJACENT_PAIRS, PartId, Section, Stats, adjacent, derive, resist)
 from .clock import TICK
 from .tech import Tech
@@ -192,6 +192,8 @@ class Hull:
         self.by_part: dict[int, list[Module]] = {}
         for m in self.modules:
             self.by_part.setdefault(m.part, []).append(m)
+        self.amps = [m for p in AMPLIFIERS for m in self.by_part.get(p, ())]
+        self.gains = design.gains()        # the free levels its modules' techs have now
         self.keel = float(self.frame.keel * k)
         self.max_keel = float(self.frame.keel * k)
         self.dead = False
@@ -230,6 +232,25 @@ class Hull:
             st.armor = max(0.0, min(st.max_armor, st.armor + max(0.0, gain)))
         for m in self.modules:
             m.tech = design.tech_at(m.section, m.slot)
+        self.gains = design.gains()
+        self.amplify()
+
+    def amplify(self) -> bool:
+        """The shields and energy weapons have the free levels of the amplifiers
+        that are online (Tech Amplifier). True if that changed any tech."""
+        if not self.amps:
+            return False
+        now: dict[str, int] = {}
+        for m in self.amps:
+            if m.online:
+                now[m.tech.feeds] = max(now.get(m.tech.feeds, 0), m.tech.gain)
+        if now == self.gains:
+            return False
+        self.gains = now
+        for m in self.modules:
+            if m.tech.fed_by:
+                m.tech = self.design.tech_at(m.section, m.slot, now)
+        return True
 
     def jolt(self, s: int, amount: float, rep: HitReport) -> None:
         """Damage straight into the modules of section s (a disruptor), past

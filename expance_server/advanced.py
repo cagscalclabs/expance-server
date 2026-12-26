@@ -17,7 +17,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from .galaxy import ring_of
-from .ships import MUNITIONS, OUTER_ITEMS, OUTER_PARTS, PARTS
+from .ships import FRAMES, MUNITIONS, OUTER_ITEMS, OUTER_PARTS, PARTS
 from .tech import ADVANCED_RANKS, COMBAT, DEFENSE, LEVELS_PER_RANK, max_level, upgrade_cost
 
 RINGS = (3, 6)                 # the ring each rank is first sold in
@@ -97,11 +97,16 @@ def reached(sim, pid: int, sx: int, sy: int) -> None:
     st, ring = sim.players[pid], ring_of(sx, sy)
     if ring <= st.reach:
         return
-    new, st.reach, st.record_dirty = opened(st.reach, ring), ring, True
+    old = st.reach
+    new, st.reach, st.record_dirty = opened(old, ring), ring, True
     if new:
         from .protocol import Channel, Msg
         sim.send(pid, Msg(Channel.SYSTEM, f"Ring {ring} reached. Every station has these for you now: "
                                           f"{', '.join(new)}."))
+    heavy = [f.name for f in FRAMES.values() if f.player and old < f.ring <= ring]
+    if heavy:
+        from .protocol import Channel, Msg
+        sim.send(pid, Msg(Channel.SYSTEM, f"The shipyards of Waypoints this far out also build the {' and the '.join(heavy)}."))
 
 
 def blocked(st, branch: str, ring: int) -> str:

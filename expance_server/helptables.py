@@ -12,7 +12,7 @@ from html import escape
 from . import ships as SH
 from .clock import seconds
 from .ships import ALLOYS, FRAMES, ITEMS, MUNITIONS, PARTS, SECTION_NAMES, TEMPLATES, ItemCat
-from .tech import (AIM_MAX, EFFICIENCY_RANGE, STATS, ArmorPlate, AutoRepair, Bridge, Capacitor, Drive, Emitter, Fabricator, Family, Generator, Hold,
+from .tech import (AIM_MAX, SHIELD_PARTS, Amplifier, EFFICIENCY_RANGE, STATS, ArmorPlate, AutoRepair, Bridge, Capacitor, Drive, Emitter, Fabricator, Family, Generator, Hold,
                    Launcher, Radiator, Rcs, Sensor, Shield, StatId, upgrade_cost)
 
 DAMAGE_KIND = {Family.LASER: "Thermal", Family.PLASMA: "Thermal 70 % + explosive 30 %, heats the section",
@@ -59,7 +59,9 @@ def effect(p: SH.Part) -> str:
         return f"Makes {num(t.output)} PU/s."
     if isinstance(t, Drive):
         warp = f"warp {num(t.warp)}" if t.warp else "no warp"
-        return f"{num(t.thrust / 1e6)} MN thrust; {num(t.sublight)}c sublight, {warp}."
+        stacks = "" if not t.holds else " Doesn't stack." if t.holds == 1 else \
+            f" At most {t.holds} drives stack" + (", only with each other." if t.field else ".")
+        return f"{num(t.thrust / 1e6)} MN thrust; {num(t.sublight)}c sublight, {warp}.{stacks}"
     if isinstance(t, Rcs):
         return "Turns the ship faster."
     if isinstance(t, ArmorPlate):
@@ -78,6 +80,9 @@ def effect(p: SH.Part) -> str:
                 "sold only at stations in ring 1 and beyond.")
     if isinstance(t, Fabricator):
         return "Makes materials, rounds and gas from steel, for a starbase's stock; see Your own station."
+    if isinstance(t, Amplifier):
+        what = "shield" if t.feeds == SHIELD_PARTS else "energy weapon"
+        return f"+1 free level in every upgradeable stat of every {what} aboard, +3 fully upgraded; see The heavy ships."
     if isinstance(t, Capacitor):
         return f"Stores {num(t.charge)} PU more."
     if isinstance(t, Emitter):
@@ -95,6 +100,8 @@ def parts() -> str:
         shop = "station only" if p.id == SH.PartId.LIGHT_SHIELD else cr(p.cost)
         if p.id in SH.BLUEPRINTS:
             shop += " + blueprint"
+        elif p.id in SH.OUTER_PARTS:
+            shop += f" (ring {SH.OUTER_PARTS[p.id]})"
         rows.append([f"<strong>{escape(p.name)}</strong> <code>{p.abbr}</code>", shop,
                      f"{p.mass} t", power, (where(p.sections) if p.sections else "starbases only") + (" (1 aft)" if p.id in SH.WEAPON_PARTS else ""), str(p.hp) if p.hp else "—",
                      effect(p)])
@@ -172,7 +179,8 @@ def frames() -> str:
             continue
         slots = " / ".join(str(n) for n in f.slots)
         rows.append([f"<strong>{escape(f.name)}</strong>", slots, str(f.structure), str(f.keel),
-                     str(f.base_armor), f"{f.mass} t", f"{num(f.capacitor)} PU", cr(f.cost)])
+                     str(f.base_armor), f"{f.mass} t", f"{num(f.capacitor)} PU",
+                     cr(f.cost) + (f", Waypoints from ring {f.ring}" if f.ring else "")])
     return _table(["Frame", "Slots fore / aft / port / starboard / dorsal / ventral",
                    "Structure a section", "Keel", "Base armor", "Mass", "Capacitor", "Price"], rows)
 

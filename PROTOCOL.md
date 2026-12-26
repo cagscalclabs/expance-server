@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.32
+# ExpanCE wire protocol, version 1.34
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -46,6 +46,8 @@ here and lands in both repos together.
 | 1.30 | Scanning a locked ship: PANEL 5 (Intel), opened with PANEL_OP key 0 and sent unasked while it is open; upgrade stats 23, Intel, and 24, Intel resist |
 | 1.31 | UI (0xAA) and UI_ACK (0x1C) replace PANEL and PANEL_OP |
 | 1.32 | Several targets at once: ACTION 17, STATUS `multi` and `extra` at its end, upgrade stat 25, Targeting |
+| 1.33 | ACTIONs 18 and 19 move charge between the shield facets |
+| 1.34 | The heavy ships: a section of a design has up to 5 slots, SYSTEMS up to 30 rows, PARTS up to 40 parts; frames 3 Heavy Cruiser and 4 Heavy Corvette, parts 33 Advanced shields, 34 Advanced emitter and 35 Quantum drive, upgrade stat 26, Boost |
 
 ## Transport
 
@@ -154,6 +156,8 @@ ACTION codes:
 | 15 | cloaking device on / off (1.26, below) |
 | 16 | QI Drive: jump to the course's mark (1.27, below) |
 | 17 | multi-target: one lock, or as many as the sensors keep (below, 1.32) |
+| 18 | shields: share the charge equally between the facets (below, 1.33) |
+| 19 | shields: send the charge to the facets under attack (below, 1.33) |
 
 **Cloak** (ACTION 15). A ship with a working cloaking device is hidden: no
 other pilot's VIEW draws it, and CONTACTS lists it only for a ship whose
@@ -272,6 +276,13 @@ follow the target. With more than one ship locked, ATK Z80 is not available:
 the mode becomes ATK eZ80, and ACTION 12 is refused with a MESSAGE. STATUS
 `multi` and `extra` show it; it is off after signing on.
 
+**Shield orders** (1.33) move charge between the ship's shield facets; none is
+made, and no facet takes more than it can hold. ACTION 18 (the client's `(`)
+shares all of it equally. ACTION 19 (`)`) fills the facets that were hit in the
+last 5 s from those that were not, which give in proportion to what they have.
+Each is done once, at once, and answered with a MESSAGE; STATUS `shield` shows
+the result.
+
 ACTION 9 (the client's [y=]) is the only way to dock; nothing docks by
 itself. Within a station's ring + 600 m and out of warp, it sets the speed to
 0, cancels the course and docks (EVENT 5) once the ship is at 30 m/s or less;
@@ -319,7 +330,7 @@ its one recipient as a CHAT whose text starts with `[PM] `.
 
 ```
 u8 frame_id
-6 × { u8 n (0..4, must equal the frame's slot count plus the hardpoints fitted
+6 × { u8 n (0..5, must equal the frame's slot count plus the hardpoints fitted
          to that section), n × u8 part_id (0 = empty) }
 ```
 
@@ -901,8 +912,9 @@ The client keeps the rows of each frame at `first`.
 The catalog is the pilot's own: parts that need a blueprint are left out until
 the pilot has unlocked it or any pilot has shared it at a Waypoint, and DESIGN
 refuses them until then. When it grows the
-server sends all of PARTS again, mid-game, from `first` 0. It holds at most 32
-parts.
+server sends all of PARTS again, mid-game, from `first` 0. It holds at most 40
+parts (32 before 1.34). The blueprints of parts 33 and 34 come with a heavy ship
+and unlock the part for that pilot only, at a Waypoint too.
 
 ### FRAMES
 
@@ -911,6 +923,11 @@ u32 credits         // the pilot's wallet
 u8  count
 count × { u8 id, str name (≤16), 6 × u8 slots, u16 structure, u16 keel, u16 mass_t, u16 cost }
 ```
+
+Every frame a pilot can fly is listed. Frames 3 and 4 (1.34) are sold only at a
+Waypoint in ring 4 or further out: a DESIGN that changes to one anywhere else is
+answered with a DESIGN_RESULT that says so. A pilot who has one refits it at any
+station.
 
 ### TEMPLATES
 
@@ -1137,7 +1154,7 @@ u8  slot_mask       // bit n: section n can take another slot
 u8  slot_jobs       // hardpoints ordered (1.26, with the two below)
 u8  slot_section    // where the first of them goes
 u16 slot_left       // s until it is done, estimate
-u8  count           // <= 24
+u8  count           // <= 30 (24 before 1.34)
 count × { u8 section, u8 slot, u8 part, u8 alloy, u8 health, u8 plates,
           u16 build_s }
 str text            // result of the last SYSTEMS_OP, or "" (≤ 60 chars)
@@ -1194,7 +1211,8 @@ elsewhere it waits.
   takes 15 s per tonne of the part times the new level, at the station
   rate. It pauses if the ship undocks.
 * **Hardpoint** (op 7, `section` 0–5) fits a hardpoint kit from the hold
-  to the section: one more slot (a section holds at most 4), for
+  to the section: one more slot (a section holds at most 4,
+  5 on a heavy ship: `slot_mask`), for
   `slot_plates` plates of the frame's alloy taken when ordered (kit and
   plates come back if stopped). Docked or within 50 km of a station; it
   takes 60 s there and pauses elsewhere. The new slot is empty: the pilot
@@ -1240,7 +1258,8 @@ thrust (+10 %) for engines; 10 output (+10 %) for generators; 11 cooling
 (+15 %) for radiators; 12 range (+15 %) for sensors; 13 capacity (+20 %)
 for capacitors and cargo holds; 14 turning (+10 %) for RCS; 17 cloak
 (harder to find, 1 stealth point a level) for the cloaking device; 20 precision
-(1,000 km, then 500, 200 and 50) for the QI Drive. Any other level costs
+(1,000 km, then 500, 200 and 50) for the QI Drive; 26 boost (2 levels: 2, then 3 free levels
+for what the part feeds) for the Advanced shields and the Advanced emitter. Any other level costs
 35 % of the part's price times the level (at least 50 credits). Upgrades
 are part of the design and stay with the part through refits; those of a
 part that comes off go into the next of its kind the pilot fits.

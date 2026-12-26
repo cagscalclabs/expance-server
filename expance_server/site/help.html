@@ -160,6 +160,7 @@
           <tr><td><kbd>X,T,θ,n</kbd></td><td><strong>Engage</strong>: lock the next contact (nearest first) and follow it in the combat mode. Press again to disengage; the lock stays. See <a href="#weapons-engage">Engaging</a>.</td></tr>
           <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd></td><td><strong>Combat mode</strong> while engaged: ATK Z80, ATK eZ80 or DEFENSE. It is kept until you change it.</td></tr>
           <tr><td><kbd>apps</kbd></td><td><strong>Multi-target</strong> on or off: lock 2 or 3 enemies at once. Needs a sensor array with the Targeting upgrade.</td></tr>
+          <tr><td><kbd>(</kbd> <kbd>)</kbd></td><td><strong>Shields:</strong> <kbd>(</kbd> shares the charge equally between all sides, <kbd>)</kbd> sends it to the sides under attack.</td></tr>
           <tr><td><kbd>sto→</kbd></td><td><strong>Film the battle</strong> you were just in: after a fight ends you have 30 seconds to ask, and the film appears under the map on the World Map page after the server's nightly restart. Battles nobody asks for are not kept.</td></tr>
           <tr><td><kbd>alpha</kbd></td><td><strong>Fire at will</strong>: every weapon that has your locked target in its arc empties at it (see <a href="#weapons-aim">Aiming and firing</a>).</td></tr>
           <tr><td><kbd>math</kbd></td><td><strong>Scan</strong> the ship you have locked. Once a scan has worked, <kbd>math</kbd> opens what is known of it (see <a href="#scan">Scanning a ship</a>).</td></tr>
@@ -336,6 +337,19 @@
 
         <h3 id="ships-frames">Hull frames</h3>
         {{table:frames}}
+        <h4 id="drives">How warp drives stack</h4>
+        <p>Your fastest drive counts in full and each other one adds 60 % of its warp factor. A stack with a <strong>Corona drive</strong> in it takes 3 drives at most. The <strong>quantum drive</strong> (warp 8.5, sold once you have docked in ring 3) stacks only with one more quantum drive, which adds 90 %: two of them fully upgraded reach warp 18.1, just ahead of three fully upgraded Corona drives (17.7). A <strong>slipstream drive</strong> stacks with nothing. Drives past the limit still add thrust, and your ship uses whichever stack is fastest.</p>
+        <h4 id="heavy">The heavy ships</h4>
+        <p>The <strong>Heavy Cruiser</strong> and the <strong>Heavy Corvette</strong> are built only at Waypoints in ring 4 and further out. Dock at one, open the shipyard from the Refit tab and change the hull. Once you have one, you can refit it at any station.</p>
+        <ul>
+          <li>The <strong>Heavy Cruiser</strong> is fast and efficient: 30 % more thrust and turning, 15 % more sublight speed and warp factor, and its systems draw 20 % less power.</li>
+          <li>The <strong>Heavy Corvette</strong> is a battleship: twice a Corvette's structure and armor, and a much stronger keel, but it is slow to turn and heavy to push.</li>
+          <li>Both have 3 slots in every section, and hardpoint kits take each to 5 (other ships stop at 4).</li>
+          <li><strong>Advanced shields</strong> come as a blueprint with your first Heavy Cruiser. Fitted, the module gives every shield aboard 1 free level in each of its stats, on top of the levels you paid for and past the usual top. Upgrade the module twice for 2, then 3.</li>
+          <li>The <strong>Advanced emitter</strong> comes as a blueprint with your first Heavy Corvette, and does the same for every energy weapon. Launchers gain nothing.</li>
+          <li>Only the best module of each kind counts, and it stops working while it is knocked out. Any ship can carry one.</li>
+          <li>These two blueprints are <strong>yours alone</strong>. Unlock them on the Refit tab at a Waypoint or your own station: nobody else gets the part, and there is no pay. Do it before you undock, because an unused blueprint is lost with the ship.</li>
+        </ul>
 
         <h3 id="ships-templates">Templates</h3>
         <p>New pilots start from a template and can change any slot. Part codes are listed under <a href="#modules-list">Every part</a>.</p>
@@ -449,6 +463,7 @@
         <header><h2 id="shields-h">Shields</h2><span>09</span></header>
         <p>A shield is a pool of points in front of the hull. While it has points, it soaks <strong>every kind</strong> of damage before armor, heat or structure come into it. When the pool runs out, the rest of that hit goes through.</p>
         <p>Each section with an emitter is a <strong>facet</strong> of the shield, and emitters in the same section pool into one. A hit is taken by the facet whose section faces nearest the direction it came from. One emitter covers the whole ship; two split it in half (fore and aft: the front half and the back half); and so on, up to six, one per section. Each facet charges from its own emitters, and a hit drains only the facet it struck, so turn a fresh facet toward the enemy (DEFENSE mode does it for you). The HUD shows all the facets together.</p>
+        <p>With emitters in two or more sections you can move charge between them. <kbd>(</kbd> shares what is left equally. <kbd>)</kbd> takes it from the sides nobody is shooting at and fills those hit in the last 5 seconds. Neither adds any charge, so after <kbd>)</kbd> your other sides are weak until their own emitters recharge them.</p>
         {{table:shields}}
         <ul>
           <li><strong>Recharge</strong> starts 2 seconds after the last hit, each facet at its own emitters' rate times the shield power level. A shield draws its full power only while it is recharging, and a tenth of that while full.</li>
@@ -470,7 +485,7 @@
           <li><strong>Repair</strong> a part with plates of its own alloy from your hold: from nothing to full costs a quarter of a rebuild. The hull row mends structure and keel. Docked, the station repairs everything instead.</li>
           <li><strong>Rebuild</strong> a part in a better alloy (steel, then titanium, then durasteel, then electrum): 2 plates per tonne of the part, 20 seconds per tonne, four times faster docked or within 50 km of a station. The part keeps working meanwhile and comes back whole.</li>
           <li><strong>Rebuild the hull frame</strong> in a better alloy: 1 plate per 2 tonnes of the empty frame. It takes a while: a Skiff 20 minutes, a Corvette about 47 (four times faster at a station).</li>
-          <li><strong>Hardpoints:</strong> a hardpoint kit from a station, fitted from the shipyard while docked (Refit, <kbd>alpha</kbd>), adds one slot to a section, up to 4. It also takes plates of the frame's alloy and adds 1.2 t to the frame.</li>
+          <li><strong>Hardpoints:</strong> a hardpoint kit from a station, fitted from the shipyard while docked (Refit, <kbd>alpha</kbd>), adds one slot to a section, up to 4 (5 on a <a href="#heavy">heavy ship</a>). It also takes plates of the frame's alloy and adds 1.2 t to the frame.</li>
         </ul>
         <h3 id="electrum">Electrum</h3>
         <p>The best alloy is not simply for sale. <strong>Electrum</strong> is a mineral that gathers only near very strong magnetic fields: <a href="#magnetar">magnetars</a> and black holes. Stop near one (the autopilot's stopping place is close enough) and pieces come aboard by themselves, one every 15 seconds. A starbase's <a href="#fabricator">Fabricator</a> makes electrum plates from four pieces and two titanium plates. Stations sell the plates too, once you have docked in ring 6.</p>
@@ -520,7 +535,7 @@
               <li><strong>At a station you own</strong>, the part is unlocked for you alone.</li>
               <li><strong>At a Waypoint</strong>, it is unlocked for every pilot, and you get <strong>10,000 credits and 1 diplomacy point</strong>. Each blueprint can be shared only once.</li>
             </ul>
-            Either way, you still buy the part in the shipyard.</li>
+            Either way, you still buy the part in the shipyard. (The blueprints that come with the <a href="#heavy">heavy ships</a> are yours alone at both.)</li>
         </ul>
         <h3 id="points">Points</h3>
         <p>Pilots collect <strong>diplomacy</strong>, <strong>combat</strong> and <strong>stealth</strong> points. Yours are listed on the Cargo screen (<kbd>window</kbd>, then right).</p>
@@ -546,7 +561,7 @@
 
         <h3 id="beyond">Beyond Home</h3>
         <p>Every ring outward is harder. Home gets harder as you leave its centre; everywhere else it is the other way round, and the centre is the worst of it. Your sensors know nothing of a sector until you enter it. From then on it stays on your charts. If what they find there is well beyond your ship, they say so: <em>Sensors indicate hostiles that outmatch you.</em></p>
-        <p>Some things are first sold further out: Auto-repair in ring 1, Advanced training in rings 3 and 6, electrum plates in ring 6. Dock there once, or finish a starbase there, and from then on every station anywhere sells them to you.</p>
+        <p>Some things are first sold further out: Auto-repair in ring 1, the quantum drive in ring 3, Advanced training in rings 3 and 6, electrum plates in ring 6. Dock there once, or finish a starbase there, and from then on every station anywhere sells them to you.</p>
         <p>In the dark between two sectors you may pass a stray planet, a comet, an asteroid or even a black hole.</p>
 
         <h3 id="ghost">Ghosts</h3>

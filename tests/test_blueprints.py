@@ -268,7 +268,7 @@ def test_a_film_follows_the_fight_into_the_sun(sol, tmp_path):
 # ---- blueprints
 def test_no_shipyard_drive_is_above_warp_4():
     for p, d in SH.ENGINES.items():
-        assert d.warp <= 4.0 or p in SH.BLUEPRINTS
+        assert d.warp <= 4.0 or p in SH.BLUEPRINTS or p in SH.OUTER_PARTS
     top = SH.ENGINES[Pt.WARP_DRIVE].warp
     assert top == 3.0 < SH.ENGINES[Pt.ADVANCED_DRIVE].warp
 
@@ -347,7 +347,7 @@ def test_your_own_station_unlocks_it_for_you_alone(sol, monkeypatch):
     assert sim.builds(other) == {Pt.ADVANCED_DRIVE} and st.points["diplomacy"] == 1
 
 
-@pytest.mark.parametrize("part", sorted(SH.BLUEPRINTS))
+@pytest.mark.parametrize("part", sorted(SH.BLUEPRINTS - SH.PERSONAL))
 def test_every_blueprint_can_be_won_and_handed_in_both_ways(sol, monkeypatch, part):
     sim, pid, s = sol
     st, name = sim.players[pid], SH.PARTS[part].name

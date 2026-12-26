@@ -428,7 +428,7 @@ and the pilot need not be online unless it says so. TIME is `30m` (or just
 | `/grant NAME credits N` | Credits. N may be negative, to take back a mistake |
 | `/grant NAME points diplomacy\|combat\|stealth N` | Points, likewise |
 | `/grant NAME material steel\|titanium\|durasteel\|electrum\|ore N` | Plates (`ore`: the mineral electrum) into the hold: they must be flying or docked, with room |
-| `/grant NAME tech ID` | Unlock a blueprint in their shipyard, by number or name (24 Advanced drive, 25 Corona drive, 26 Solar pulse, 27 Cloaking device, 28 Slipstream drive, 30 QI Drive, 31 Arc cannon) |
+| `/grant NAME tech ID` | Unlock a blueprint in their shipyard, by number or name (24 Advanced drive, 25 Corona drive, 26 Solar pulse, 27 Cloaking device, 28 Slipstream drive, 30 QI Drive, 31 Arc cannon, 33 Advanced shields, 34 Advanced emitter) |
 | `/webchat on\|off` | Open or close the website's chat box, until the next restart |
 | `/webchat unblock WHO` | Let a web visitor blocked for spam chat again: their handle or address, as `/bans` shows it |
 | `/expand`, `/expand cancel` | One more ring of sectors at the next start, or not after all |

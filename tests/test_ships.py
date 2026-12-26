@@ -27,7 +27,7 @@ def test_catalog_fits_the_wire():
     for p in SH.PARTS.values():
         assert len(p.name) <= 16 and len(p.abbr) <= 4 and len(p.blurb) <= 30
         assert 0 <= p.cost <= 0xFFFF and -3276 <= p.power <= 3276
-    assert len(SH.PARTS) <= 32                    # client MAX_PARTS
+    assert len(SH.PARTS) <= 40                    # client MAX_PARTS
     for f in SH.FRAMES.values():
         assert f.cost <= 0xFFFF and len(f.name) <= 16
 

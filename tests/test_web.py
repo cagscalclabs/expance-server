@@ -212,7 +212,7 @@ def test_help_text_numbers_match_the_code():
     assert S.FOLLOW_SENSORS == 0.5 and S.PRACTICE_CLEAR == 3000.0
     assert S.BOUNTY == 400 and S.BOUNTY_SPREAD == 200
     assert SH.START_CREDITS == 15_000 and SH.REFUND_RATE == 0.5 and SH.SELL_RATE == 0.5
-    assert SH.BASE_TURN == 25.0 and SH.MAX_TURN == 120.0 and SH.MAX_SLOTS == 4
+    assert SH.BASE_TURN == 25.0 and SH.MAX_TURN == 120.0 and SH.MAX_SLOTS == 5
     assert SH.SENSOR_BASE == 50_000.0 and SH.HARDPOINT_T == 1.2
     assert SH.PLATES_PER_TONNE == 2 and SH.REPAIR_SHARE == 0.25
     assert SH.HULL_PLATES_PER_TONNE == 0.5

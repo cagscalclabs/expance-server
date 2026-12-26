@@ -20,7 +20,7 @@ MESSAGE channel 0, wherever the pilot is.
   in credits when ordered (tech.upgrade_cost), worked at the station rate
   while docked (tech.upgrade_seconds).
 * Hardpoint: a hardpoint kit from the hold fitted to a section (one more
-  slot, up to MAX_SLOTS), with plates of the frame's alloy
+  slot, up to HullFrame.room), with plates of the frame's alloy
   (ships.slot_plates); docked or near a station.
 
 Jobs queue (QUEUE_MAX); only the first progresses. One that has to wait
@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING
 from . import protocol as P
 from . import vec as V
 from .protocol import Channel
-from .ships import (ALLOYS, ARMOR_PER_PLATE, FRAMES, ITEMS, MAX_SLOTS, MUNITIONS, NSECT, PARTS,
+from .ships import (ALLOYS, ARMOR_PER_PLATE, FRAMES, ITEMS, MUNITIONS, NSECT, PARTS,
                     REPAIR_SHARE, SECTION_NAMES, ItemId, PartId, build_plates, hull_plates,
                     munitions_for, resist, slot_plates)
 from . import advanced as AD
@@ -312,7 +312,7 @@ def _order_hardpoint(sim: Sim, s: Ship, st: PlayerState, section: int) -> str:
     if not near_station(sim, s):
         return "Fitting a hardpoint needs a station."
     pending = sum(1 for j in st.jobs if j.kind == HARDPOINT and j.section == section)
-    if len(s.design.slots[section]) + pending >= MAX_SLOTS:
+    if len(s.design.slots[section]) + pending >= FRAMES[s.design.frame].room:
         return f"The {SECTION_NAMES[section]} has no room for more."
     if s.cargo.get(ItemId.HARDPOINT_KIT, 0) <= 0:
         return "Needs a hardpoint kit in the hold."
@@ -470,7 +470,7 @@ def _fits(s: Ship, job: Job) -> bool:
     if job.section == HULL:
         return True
     if job.kind == HARDPOINT:
-        return len(s.design.slots[job.section]) < MAX_SLOTS
+        return len(s.design.slots[job.section]) < FRAMES[s.design.frame].room
     part = _part(s, job.section, job.slot)
     return bool(part) and (job.kind != UPGRADE or job.alloy in PARTS[part].tech.upgrades)
 
@@ -563,7 +563,7 @@ def systems_msg(sim: Sim, pid: int, text: str = "") -> P.Systems:
     pending = [sum(1 for j in st.jobs if j.kind == HARDPOINT and j.section == k)
                for k in range(NSECT)]
     mask = sum(1 << k for k in range(NSECT)
-               if len(s.design.slots[k]) + pending[k] < MAX_SLOTS)
+               if len(s.design.slots[k]) + pending[k] < FRAMES[s.design.frame].room)
     return P.Systems(flags, plates, job.kind if job else 0, job.section if job else 0,
                      job.slot if job else 0, job.alloy if job else 0,
                      _wait(sim, s, st, job) if job else 0,
@@ -651,7 +651,7 @@ def part_msg(sim: Sim, pid: int, op: int, section: int, slot: int, arg: int) -> 
         text = _load(sim, s, section, slot, arg)
     part = PARTS[pid_]
     alloy = s.design.alloy(section, slot)
-    tech = s.design.tech_at(section, slot)
+    tech = s.design.tech_at(section, slot, s.hull.gains)
     m = s.hull.module_at(section, slot)
     if part.id == PartId.ARMOR:
         x = s.hull.sections[section]
@@ -666,6 +666,8 @@ def part_msg(sim: Sim, pid: int, op: int, section: int, slot: int, arg: int) -> 
         emp = f"offline {m.scrambled:.0f} s" if m.alive and not m.online else \
             f"{m.holds:.0f}, takes {resist(alloy, 'electric'):.0%}"
         lines.insert(2, ("EMP limit", emp))
+        if tech.fed_by and (free := s.hull.gains.get(tech.fed_by, 0)):
+            lines.insert(3, ("Boost", f"+{free} level{'s' if free > 1 else ''}"))
         if isinstance(tech, Launcher):               # (a full page: the calculator shows 10 beside the rounds)
             lines = [x for x in lines if x[0] != "Family"]
     ups = []

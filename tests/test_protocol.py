@@ -380,7 +380,7 @@ def test_frame_too_long():
 # ---- 1.1+ specifics ---------------------------------------------------------
 
 def test_version_constants():
-    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 32)
+    assert P.PROTO_VERSION == (P.PROTO_MAJOR, P.PROTO_MINOR) == (1, 34)
     assert (P.Hello(name="x").major, P.Hello(name="x").minor) == P.PROTO_VERSION
 
 
@@ -406,7 +406,7 @@ def test_design_slot_limit():
     with pytest.raises(P.ProtocolError):
         P.decode(0x20, bytes([0, 1, P.MAX_SLOTS + 1]) + b"\x00" * 10)
     with pytest.raises(ValueError):
-        P.encode(P.DesignMsg(0, P.WireDesign(1, ((0,) * 5,) + ((),) * 5)))
+        P.encode(P.DesignMsg(0, P.WireDesign(1, ((0,) * (P.MAX_SLOTS + 1),) + ((),) * 5)))
 
 
 def test_sprite_slot_63_is_fine_and_colour_check_does_not_apply():

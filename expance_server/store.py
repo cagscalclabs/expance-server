@@ -28,7 +28,7 @@ import tempfile
 from pathlib import Path
 
 from .protocol import GALAXY_SIZE
-from .ships import BLUEPRINTS, ITEMS, KEPT_MAX, START_CREDITS, Kept, Design, DesignError, validate
+from .ships import BLUEPRINTS, ITEMS, KEPT_MAX, PERSONAL, START_CREDITS, Kept, Design, DesignError, validate
 
 log = logging.getLogger("expance.store")
 
@@ -324,7 +324,7 @@ class SharedBook:
             try:
                 raw = json.loads(self.path.read_text())
                 self.parts = {int(k): str(v) for k, v in raw.get("parts", {}).items()
-                              if k.isdigit() and int(k) in BLUEPRINTS}
+                              if k.isdigit() and int(k) in BLUEPRINTS - PERSONAL}
                 self.owed = {str(k): [f for f in v if isinstance(f, str)]
                              for k, v in raw.get("owed", {}).items() if isinstance(v, list)}
             except (OSError, ValueError, AttributeError) as e:

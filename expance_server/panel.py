@@ -53,7 +53,7 @@ from . import protocol as P
 from . import stations as SN
 from . import treaty as TY
 from .protocol import PanelId, PanelKey, UiClass, UiSub, UiKey, UiMask, UI_F_SEL, UI_F_REFIT
-from .ships import (ALLOYS, BASE_PARTS, BLUEPRINT_PAY, ITEMS, MODULE_ITEM, OUTER_ITEMS, PARTS, PartId,
+from .ships import (ALLOYS, BASE_PARTS, BLUEPRINT_PAY, ITEMS, MODULE_ITEM, OUTER_ITEMS, PARTS, PERSONAL, PartId,
                     PRACTICE_ITEM, STATION_MODULES, ItemCat, ItemId, build_plates, buildable,
                     cargo_kg, fit_module)
 from .store import POINTS
@@ -509,7 +509,9 @@ def _rows_cargo(sim, s) -> list[Row]:
     p = sim.players[s.id]
     if p.blueprints:
         rows.append(Row(HEAD, "Blueprints aboard"))
-        rows += [Row(0, PARTS[k].name, (), "Hand it in at a Waypoint or your own|"
+        rows += [Row(0, PARTS[k].name, (), "Yours alone: unlock it at a Waypoint or|"
+                                           "your own station. Lost if the ship is."
+                     if k in PERSONAL else "Hand it in at a Waypoint or your own|"
                                            "station. Lost if the ship is.")
                  for k in sorted(p.blueprints)]
     rows.append(Row(HEAD, "Your points"))
@@ -671,7 +673,13 @@ def _rows_refit(sim, pid, s, ui) -> list[Row]:
     rows.append(Row(HEAD, "Blueprints aboard"))
     for k in sorted(p.blueprints):
         name = PARTS[k].name
-        if where == "share":
+        if where and k in PERSONAL and k not in p.unlocked:
+            rows.append(Row(GOOD, f"{name}|unlock", ("blueprint", k),
+                            "[enter]: you alone can buy it then.|It came with your ship: never shared."))
+        elif k in PERSONAL:
+            rows.append(Row(DIM, f"{name}|{'yours already' if where else ''}", (),
+                            "Unlock it at a Waypoint or your own|station. Nobody else can use it."))
+        elif where == "share":
             rows.append(Row(GOOD, f"{name}|share: +{_fmt(BLUEPRINT_PAY)} cr", ("blueprint", k),
                             ("[enter]: every starbase can fit it then.|" if k in BASE_PARTS else
                              "[enter]: every pilot can buy it then.|") +

@@ -37,9 +37,10 @@ FOV_DEG = 60.0
 FOCAL = (P.VIEW_W / 2) / math.tan(math.radians(FOV_DEG / 2))   # ~277 px
 CX, CY = P.VIEW_W // 2, P.VIEW_H // 2
 NEAR = 1.0                      # m
-CHASE_BACK = 75.0               # m behind the ship
+CHASE_BACK = 75.0               # m behind the ship (further for a bigger one: CHASE_FITS)
 CHASE_UP = 20.0                 # m above
 CHASE_AIM = 250.0               # camera looks at this point ahead of the ship
+CHASE_FITS = 20.0               # m: the radius of the biggest ship seen from there (a Corvette)
 AIM_DIST = 1000.0               # m, crosshair projection distance in 3rd person
 BYTE_BUDGET = P.MAX_FRAME - 1 - 9 - P.GLOW_SIZE - 2 * P.MAX_SLIDES  # frame less type byte, VIEW header, glow, slides
 STAR_COUNT = 480
@@ -84,6 +85,13 @@ MODELS: dict[int, dict] = {
         "engines": [(-8.5, 0, 0)],
     },
 }
+# the heavy ships: the corvette's lines, long and slim (the cruiser, 56 m) or broad and deep (the
+# heavy corvette, 60 m)
+for _m, _r, _kx, _ky, _kz in ((6, 28.0, 1.4, 1.1, 0.9), (7, 30.0, 1.5, 1.5, 1.7)):
+    MODELS[_m] = {"radius": _r, "verts": [(x * _kx, y * _ky, z * _kz) for x, y, z in MODELS[2]["verts"]],
+                  "edges": MODELS[2]["edges"],
+                  "engines": [(x * _kx, y * _ky, z * _kz) for x, y, z in MODELS[2]["engines"]]}
+del _kx, _ky, _kz
 # the Vex bosses: the raider's shape, bigger (Pluto's champion, the Sun's corona)
 for _m, _r in ((4, 18.0), (5, 30.0)):
     _k = _r / MODELS[3]["radius"]
@@ -158,11 +166,12 @@ class Camera:
         return W @ C.T, np.subtract(pos, self.eye) @ C.T
 
     @classmethod
-    def for_ship(cls, pos: V.Vec, frame: V.Frame, third: bool) -> "Camera":
+    def for_ship(cls, pos: V.Vec, frame: V.Frame, third: bool, radius: float = 0.0) -> "Camera":
         if not third:
             return cls(pos, frame)
-        eye = V.add(V.add(pos, V.mul(frame.fwd, -CHASE_BACK)), V.mul(frame.up, CHASE_UP))
-        look = V.add(pos, V.mul(frame.fwd, CHASE_AIM))
+        k = max(1.0, radius / CHASE_FITS)
+        eye = V.add(V.add(pos, V.mul(frame.fwd, -CHASE_BACK * k)), V.mul(frame.up, CHASE_UP * k))
+        look = V.add(pos, V.mul(frame.fwd, CHASE_AIM * k))
         cam = cls(eye, V.Frame(V.sub(look, eye), frame.up))
         cam.back = cam.to_cam(pos)[2]
         return cam

@@ -691,6 +691,11 @@ class Session:
             far = SH.sold_further_out(saved, d, max(st.reach, ring_of(ship.sx, ship.sy) if ship is not None else 0))
             if far is not None:
                 raise SH.DesignError(f"{SH.PARTS[far].name}: dock in ring {SH.OUTER_PARTS[far]} once first.")
+            at_waypoint = ship is not None and ship.docked is not None and \
+                self.server.sim.station_at(self.server.sim.galaxy.sector(ship.sx, ship.sy), ship.docked) is None
+            why = SH.sold_elsewhere(saved, d, ring_of(ship.sx, ship.sy) if at_waypoint else -1)
+            if why:
+                raise SH.DesignError(why)
         except SH.DesignError as e:
             ok_shape = d.frame in SH.FRAMES and SH.FRAMES[d.frame].player and _shape_ok(d)
             stats = SH.derive(d) if ok_shape else None
@@ -718,6 +723,8 @@ class Session:
                                 else ("Refitted." if refit else "Commissioned. Launching...")))
         if refit:
             self.server.sim.refit(self.pid, d)
+            if saved is None or saved.frame != d.frame:
+                self.server.sim.frame_bought(self.pid, d.frame)
             log.info("%s: %r refitted to a %s (%+d cr, %d left)", self.peer, self.name,
                      SH.FRAMES[d.frame].name, -charge, st.credits)
             self.send_status(force=True)

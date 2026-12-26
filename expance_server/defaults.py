@@ -759,7 +759,75 @@ def station() -> dict:
     return b.finish(40.0)
 
 
-SHIP_MODELS = {1: skiff, 2: corvette, 3: vex_raider, 4: vex_champion, 5: vex_corona}
+@lru_cache(maxsize=None)
+def heavy_cruiser() -> dict:
+    """Heavy Cruiser: built for speed. A long needle with a swept wing each
+    side, a low glass bridge and three big engines abreast."""
+    b = Builder()
+    st = [(28.0, 0, 0, 0.0), (22.0, 1.6, 1.0, 0.0), (12.0, 3.6, 2.0, 0.1), (0.0, 5.0, 2.6, 0.2),
+          (-12.0, 5.4, 2.6, 0.2), (-21.0, 4.4, 2.1, 0.0), (-24.0, 3.4, 1.6, 0.0)]
+
+    def mats(i, k):
+        if i in (1, 3) and k in (1, 2):
+            return ACCENT
+        return HULL if k < 4 else HULL_DARK
+    rings = _hull(b, st, mats, square=0.25)
+    c = b.v((-24.0, 0.0, 0.0))
+    for k in range(8):
+        b.tri(rings[-1][k], rings[-1][(k + 1) % 8], c, METAL, (-16.0, 0.0, 0.0))
+    cr = [b.ring((f, 0.0, 2.0 + h), Y, X, w, l, 6) for f, w, l, h in
+          ((7.0, 1.6, 4.0, 0.0), (6.0, 1.0, 2.8, 1.2))]
+    b.loft(cr, lambda i, k: GLASS, (6.0, 0.0, 0.5), cap1=GLASS)
+    for side in (1, -1):
+        _pod(b, 6.4 * side, 0.0, -7.0, -27.0, 1.8, HULL)
+        _plate(b, [(4.0, 4.6 * side, 0.2), (-10.0, 5.0 * side, 0.2), (-22.0, 15.0 * side, -1.0),
+                   (-16.0, 15.0 * side, -1.0)], PANEL)
+        _plate(b, [(-15.0, 15.0 * side, -1.0), (-23.0, 15.0 * side, -1.0), (-24.0, 15.6 * side, 1.8),
+                   (-20.0, 15.6 * side, 1.8)], ACCENT)
+    _pod(b, 0.0, 1.9, -12.0, -27.5, 1.7, HULL_DARK)
+    return b.finish()
+
+
+@lru_cache(maxsize=None)
+def heavy_corvette() -> dict:
+    """Heavy Corvette: a battleship. A broad slab of a hull with armoured
+    cheeks, a stepped citadel, gun turrets fore and aft and six engines."""
+    b = Builder()
+    st = [(30.0, 3.0, 1.6, -0.6), (24.0, 6.4, 3.4, -0.2), (10.0, 9.0, 4.6, 0.0), (-10.0, 9.4, 4.8, 0.0),
+          (-22.0, 8.2, 4.2, 0.0), (-26.0, 6.8, 3.4, 0.0)]
+
+    def mats(i, k):
+        if i == 1 and k in (1, 2):
+            return ACCENT
+        return HULL if k < 4 else HULL_DARK
+    rings = _hull(b, st, mats, square=0.7)
+    for ring, f, inner in ((rings[0], 30.0, 20.0), (rings[-1], -26.0, -18.0)):
+        c = b.v((f, 0.0, st[0][3] if f > 0 else 0.0))
+        for k in range(8):
+            b.tri(ring[k], ring[(k + 1) % 8], c, METAL, (inner, 0.0, 0.0))
+    # the citadel, in two steps, windows on the upper one
+    for fwd, half, wide, up, tall, win in ((-4.0, 10.0, 5.0, 5.0, 1.6, False), (-6.0, 5.0, 3.0, 7.6, 1.5, True)):
+        blk = [b.ring((fwd + half * k, 0.0, up), Y, Z, wide * w, tall * w, 4, square=0.0)
+               for k, w in ((1.0, 0.7), (0.7, 1.0), (-0.8, 1.0), (-1.0, 0.7))]
+        b.loft(blk, lambda i, k, win=win: WINDOW if win and i == 0 and k in (1, 2) else PANEL,
+               (fwd, 0.0, up), cap0=PANEL, cap1=PANEL)
+    for fwd in (15.0, -20.0):                    # turrets, a pair of barrels each
+        t = [b.ring((fwd, 0.0, 4.0 + h), X, Y, r, r, 6) for h, r in ((0.0, 3.0), (1.8, 2.3))]
+        b.loft(t, lambda i, k: HULL_DARK, (fwd, 0.0, 4.5), cap1=HULL)
+        way = 1.0 if fwd > 0 else -1.0
+        for side in (1, -1):
+            _plate(b, [(fwd + 1.5 * way, 0.7 * side, 5.0), (fwd + 9.0 * way, 0.7 * side, 5.4),
+                       (fwd + 9.0 * way, 1.2 * side, 5.4), (fwd + 1.5 * way, 1.4 * side, 5.0)], METAL)
+    for side in (1, -1):                         # armoured cheeks, and the engines
+        _plate(b, [(18.0, 9.0 * side, 2.4), (-16.0, 10.8 * side, 2.8), (-16.0, 10.8 * side, -2.8),
+                   (18.0, 9.0 * side, -2.4)], PANEL)
+        for right, up in ((7.2, 2.6), (7.2, -2.6), (2.6, 0.0)):
+            _pod(b, right * side, up, -18.0, -29.5, 1.9, HULL if up > 0 else HULL_DARK)
+    return b.finish()
+
+
+SHIP_MODELS = {1: skiff, 2: corvette, 3: vex_raider, 4: vex_champion, 5: vex_corona,
+               6: heavy_cruiser, 7: heavy_corvette}
 
 
 def ship_model(model_id: int) -> dict | None:

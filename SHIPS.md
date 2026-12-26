@@ -44,8 +44,29 @@ callsign; later the OIDC subject). A saved design that no longer validates
 |---|---|---|---|---|---|---|---|
 | Skiff | 2/2/2/2/1/1 | 40 | 70 | 60 t | 40 PU | 1,000 cr | 8 |
 | Corvette | 3/3/2/2/2/2 | 60 | 110 | 140 t | 60 PU | 2,500 cr | 8 |
+| Heavy Cruiser (ring 4+) | 3/3/3/3/3/3 | 70 | 140 | 180 t | 120 PU | 30,000 cr | 8 |
+| Heavy Corvette (ring 4+) | 3/3/3/3/3/3 | 120 | 260 | 340 t | 160 PU | 40,000 cr | 16 |
 | Vex raider (AI only) | 2/2/1/1/1/1 | 45 | 60 | 70 t | 40 PU | — | 5 |
 | Starbase (player stations only) | 3/3/3/2/2/2 | 3,000 | 15,000 | 2,500 t | 400 PU | 50,000 cr founding | 120 |
+
+The **heavy ships** are sold only at a Waypoint in ring 4 or further out
+(`HullFrame.ring`, `ships.sold_elsewhere`); a pilot who has one refits it at any
+station, and gets it back after a loss like any other ship. A section holds 5
+slots with hardpoint kits, not 4 (`HullFrame.room`).
+
+- The **Heavy Cruiser** is fast and efficient: its engines' thrust and its RCS × 1.3
+  (`drive`), its sublight speed and warp factor × 1.15 (`swift`), and its systems
+  draw × 0.8 (`thrift`; not life support, nor the energy of a shot). 56 m, with a
+  corvette's beam: 1.4 times a corvette's skin would be 196 t, less for a lighter truss.
+- The **Heavy Corvette** is the battleship: twice a corvette's structure and armor
+  and 2.4 times its keel, with no help for its engines. 60 m, 1.5 times a corvette
+  every way: 2.25 times the skin is 315 t, and the plating is thicker.
+
+No ship goes past warp 25.5 (`tech.WARP_TOP`).
+
+Each comes with a **blueprint** (`HullFrame.blueprint`), the first time it is bought:
+the cruiser's for Advanced shields, the heavy corvette's for the Advanced emitter
+(see *Advanced shields and emitters*).
 
 The **Starbase** frame is a player station's hull (`stations.py`), never in
 the shipyard: it does not move (no engine; it turns its emitters, not
@@ -71,10 +92,11 @@ draws.
 | Fusion reactor | 1,500 | 25 t | +20 | any | 30 | generator; burns gas (see *Reactor gas*) |
 | Ion drive | 600 | 14 t | −4 | aft | 25 | 3.0 MN; **0.1c sublight, no warp** |
 | Fusion drive | 1,200 | 18 t | −8 | aft | 25 | 4.5 MN; **0.3c sublight, warp 2** |
-| Warp drive | 2,600 | 22 t | −12 | aft | 25 | 3.5 MN; **0.2c sublight, warp 3** (4.75 fully upgraded) |
-| Advanced drive | 3,400 + blueprint | 20 t | −10 | aft | 28 | 5.5 MN; **0.35c sublight, warp 4** (5.75 fully upgraded) |
-| Corona drive | 6,800 + blueprint | 26 t | −14 | aft | 32 | 7.0 MN; **0.4c sublight, warp 7** (8.75 fully upgraded) |
-| Slipstream drive | 14,000 + blueprint | 30 t | −18 | aft | 34 | 6.0 MN; **0.4c sublight, warp 10** (11.75 fully upgraded); doesn't stack |
+| Warp drive | 2,600 | 22 t | −12 | aft | 25 | 3.5 MN; **0.2c sublight, warp 3** (4.05 fully upgraded) |
+| Advanced drive | 3,400 + blueprint | 20 t | −10 | aft | 28 | 5.5 MN; **0.35c sublight, warp 4** (5.05 fully upgraded) |
+| Corona drive | 6,800 + blueprint | 26 t | −14 | aft | 32 | 7.0 MN; **0.4c sublight, warp 7** (8.05 fully upgraded); 3 stack at most |
+| Slipstream drive | 14,000 + blueprint | 30 t | −18 | aft | 34 | 6.0 MN; **0.4c sublight, warp 10** (11.05 fully upgraded); doesn't stack |
+| Quantum drive | 12,000 | 28 t | −16 | aft | 33 | 6.5 MN; **0.4c sublight, warp 8.5** (9.55 fully upgraded); 2 stack, only with each other; **sold once you have docked in ring 3** |
 | RCS cluster | 400 | 4 t | −1 | any | 15 | turn rate |
 | Pulse laser | 1,400 | 6 t | −0.5 | any (1 aft) | 20 | thermal beam; 4 PU from the capacitor per shot |
 | Burst laser | 1,100 | 5 t | −0.4 | any (1 aft) | 18 | rapid light thermal bolts; 1.5 PU per shot |
@@ -99,9 +121,12 @@ draws.
 | Auto-repair | 6,500 | 8 t | −1 | any | 18 | mends damaged modules in flight (see *Auto-repair*); **sold once you have docked in ring 1** |
 | Fabricator | 12,000 + blueprint | 40 t | −6 | **starbases only** | 24 | makes goods from steel (see *The Fabricator*); a small factory: one big five-axis machining centre is about 20 t |
 
+| Advanced shields | 16,000 + blueprint | 10 t | −3 | any | 20 | +1 level in every stat of every shield aboard (see *Advanced shields and emitters*) |
+| Advanced emitter | 18,000 + blueprint | 11 t | −3 | any | 20 | +1 level in every stat of every energy weapon aboard (likewise) |
+
 **Blueprint parts** (`ships.py BLUEPRINTS`) are in no shipyard until a
 blueprint a boss drops is handed in (below). No other drive is rated above warp
-4. Their masses: the Advanced drive (20 t) is a bigger fusion chamber and a
+4, but for the Quantum drive (sold from ring 3). Their masses: the Advanced drive (20 t) is a bigger fusion chamber and a
 compact Vex warp coil, between the Fusion drive's 18 t and the Warp drive's 22
 (an older, bulkier coil); the Corona drive (26 t) has a larger coil
 than the Warp drive's and shielding against a star; the Slipstream drive
@@ -114,15 +139,20 @@ whole ship, and the banks that fire it at once, over the Slipstream drive's 30 t
 The Auto-repair (8 t) is a bench of manipulators and spare stock, as heavy as
 a shield emitter.
 
+The Quantum drive (28 t) is a Corona drive's coil and a cryostat for its core.
+
 Derived performance:
 
 - acceleration = Σ engine thrust / mass
 - sublight rating = best working engine's rating (× 0.5 if that engine is
   below half HP) × engine power level
 - warp rating = the best working warp-capable engine's factor + 0.6 × each
-  other one's (`tech.stack_warp`; two warp-2 engines: 2 + 0.6 × 2 = 3.2; a Slipstream drive neither adds to
-  another drive nor gains from one, and the higher of the two counts),
+  other one's (`tech.ship_warp`; two warp-2 engines: 2 + 0.6 × 2 = 3.2),
   each factor × 0.5 if that engine is below half HP, × engine power level
+- how many stack (`Drive.holds`, `field`, `share`): with a Corona drive in it, 3 in
+  all; Quantum drives only with each other, 2 of them, the second one adding 0.9 × its
+  factor; a Slipstream drive with nothing. The fastest stack aboard counts, and drives
+  past the limit still push. Fully upgraded: 2 Quantum drives 18.1, 3 Corona drives 17.7
 - turn = min(120, 25 + 6000 × RCS / mass) °/s (25 °/s with no working RCS),
   scaled by the RCS power level
 - cargo adds its mass: acceleration and the turn bonus above 25 °/s scale
@@ -487,7 +517,7 @@ the usual prices.
 | Energy weapons | damage +10 %, fire rate −10 % cooldown, efficiency −10 % PU/shot and +25 % range (both the full-damage and the maximum distance; three levels' worth at most, also on a station; bosses get none of it), volley +1 |
 | Launchers | magazine +1, reload −15 %, round speed +15 % (acceleration and homing turn rate too, so a faster round turns as tightly; a torpedo goes from 378 to 548 m/s at level 3). Bosses do without it |
 | Shields | pool +15 %, recharge +15 % |
-| Engines | thrust +10 %; max warp +0.25 / +0.5 / +1 at levels 1 / 2 / 3 (+1.75 in all; warp-capable engines only) |
+| Engines | thrust +10 %; max warp +0.35 a level (+1.05 in all; warp-capable engines only) |
 | Generators | output +10 % |
 | Fusion reactor (ships) | also Efficiency: +10 % out of a kilogram of gas, +20 % out of the background radiation |
 | Radiator | cooling +15 % |
@@ -495,6 +525,7 @@ the usual prices.
 | Auto-repair | repair rate +0.5 / +0.5 / +1 point a second (1.5, 2, 3) |
 | Capacitor bank, cargo hold | capacity +20 % |
 | RCS cluster | turning +10 % |
+| Advanced shields, Advanced emitter | boost: +1 free level (2 levels: +2, then +3 in all) |
 | Cloaking device | cloak strength; paid in **stealth points**, 1 a level |
 
 Bridge and armor plates have none (armor improves with its alloy).
@@ -551,6 +582,28 @@ station, a sector's centre.
 - Guns have to have been cold for 3 s. A gravity well does not matter.
 - It is no engine: the ship still needs one.
 - The blueprint comes from the Relic's Custodian (below).
+
+### Advanced shields and emitters
+
+Two modules (`tech.Amplifier`) that work as free upgrade levels: **Advanced shields**
+as 1 more level of pool and recharge on every shield aboard, the **Advanced emitter**
+as 1 more of damage, fire rate, efficiency and volley on every energy weapon (not
+launchers). Upgraded twice, they give 2, then 3.
+
+- The free levels come on top of the paid ones and go past the top level. Two limits
+  stay: "less" stats stop at 25 % (`LESS_FLOOR`), and efficiency adds range for three
+  levels at most.
+- The best one of a kind counts; a second adds nothing.
+- It works while it is online. Destroyed or scrambled, the levels are gone until it is
+  back (`Hull.amplify`).
+- 3 PU/s, off the power share of what it feeds (shields or weapons).
+- Masses: Advanced shields (10 t) are a shield emitter's coils (8 t) and a quarter as
+  much again in control gear; the Advanced emitter (11 t) is a pulse-forming network
+  with its cooled bus bars, as heavy as a beam laser.
+- Any ship can fit them. The blueprints come with the heavy ships and are the buyer's
+  alone (`ships.PERSONAL`): the Refit tab of a Waypoint or their own station unlocks
+  the part for them, never for others, and pays nothing. Lost with the ship if it is
+  not unlocked first; buying the ship again (from another) brings it back.
 
 ### Auto-repair
 
@@ -635,8 +688,8 @@ A **hardpoint kit** (2,500 cr, 1.2 t, MARKET "Upgrades") fitted in the
 workshop (SYSTEMS op 7, docked or near a station, 60 s there; the client
 orders it from the refit shipyard, [alpha] and a section, and shows the time
 left there, not on Systems; [alpha] [del] stops it) adds one slot
-to a section, up to 4. It also takes plates of the frame's alloy: 25 % of
-a frame rebuild's, at least 2 (a Skiff 8, a Corvette 18). Each hardpoint
+to a section, up to 4 (5 on a heavy ship). It also takes plates of the frame's alloy: 25 % of
+a frame rebuild's, at least 2 (a Skiff 8, a Corvette 18, a Heavy Cruiser 22, a Heavy Corvette 42). Each hardpoint
 adds 1.2 t to the frame. The new slot is empty until a refit fills it; the
 hardpoints stay with the frame through refits (`Design.extra`).
 
@@ -848,6 +901,9 @@ one, in the station's Refit tab (`Sim.redeem_blueprint`):
   (`shared.json` in the data dir), and the one who brought it gets **10,000 cr
   and 1 diplomacy point**. That happens once a blueprint: from then on the boss
   no longer drops it, and other copies aboard are worth nothing.
+
+The two that come with the heavy ships are the exception: the pilot's alone at
+either place, with no pay.
 
 The part itself is still bought like any other. A pilot who has unlocked one for
 themself can win another and share it.

@@ -90,6 +90,7 @@ class StatId(IntEnum):
     INTEL = 23        # a sensor array: better at scanning other ships (intel.py) ...
     RESIST = 24       # ... and at keeping them from scanning this one
     TARGETING = 25    # ... and ships it can keep locked at once (Sim.lock_max)
+    GAIN = 26         # an amplifier: free levels it gives what it feeds (Amplifier)
 
 
 @dataclass(frozen=True)
@@ -147,6 +148,7 @@ STATS: dict[int, StatSpec] = {s.id: s for s in (
     StatSpec(StatId.INTEL, "Intel", 1, "add"),
     StatSpec(StatId.RESIST, "Intel resist", 1, "add"),
     StatSpec(StatId.TARGETING, "Targeting", 0.0, "steps", steps=(1, 1)),   # 2, then 3 at once
+    StatSpec(StatId.GAIN, "Boost", 0.0, "steps", steps=(1, 1)),       # +1 as sold, then +2, +3
 )}
 def max_level(stat: int, base: bool = False, extra: int = 0) -> int:
     """How many levels `stat` takes on a ship (or, base, a station), with
@@ -203,6 +205,9 @@ class Fit:
     alloy_strength: float = 1.0
 
 
+SHIELD_PARTS, ENERGY_PARTS = "shields", "energy guns"      # what an Amplifier feeds
+
+
 def _fmt_m(m: float) -> str:
     return f"{m / 1000:.1f} km" if m >= 1000 else f"{m:.0f} m"
 
@@ -217,6 +222,11 @@ class Tech:
 
     def branch_of(self, stat: int) -> str:
         return self.BRANCH or self.BRANCHES.get(stat, "")
+
+    @property
+    def fed_by(self) -> str:
+        """Which amplifiers feed it (Amplifier.feeds), "" if none."""
+        return SHIELD_PARTS if isinstance(self, Shield) else ENERGY_PARTS if isinstance(self, Emitter) else ""
 
     @property
     def upgrades(self) -> tuple[int, ...]:
@@ -287,7 +297,9 @@ class Drive(Tech):
     thrust: float                       # N
     sublight: float                     # fraction of c
     warp: float                         # max warp factor, 0 = none
-    alone: bool = False                 # its field adds nothing to another drive's, nor they to it
+    holds: int = 0                      # drives in all a warp stack with it takes (0: any number)
+    field: str = ""                     # it stacks only with drives of the same field (ship_warp)
+    share: float = 0.6                  # x its factor that each extra one of its field adds
     BOOST: ClassVar = {StatId.THRUST: (("thrust",), False), StatId.WARP: (("warp",), False)}
 
     @property
@@ -298,25 +310,41 @@ class Drive(Tech):
     def contribute(self, st, fit):
         st.thrust += self.thrust
         st.sublight = max(st.sublight, self.sublight * C)
-        if self.warp > 0:                 # ships.derive stacks these (stack_warp)
-            (st.lone_drives if self.alone else st.warp_drives).append(self.warp)
+        if self.warp > 0:                 # ships.derive stacks these (ship_warp)
+            st.warp_drives.append((self.warp, self))
 
     def lines(self):
         return [("Thrust", f"{self.thrust / 1e6:.2f} MN"), ("Sublight", f"{self.sublight:.2f} c"),
-                ("Warp", warp_text(self.warp) if self.warp else "none")]
+                ("Warp", warp_text(self.warp) if self.warp else "none"),
+                *([("Stacks", f"up to {self.holds}" if self.holds > 1 else "no")] if self.holds else [])]
 
 
 WARP_STACK = 0.6    # share of each extra warp engine's factor added to the best one's
 
 
-def stack_warp(factors, alone=()) -> float:
-    """A ship's max warp from its engines' factors: the best engine's, plus
-    WARP_STACK x each other warp engine's (two warp-2 engines: 2 + 0.6 x 2
-    = 3.2). Engines with no warp (0) add nothing. `alone`: engines that do
-    not stack (Drive.alone); the best of them counts if it beats the stack."""
+def stack_warp(factors, share: float = WARP_STACK) -> float:
+    """The best engine's warp factor, plus `share` x each other one's (two
+    warp-2 engines: 2 + 0.6 x 2 = 3.2). Engines with no warp (0) add nothing."""
     fs = sorted((f for f in factors if f > 0), reverse=True)
-    stack = fs[0] + WARP_STACK * sum(fs[1:]) if fs else 0.0
-    return max(stack, *alone, 0.0)
+    return fs[0] + share * sum(fs[1:]) if fs else 0.0
+
+
+def ship_warp(engines) -> float:
+    """A ship's max warp from its engines, as (factor now, Drive) pairs: the fastest stack
+    they can make. Drives stack with others of their `field`, and a stack takes no
+    more drives in all than any drive in it `holds`; the rest only push (thrust)."""
+    best = 0.0
+    fields: dict[str, list] = {}
+    for f, d in engines:
+        fields.setdefault(d.field, []).append((f, d))
+    for group in fields.values():
+        for most in {d.holds for _, d in group}:
+            able = sorted((f for f, d in group if not d.holds or most and d.holds >= most), reverse=True)
+            best = max(best, stack_warp(able[:most or None], group[0][1].share))
+    return best
+
+
+WARP_TOP = 25.5     # no ship goes faster, however many drives (STATUS: tenths in a byte)
 
 
 def warp_text(w: float) -> str:
@@ -476,6 +504,23 @@ class Capacitor(Tech):
 
 
 @dataclass(frozen=True)
+class Amplifier(Tech):
+    """Works as `gain` more levels, free, in every upgradeable stat of each part
+    aboard that it feeds: past the usual top level, and only while it is online
+    (Hull.amplify). The best one counts, not the sum."""
+    feeds: str                          # SHIELD_PARTS or ENERGY_PARTS
+    gain: int = 1
+    BOOST: ClassVar = {StatId.GAIN: (("gain",), True)}
+
+    @property
+    def base_upgrades(self):
+        return ()                       # (ships only)
+
+    def lines(self):
+        return [("Feeds", self.feeds), ("Boost", f"+{self.gain} level{'s' if self.gain > 1 else ''}")]
+
+
+@dataclass(frozen=True)
 class Mount(Tech):
     """A weapon mount: what it fires (family), where it can aim (arc, a
     half-angle about its section's facing) and how it fires (fire)."""
@@ -607,7 +652,7 @@ def aimed(t, k: float):
     return dataclasses.replace(t, full=t.full * k, range=t.range * k)
 
 
-__all__ = ["ArmorPlate", "AutoRepair", "AIM_MAX", "aimed", "Bridge", "Capacitor", "Cloak", "POINT_STATS", "Drive", "ENERGY_FAMILIES", "Emitter",
+__all__ = ["Amplifier", "ENERGY_PARTS", "SHIELD_PARTS", "WARP_TOP", "ArmorPlate", "AutoRepair", "AIM_MAX", "aimed", "Bridge", "Capacitor", "Cloak", "POINT_STATS", "Drive", "ENERGY_FAMILIES", "Emitter",
            "FAMILY_NAMES", "Fabricator", "Family", "Fit", "Generator", "Hold", "Interposer", "Launcher", "Munition",
            "PROJECTILE_FAMILIES", "Radiator", "Rcs", "STATS", "Sensor", "Shield", "StatId",
            "StatSpec", "Tech", "Mount", "boosted", "upgrade_cost", "upgrade_seconds", "max_level",
