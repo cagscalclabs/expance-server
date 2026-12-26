@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.31
+# ExpanCE wire protocol, version 1.32
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -44,6 +44,8 @@ here and lands in both repos together.
 | 1.28 | Planet missions: PANEL 4 (Missions), which the server also sends unasked while it is open; item 15, freight crates; HINT (0xA9) and the marks of missions in VIEW |
 | 1.29 | A fourth alloy, electrum: SYSTEMS has its plates after durasteel's, and `alloy` goes to 3; items 16 (electrum, the mineral) and 17 (electrum plate). A player station may have a Buy tab, makes goods (Fabricator) and can move: PANEL only, no new messages |
 | 1.30 | Scanning a locked ship: PANEL 5 (Intel), opened with PANEL_OP key 0 and sent unasked while it is open; upgrade stats 23, Intel, and 24, Intel resist |
+| 1.31 | UI (0xAA) and UI_ACK (0x1C) replace PANEL and PANEL_OP |
+| 1.32 | Several targets at once: ACTION 17, STATUS `multi` and `extra` at its end, upgrade stat 25, Targeting |
 
 ## Transport
 
@@ -151,6 +153,7 @@ ACTION codes:
 | 14 | combat mode DEFENSE |
 | 15 | cloaking device on / off (1.26, below) |
 | 16 | QI Drive: jump to the course's mark (1.27, below) |
+| 17 | multi-target: one lock, or as many as the sensors keep (below, 1.32) |
 
 **Cloak** (ACTION 15). A ship with a working cloaking device is hidden: no
 other pilot's VIEW draws it, and CONTACTS lists it only for a ship whose
@@ -254,6 +257,20 @@ start with) decides how the ship turns while engaged:
   left); it keeps a facing until another is a quarter stronger.
 
 STATUS `flags2` bits 3–4 carry the mode.
+
+**Multi-target** (ACTION 17, the client's [apps], 1.32) switches between one
+lock and several, for a ship whose best working sensor array has the
+Targeting upgrade (stat 25): 2 ships at once at level 1, 3 at level 2;
+otherwise it is refused with a MESSAGE. While it is on, the server locks the
+nearest ships that are hostile to the pilot (never a neutral one) within
+30 km, beside the locked target, and keeps the list filled. With the target
+gone the next one takes its place, and an engaged ship goes on to it. With
+more than one locked, fire (controls 0x0100) fires every weapon that bears on
+any of them, in every mode and engaged or not, each at the ship it bears on
+(one that bears on several takes them in turn); so does fire at will. The autopilot and DEFENSE
+follow the target. With more than one ship locked, ATK Z80 is not available:
+the mode becomes ATK eZ80, and ACTION 12 is refused with a MESSAGE. STATUS
+`multi` and `extra` show it; it is off after signing on.
 
 ACTION 9 (the client's [y=]) is the only way to dock; nothing docks by
 itself. Within a station's ring + 600 m and out of warp, it sets the speed to
@@ -583,6 +600,8 @@ u8    patrol_need   // of how many
                     // covers it, 255 = no shield emitter fitted
 u8    gas           // (1.26) 0..100 % of the reactor tank, + 0x80 while collecting;
                     // 255 = no reactor that burns gas
+u8    multi         // (1.32) multi-target on: ships it can lock at once; 0 = off
+2 × u16 extra       // (1.32) ids of the ships locked besides target_id, 0 = none
 ```
 
 **Shield sections** (1.24). Each section with a working emitter is a facet,
@@ -1041,6 +1060,7 @@ them in that color in the chart's and the tactical lists.
 The server marks the same places in the VIEW, with a BRACKET or an ARROW in
 those colors. A BRACKET or ARROW in red or green is the locked target's: only
 that one gets the target's label. A VIEW has at most one mark of each mission.
+The other ships locked (multi-target) have one each in color 5 (orange).
 
 ### MARKET (legacy)
 

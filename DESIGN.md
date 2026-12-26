@@ -406,6 +406,14 @@ the shield facet with the most charge toward the target (no shield up: the
 section with the most armour and structure), holding a facing until another
 is a quarter stronger. The HUD shows the mode while engaged.
 
+**Several targets.** A sensor array's Targeting upgrade (2 levels) keeps 2,
+then 3 ships locked; [apps] switches between one and several. The server
+picks the extra ones (`Sim._step_locks`): the nearest ships already hostile to
+the pilot, never a neutral one. [2nd] fires every weapon that bears
+on one of them, each at its own; a weapon that bears on several takes them in
+turn (`Sim._share`), so single-target is still the way to concentrate fire. ATK Z80
+turns the ship to one target, so it is not available with more than one locked.
+
 **Shield facets.** Each section with a working emitter is a facet; emitters
 in one section pool. A hit goes to the facet whose section axis is nearest
 its direction (ties to the stronger), so one emitter covers the ship and two
@@ -755,8 +763,8 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
   arrows turn the view, and the HUD shows the station's hull, shields,
   weapons and rounds. After each wave a panel lists how it stands, and
   [enter] brings the next; one that has not won within 2 minutes gives up.
-  The test starts with the station fully repaired; damage and rounds spent
-  carry over from wave to wave, and at the end (the last wave, the station's
+  The test starts with the station fully repaired; half the damage is
+  repaired between waves, the rest and the rounds spent carry over, and at the end (the last wave, the station's
   fall, [y=], undocking or signing off) it is all put back as it was. The attackers pay
   nothing and only the station and they can hurt each other. One test at a
   time for a station, none while it is under attack; a real attack ends it.

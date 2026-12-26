@@ -18,7 +18,7 @@ from . import clock
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 31
+PROTO_MINOR = 32
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = clock.TICK_RATE   # ticks (and VIEWs) a second
@@ -32,6 +32,7 @@ FIX_ONE = 65536           # fix32: light-seconds with 16 fraction bits
 NSECT = 6
 MAX_SLOTS = 4             # per section in a design
 MAX_WEAPONS = 8           # STATUS weapon list
+MAX_EXTRA = 2             # STATUS: locks besides the target (1.32)
 MAX_CONTACTS = 16
 MAX_SCAN = 49             # LONGSCAN entries
 MAX_SYSTEMS = 8           # POWER systems
@@ -171,6 +172,7 @@ class Action(IntEnum):
     MODE_DEFENSE = 14
     CLOAK = 15           # the cloaking device on / off (1.26)
     INTERPOSE = 16       # the QI Drive: jump to the course that is set (1.27)
+    MULTI_TARGET = 17    # one lock at a time, or as many as the sensors keep (1.32)
 
 
 class System(IntEnum):
@@ -1075,10 +1077,12 @@ class Status(Message):
     patrol_need: int = 0    # of how many
     shield_sections: tuple = (255,) * NSECT  # charge of the facet covering each (255: no shield) (1.24)
     gas: int = 255          # % of the tank, 0x80 collecting; 255: no reactor that burns gas (1.26)
+    multi: int = 0          # multi-target on: ships it can lock at once; 0: off (1.32)
+    extra: tuple = ()       # ... those locked besides target_id (at most MAX_EXTRA)
 
     def write(self, w):
         if len(self.sections) != NSECT or len(self.shield_sections) != NSECT \
-                or len(self.weapons) > MAX_WEAPONS:
+                or len(self.weapons) > MAX_WEAPONS or len(self.extra) > MAX_EXTRA:
             raise ValueError("STATUS: bad section/weapon list")
         w.u16(self.id).u8(self.sx).u8(self.sy)
         w.i32(self.x).i32(self.y).i32(self.z).u8(self.heading).u8(int(self.flags))
@@ -1098,7 +1102,9 @@ class Status(Message):
         w.u8(self.patrol_done).u8(self.patrol_need)
         for v in self.shield_sections:
             w.u8(v)
-        w.u8(self.gas)
+        w.u8(self.gas).u8(self.multi)
+        for k in range(MAX_EXTRA):
+            w.u16(self.extra[k] if k < len(self.extra) else 0)
 
     @classmethod
     def read(cls, r):
@@ -1118,7 +1124,8 @@ class Status(Message):
         m.patrol_sx, m.patrol_sy, m.patrol_body = r.u8(), r.u8(), r.u8()
         m.patrol_done, m.patrol_need = r.u8(), r.u8()
         m.shield_sections = tuple(r.u8() for _ in range(NSECT))
-        m.gas = r.u8()
+        m.gas, m.multi = r.u8(), r.u8()
+        m.extra = tuple(t for t in [r.u16() for _ in range(MAX_EXTRA)] if t)
         return m
 
 

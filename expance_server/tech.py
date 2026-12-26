@@ -89,6 +89,7 @@ class StatId(IntEnum):
     HASTE = 22        # ... and the quicker made
     INTEL = 23        # a sensor array: better at scanning other ships (intel.py) ...
     RESIST = 24       # ... and at keeping them from scanning this one
+    TARGETING = 25    # ... and ships it can keep locked at once (Sim.lock_max)
 
 
 @dataclass(frozen=True)
@@ -145,6 +146,7 @@ STATS: dict[int, StatSpec] = {s.id: s for s in (
     StatSpec(StatId.HASTE, "Speed", 0.20, "mul"),
     StatSpec(StatId.INTEL, "Intel", 1, "add"),
     StatSpec(StatId.RESIST, "Intel resist", 1, "add"),
+    StatSpec(StatId.TARGETING, "Targeting", 0.0, "steps", steps=(1, 1)),   # 2, then 3 at once
 )}
 def max_level(stat: int, base: bool = False, extra: int = 0) -> int:
     """How many levels `stat` takes on a ship (or, base, a station), with
@@ -391,13 +393,14 @@ class Sensor(Tech):
     aim: float = 0.05                   # share the ship's weapons reach further (Sim.reach_gain)
     intel: int = 0                      # what its levels add to a scan (intel.py) ...
     resist: int = 0                     # ... and against one
+    locks: int = 1                      # ships locked at once (the best array counts, not the sum)
     BOOST: ClassVar = {StatId.RANGE: (("range",), False), StatId.INTEL: (("intel",), False),
-                       StatId.RESIST: (("resist",), False)}
+                       StatId.RESIST: (("resist",), False), StatId.TARGETING: (("locks",), True)}
     BRANCHES: ClassVar = {StatId.INTEL: COMBAT, StatId.RESIST: DEFENSE}
 
     @property
     def base_upgrades(self):
-        return (StatId.RANGE,)          # (only ships scan, and are scanned)
+        return (StatId.RANGE,)          # (only ships scan, are scanned, and pick their targets)
 
     def upgraded(self, levels):
         t = super().upgraded(levels)
@@ -409,7 +412,7 @@ class Sensor(Tech):
 
     def lines(self):
         return [("Range", f"+{self.range / C:.2f} ls"), ("Gun range", f"+{100 * self.aim:.0f}%"),
-                ("Intel", f"+{self.intel}"), ("Resist", f"+{self.resist}")]
+                ("Intel", f"+{self.intel}"), ("Resist", f"+{self.resist}"), ("Targets", f"{self.locks}")]
 
 
 @dataclass(frozen=True)

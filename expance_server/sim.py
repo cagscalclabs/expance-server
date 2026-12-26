@@ -438,6 +438,7 @@ class Weapon:
     mag: int = 0           # launchers: ready rounds (fires from here)
     reload: int = 0        # ticks until the next round comes up from the hold
     salvo: int = 0         # fire at will: shots / rounds still to fire
+    last: int = 0          # several ships locked: the one its last shot was for
 
     def __post_init__(self) -> None:
         if self.tech is None:
@@ -525,6 +526,9 @@ class Ship:
     combat_mode: int = 0        # ATK_Z80 / ATK_EZ80 / DEFENSE (kept between engagements)
     loadout: dict[tuple[int, int], int] = field(default_factory=dict)  # (sec, slot) -> munition
     target: int = 0
+    multi: bool = False         # multi-target: lock as many as the sensors keep (lock_max)
+    extra: list[int] = field(default_factory=list)   # ... those besides `target` (_step_locks)
+    aim: int = 0                # ... the one the shot being fired is for (_fire)
     third_person: bool = True
     docked: int | None = None
     orbit: Orbit | None = None
@@ -2275,7 +2279,7 @@ class Sim:
             st.repair_credit.clear()
         ship = self._make_ship(pid, PLAYER, old.name, old.sx, old.sy, old.pos, design)
         ship.frame, ship.docked, ship.cargo = old.frame, old.docked, old.cargo
-        ship.target, ship.third_person = old.target, old.third_person
+        ship.target, ship.third_person, ship.multi = old.target, old.third_person, old.multi
         self._arm(ship, old.loadout)           # launchers that stay keep their rounds' kind
         for w in ship.weapons:
             w.mag = 0
@@ -2562,11 +2566,16 @@ class Sim:
                 else:
                     self.send(s.id, P.Msg(Channel.SYSTEM, "No contacts to engage."))
         elif action in (Action.MODE_ATK_Z80, Action.MODE_ATK_EZ80, Action.MODE_DEFENSE):
+            if action == Action.MODE_ATK_Z80 and s.extra:     # (it turns to one target)
+                self.send(s.id, P.Msg(Channel.SYSTEM, "ATK Z80 takes one target. [apps]: single."))
+                return
             s.combat_mode = action - Action.MODE_ATK_Z80
             s.weapon_none = False
             if s.course is not None and s.course.follow:
                 s.course.guard = -1
             self.send(s.id, P.Msg(Channel.SYSTEM, f"Mode {COMBAT_MODES[s.combat_mode]}."))
+        elif action == Action.MULTI_TARGET:
+            self._toggle_multi(s)
         elif action == Action.TOGGLE_CAMERA:
             s.third_person = not s.third_person
         elif action == Action.ALL_STOP and s.course is not None and s.course.follow:
@@ -2969,6 +2978,72 @@ class Sim:
         ids = [i for _, i in cands]
         s.target = ids[(ids.index(s.target) + 1) % len(ids)] if s.target in ids else ids[0]
 
+    # ---- several targets at once (ACTION 17; a sensor array's Targeting)
+    @staticmethod
+    def lock_max(s: Ship) -> int:
+        """Ships s can keep locked at once: its best working sensor array's."""
+        return max((m.tech.locks for m in s.hull.working(PartId.SENSOR)), default=1)
+
+    def locks(self, s: Ship) -> list[Ship]:
+        """The ships s has locked, its target first."""
+        return [t for i in (s.target, *s.extra) if (t := self.ships.get(i)) is not None]
+
+    def _toggle_multi(self, s: Ship) -> None:
+        n = self.lock_max(s)
+        if not s.multi and n < 2:
+            self.send(s.id, P.Msg(Channel.SYSTEM, "One target at a time: upgrade a sensor array's Targeting."))
+            return
+        s.multi = not s.multi
+        s.extra = []
+        self.send(s.id, P.Msg(Channel.SYSTEM, f"Multi-target: up to {n} ships." if s.multi
+                              else "Single target."))
+        self._step_locks(s)
+
+    def _in_sight(self, s: Ship, t: Ship | None) -> bool:
+        return t is not None and t.in_space and self.near(s, t.sx, t.sy) and CL.sees(s, t)
+
+    def _step_locks(self, s: Ship) -> None:
+        """Multi-target: beside the target the pilot locked, the nearest
+        enemies (ships hostile to them already, never a neutral one) are
+        locked too. With the target gone the next one takes its place, and an
+        engaged ship goes on to it. ATK Z80 turns to one ship only, so with
+        more than one locked the mode is ATK eZ80 or DEFENSE."""
+        if not s.multi:
+            return
+        had, s.extra = s.extra, []
+        n = self.lock_max(s) - 1
+        if n < 1 or s.docked is not None or s.warp or s.spar:
+            return
+
+        def fits(o: Ship | None) -> bool:
+            return (o is not None and o is not s and o.id != s.target and self._in_sight(s, o)
+                    and self.dist(s, o) <= TARGET_RANGE and self.disposition(s, o) == HOSTILE
+                    and self._hostile_to(s, o) and not WK.linked(s, o))
+        keep = [i for i in had if fits(self.ships.get(i))]
+        if keep and not self._in_sight(s, self.ships.get(s.target)):
+            was, s.target = s.target, keep.pop(0)
+            t = self.ships[s.target]
+            c = s.course
+            if c is not None and c.follow and (c.ship == was or c.ship not in self.ships):
+                c.ship, c.guard = t.id, -1
+            self.send(s.id, P.Msg(Channel.SYSTEM, f"Next target: {t.name}."))
+        if self._in_sight(s, self.ships.get(s.target)) and len(keep) < n:
+            keep += [o.id for o in heapq.nsmallest(
+                n - len(keep), (o for o in self.ships.values() if o.id not in keep and fits(o)),
+                key=lambda o: (self.dist(s, o), o.id))]
+        s.extra = keep[:n]
+        if s.extra and s.combat_mode == ATK_Z80:
+            s.combat_mode = ATK_EZ80
+            self.send(s.id, P.Msg(Channel.SYSTEM, f"{1 + len(s.extra)} targets: mode ATK eZ80, you steer."))
+
+    def _share(self, s: Ship, w: Weapon) -> int:
+        """Several ships locked: the one w's next shot is for. It takes those it
+        bears on in turn (each weapon starting with another); 0: none."""
+        ids = [t.id for t in self.locks(s) if A.can_engage(self, s, w, t)]
+        if not ids:
+            return 0
+        return ids[(ids.index(w.last) + 1 if w.last in ids else w.module_index) % len(ids)]
+
     def set_power(self, pid: int, system: int, level: int) -> None:
         s = self.ships.get(pid)
         if s is None or not 0 <= system < NSYS or system == System.LIFE \
@@ -3047,7 +3122,7 @@ class Sim:
         if not follow and s.course is not None and s.course.follow:
             self._cancel_course(s)               # any other TARGET ends follow mode
         if target == 0:
-            s.target = 0
+            s.target, s.extra = 0, []
             return True
         t = self.ships.get(target)
         if (t is None or t is s or not t.in_space or not self.near(s, t.sx, t.sy)
@@ -3457,7 +3532,8 @@ class Sim:
                 | (StatusFlags2.CLOAKED if s.cloaked else StatusFlags2.CLOAK_WAIT if s.cloak_on else 0)
                 | (s.combat_mode << P.MODE_SHIFT)),
             *self._grav_status(s), *self._patrol_status(st), self._shield_sections(o),
-            GA.status(s))
+            GA.status(s), self.lock_max(s) if s.multi else 0,
+            tuple(t.id for t in self.locks(s) if t.id != s.target and self._in_sight(s, t))[:P.MAX_EXTRA])
 
     @staticmethod
     def _shield_sections(s: Ship) -> tuple[int, ...]:
@@ -3650,6 +3726,12 @@ class Sim:
                                        Color.RED if t.kind == HOSTILE and not t.ally else Color.GREEN,
                                        SHIP_MIN_PX if V.length(rt) <= SHIP_GROW_RANGE else 0.0):
                     flags |= VW.VIEW_TARGET_ON_SCREEN
+        for o in self.locks(s):                          # the others, with several locked
+            if o.id != s.target and self._in_sight(s, o):
+                ro = self.rel(s, o)
+                with dl.sliding(cam.slide(ro)):
+                    VW.bracket_or_arrow(dl, cam, ro, o.radius, Color.ORANGE,
+                                        SHIP_MIN_PX if V.length(ro) <= SHIP_GROW_RANGE else 0.0)
         for color, r, size in self.guide.marks(s):       # where the missions lead
             with dl.sliding(cam.slide(r)):
                 VW.mission_mark(dl, cam, r, size, color)
@@ -4239,7 +4321,7 @@ class Sim:
         los = V.norm(rel, s.frame.fwd)
         mode = s.combat_mode
         if mode == ATK_EZ80:
-            self._select_bearing(s, t)
+            self._select_bearing(s)
         sec, speed = self.follow_mount(s)
         if mode == DEFENSE:
             sec, speed = self._guard_section(s, c), 0.0
@@ -4316,9 +4398,15 @@ class Sim:
         return [w for w in s.weapons if s.hull.modules[w.module_index].online
                 and A.can_engage(self, s, w, t)]
 
-    def _select_bearing(self, s: Ship, t: Ship) -> None:
-        """ATK eZ80: select the strongest weapon with t in its arc, or none."""
-        ws = self.bearing(s, t)
+    def bearing_any(self, s: Ship) -> list[Weapon]:
+        """The weapons that bear on a ship s has locked."""
+        locks = self.locks(s)
+        return [w for w in s.weapons if s.hull.modules[w.module_index].online
+                and any(A.can_engage(self, s, w, t) for t in locks)]
+
+    def _select_bearing(self, s: Ship) -> None:
+        """ATK eZ80: select the strongest weapon with a locked ship in its arc, or none."""
+        ws = self.bearing_any(s)
         if not ws:
             s.weapon_none = True
             return
@@ -4368,6 +4456,7 @@ class Sim:
         if s.watch:
             self._turn_manual(s, rest)
             c &= ~_FIRE
+        self._step_locks(s)
         if s.docked is None and s.orbit is not None:
             self._step_orbit(s, pitch, yaw, roll)
         elif s.docked is None:
@@ -4394,12 +4483,13 @@ class Sim:
             s.hull.repair_step(DOCK_REPAIR * self.n, self.dt)
             s.capacitor = s.hull.stats.capacitor
             s.shield = self.shield_max(s)
-        if (c & _FIRE and s.weapons and s.combat_mode == ATK_EZ80 and not s.warp
-                and s.course is not None and s.course.follow):
-            # ATK eZ80: every weapon that bears fires (a launcher group one
-            # round a tick, as below)
+        if c & _FIRE and s.weapons and not s.warp and (s.extra or (
+                s.combat_mode == ATK_EZ80 and s.course is not None and s.course.follow)):
+            # ATK eZ80, or several ships locked (in any mode, engaged or not):
+            # every weapon that bears fires, each at the one it bears on (_share);
+            # a launcher group one round a tick, as below
             done: set[int] = set()
-            for w in self.bearing(s, self.ships.get(s.target)):
+            for w in self.bearing_any(s):
                 if w.part not in done and self._fire(s, w) and w.part in LAUNCHERS:
                     done.add(w.part)
         elif c & _FIRE and s.weapons and not WK.silent(self, s):
@@ -4419,14 +4509,14 @@ class Sim:
 
     # ---- fire at will (ACTION 10)
     def _fire_at_will(self, s: Ship) -> None:
-        """Every weapon with the locked target in its arc empties at it: a
+        """Every weapon with a locked target in its arc empties at it: a
         launcher its magazine, an energy weapon a volley of its bank's shots
         (each paid from the capacitor). The order itself costs
         FIRE_AT_WILL_PU."""
         def say(text: str) -> None:
             self.send(s.id, P.Msg(Channel.SYSTEM, text))
-        t = self.ships.get(s.target)
-        if t is None or not t.in_space or not self._hostile_to(s, t):
+        locks = [t for t in self.locks(s) if t.in_space and self._hostile_to(s, t)]
+        if not locks:
             return say("Fire at will: lock a hostile first.")
         if WK.silent(self, s) or s.docked is not None or s.blackout:
             return say("Fire at will: not now.")
@@ -4435,12 +4525,12 @@ class Sim:
         n = 0
         for w in s.weapons:
             m = s.hull.modules[w.module_index]
-            if not m.online or not A.can_engage(self, s, w, t):
+            if not m.online or not any(A.can_engage(self, s, w, t) for t in locks):
                 continue
             w.salvo = w.tech.bank if w.tech.energy_weapon else w.mag
             n += w.salvo > 0
         if not n:
-            return say("Fire at will: no weapon bears on it.")
+            return say(f"Fire at will: no weapon bears on {'them' if len(locks) > 1 else 'it'}.")
         s.capacitor -= FIRE_AT_WILL_PU
         say(f"Fire at will: {n} weapon{'s' if n > 1 else ''} firing.")
 
@@ -4448,11 +4538,10 @@ class Sim:
         """Fire at will in progress: a shot or round from each weapon every
         SALVO_TICKS while the target stays in its arc and it has the charge
         or the rounds."""
-        t = self.ships.get(s.target)
         for w in s.weapons:
             if w.salvo <= 0 or w.cooldown > 0:
                 continue
-            if not A.can_engage(self, s, w, t) or not self._fire(s, w, salvo=True):
+            if not any(A.can_engage(self, s, w, t) for t in self.locks(s)) or not self._fire(s, w, salvo=True):
                 w.salvo = 0
                 continue
             w.salvo -= 1
@@ -4492,7 +4581,7 @@ class Sim:
         s.orbit = None
         s.dock_req = None
         s.controls = 0
-        s.target = 0
+        s.target, s.extra = 0, []
         for w in s.weapons:
             w.cooldown = 0
         self.activate_around(s.sx, s.sy)
@@ -4874,8 +4963,13 @@ class Sim:
         """One shot or round from w, the way its tech fires (tech.fire)."""
         if WK.silent(self, s) or not CL.may_fire(self, s):
             return False
-        if not w.tech.fire(self, s, w, salvo):
-            return False
+        shot = s.aim = self._share(s, w) if s.extra else 0     # (one of those locked)
+        try:
+            if not w.tech.fire(self, s, w, salvo):
+                return False
+        finally:
+            s.aim = 0
+        w.last = shot
         CL.fired(self, s)                    # (a cloak drops as it fires)
         return True
 
@@ -5161,17 +5255,19 @@ class Sim:
 
     def firing_solution(self, s: Ship) -> bool:
         """True if the selected weapon group would hit or lock now: an energy
-        weapon with the locked target in its arc and range, a launcher with a
+        weapon with a locked target in its arc and range, a launcher with a
         hostile in its arc and lock range."""
         if not s.weapons or WK.silent(self, s) or s.destroyed or s.docked is not None or s.weapon_none:
             return False
+        if s.extra:                          # (they all fire, whatever is selected)
+            return bool(self.bearing_any(s))
         part = s.weapons[s.weapon_sel % len(s.weapons)].part
-        t = self.ships.get(s.target)
+        locks = self.locks(s)
         for w in s.weapons:
             if w.part != part:
                 continue
             if w.tech.energy_weapon:
-                if A.can_engage(self, s, w, t):
+                if any(A.can_engage(self, s, w, t) for t in locks):
                     return True
             elif any(A.can_engage(self, s, w, o) for o in self.ships.values() if o is not s):
                 return True

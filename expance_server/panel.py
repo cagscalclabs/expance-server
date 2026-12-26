@@ -127,7 +127,7 @@ class Row:
 class UiState:
     """What a pilot has open, and the carts on it (kept while they are docked)."""
     panel: int = PanelId.NONE
-    tab: int = 0
+    tabs: dict = field(default_factory=dict)      # each panel's tab (they number them alike)
     sel: int = 0
     cart: dict = field(default_factory=dict)      # Buy: ("item", id) / ("mod", part) -> n
     sell: dict = field(default_factory=dict)      # Sell: the same keys
@@ -138,6 +138,15 @@ class UiState:
     give_steel: int = 0
     sure: bool = False                            # Missions: [del] was pressed once
     where: object = None                          # the berth these carts are for
+
+    @property
+    def tab(self) -> int:
+        """The open panel's tab."""
+        return self.tabs.get(self.panel, 0)
+
+    @tab.setter
+    def tab(self, tab: int) -> None:
+        self.tabs[self.panel] = tab
 
 
 def _fmt(n: int) -> str:
@@ -190,7 +199,7 @@ def _ui(sim, pid) -> UiState:
     s = sim.ships.get(pid)
     here = (s.sx, s.sy, s.docked) if s is not None else None
     if st.ui.where != here:                  # a new berth: empty carts
-        st.ui = UiState(st.ui.panel, st.ui.tab, 0, where=here)
+        st.ui = UiState(st.ui.panel, st.ui.tabs, 0, where=here)
     return st.ui
 
 
@@ -294,14 +303,14 @@ def build(sim, pid: int, note: str = "", flags: int = 0) -> P.Ui:
     if ui.panel == PanelId.MISSIONS:
         tabs = ["Sector", "Tactical", "Missions"]
         title, cols, heads = "Missions", [92, 0], "Mission|How hard|Pay"
-        keys = "[enter] take / course  [del] give up|[<][>] tabs  [clear] back"
+        keys = "[enter] take / course  [del] give up|[<][>] tabs  [graph] or [clear] back"
     elif ui.panel == PanelId.INTEL:
         tabs, cols, heads = [], [72, 0], "Module|State|Built of"
         keys = "[math] or [clear] back"
     elif ui.panel == PanelId.CARGO:
         tabs = ["Systems", "Cargo"]
         title, cols, heads = "Cargo hold", [104, 0], "Item|Qty|kg"
-        keys = "[<][>] tabs  [clear] back"
+        keys = "[<][>] tabs|[clear] Systems  [window] close"
     else:
         tabs = [t for _, t in _tabs(sim, s)]
         kind = _tabs(sim, s)[ui.tab][0]

@@ -491,7 +491,7 @@ the usual prices.
 | Generators | output +10 % |
 | Fusion reactor (ships) | also Efficiency: +10 % out of a kilogram of gas, +20 % out of the background radiation |
 | Radiator | cooling +15 % |
-| Sensor array | range +15 %, and 2 % more weapon reach; ships only: Intel +1 to a scan, Intel resist +1 against one |
+| Sensor array | range +15 %, and 2 % more weapon reach; ships only: Intel +1 to a scan, Intel resist +1 against one, Targeting +1 ship locked at once (2 levels: 2, then 3; the best array counts) |
 | Auto-repair | repair rate +0.5 / +0.5 / +1 point a second (1.5, 2, 3) |
 | Capacitor bank, cargo hold | capacity +20 % |
 | RCS cluster | turning +10 % |

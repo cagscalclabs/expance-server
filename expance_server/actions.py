@@ -114,6 +114,8 @@ def can_engage(sim: Sim, s: Ship, w: Weapon, o: Ship | None) -> bool:
 def has_target(sim: Sim, s: Ship, w: Weapon) -> bool:
     """Would a shot from w now be aimed at anything? The trigger ([2nd])
     holds the fire of a mount with nothing in its arc."""
+    if s.extra and any(can_engage(sim, s, w, t) for t in sim.locks(s)):
+        return True
     if w.tech.energy_weapon:
         return aim_at(sim, s, w.section, sharpened(s, w.tech)) is not None
     return any(can_engage(sim, s, w, o) for o in _hostiles(sim, s))
@@ -121,8 +123,9 @@ def has_target(sim: Sim, s: Ship, w: Weapon) -> bool:
 
 def aim_at(sim: Sim, s: Ship, section: int, e) -> Ship | None:
     """What a bolt from the mount in `section` flies at: the locked target if
-    it is in the arc, else a hostile within ASSIST_DEG of the facing."""
-    t = sim.ships.get(s.target)
+    it is in the arc (with several locked, the one this shot is for: Ship.aim),
+    else a hostile within ASSIST_DEG of the facing."""
+    t = sim.ships.get(s.aim or s.target)
     if t is not None and sim._hostile_to(s, t) and in_arc(sim, s, section, e.arc, t, e.range):
         return t
     best, best_ang = None, math.inf
@@ -299,7 +302,7 @@ def launch_round(sim: Sim, s: Ship, section: int, arc: float, mun, name: str = "
     from .sim import Rocket
     target = 0
     if mun.guided:
-        t = sim.ships.get(s.target)
+        t = sim.ships.get(s.aim or s.target)
         if t is not None and sim._hostile_to(s, t) and in_arc(sim, s, section, arc, t,
                                                               mun.lock_range):
             target = t.id

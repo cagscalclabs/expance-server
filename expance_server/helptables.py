@@ -236,7 +236,7 @@ def upgrades() -> str:
             spec = STATS[s]
             if spec.mode == "steps":
                 effects.append(f"{spec.name} " + " / ".join(f"+{num(x)}" for x in spec.steps)
-                               + " (levels 1 / 2 / 3)")
+                               + f" (levels {' / '.join(str(k + 1) for k in range(len(spec.steps)))})")
             elif spec.mode == "add":
                 effects.append(f"{spec.name} +{num(spec.step)}")
             elif spec.mode == "less":

@@ -4,8 +4,9 @@ A pilot docked at their station (or one they are a member of) has it attacked,
 by waves of ships, each better than the last (WAVES), and watches from
 outside: the view goes round the station with the steering keys, and STATUS
 shows the station's hull, shields and weapons for the ship's own (Ship.watch).
-After each wave a PANEL tells how it stands; ENTER brings the next. Damage and
-rounds spent carry over from wave to wave, and are undone when the test ends.
+After each wave a PANEL tells how it stands; ENTER brings the next. Half the
+damage is repaired between waves; the rest, and the rounds spent, carry over.
+All of it is undone when the test ends.
 
 Nobody else has a part in it: the attackers (Ship.drill) hurt only that station
 and only it hurts them, they pay nothing, and they are spared the heat and the
