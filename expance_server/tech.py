@@ -591,11 +591,13 @@ class Launcher(Mount):
     reload: int = ticks(3.0)            # ticks per round brought up from the hold
     cooldown: float = fticks(1.5)       # ticks between launches
     speed: float = 1.0                  # x its rounds' speed (Munition.faster)
+    volley: int = 0                     # rounds a fire-at-will order launches at most (0: the magazine)
     BOOST: ClassVar = {StatId.MAGAZINE: (("mag",), True), StatId.RELOAD: (("reload",), True),
                        StatId.SPEED: (("speed",), False)}
 
     def lines(self):
-        return [("Family", FAMILY_NAMES[self.family]), ("Magazine", f"{self.mag} rounds"),
+        return [("Family", FAMILY_NAMES[self.family]), ("Magazine", f"{self.mag} rounds" if not 0 < self.volley < self.mag else
+                                                      f"{self.mag}, fires {self.volley}"),
                 ("Reload", f"{seconds(self.reload):.1f} s/round"),
                 ("Cooldown", f"{seconds(self.cooldown):.1f} s"), ("Arc", f"{self.arc:.0f} deg")]
 

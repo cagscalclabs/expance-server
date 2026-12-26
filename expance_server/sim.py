@@ -4533,7 +4533,8 @@ class Sim:
     # ---- fire at will (ACTION 10)
     def _fire_at_will(self, s: Ship) -> None:
         """Every weapon with a locked target in its arc empties at it: a
-        launcher its magazine, an energy weapon a volley of its bank's shots
+        launcher its magazine (a torpedo tube Launcher.volley of it, then its
+        cooldown as ever), an energy weapon a volley of its bank's shots
         (each paid from the capacitor). The order itself costs
         FIRE_AT_WILL_PU."""
         def say(text: str) -> None:
@@ -4550,7 +4551,12 @@ class Sim:
             m = s.hull.modules[w.module_index]
             if not m.online or not any(A.can_engage(self, s, w, t) for t in locks):
                 continue
-            w.salvo = w.tech.bank if w.tech.energy_weapon else w.mag
+            if w.tech.energy_weapon:
+                w.salvo = w.tech.bank
+            elif not w.tech.volley:
+                w.salvo = w.mag
+            elif w.salvo <= 0:                   # (one under way is not made longer)
+                w.salvo = min(w.mag, w.tech.volley)
             n += w.salvo > 0
         if not n:
             return say(f"Fire at will: no weapon bears on {'them' if len(locks) > 1 else 'it'}.")
@@ -4564,8 +4570,12 @@ class Sim:
         for w in s.weapons:
             if w.salvo <= 0 or w.cooldown > 0:
                 continue
-            if not any(A.can_engage(self, s, w, t) for t in self.locks(s)) or not self._fire(s, w, salvo=True):
+            capped = not w.tech.energy_weapon and w.tech.volley > 0
+            quick = not capped or w.salvo > 1        # (the last of a capped volley: the usual cooldown)
+            if not any(A.can_engage(self, s, w, t) for t in self.locks(s)) or not self._fire(s, w, salvo=quick):
                 w.salvo = 0
+                if capped:                           # (cut short: no new one at once either)
+                    w.cooldown = max(w.cooldown, w.tech.cooldown)
                 continue
             w.salvo -= 1
 

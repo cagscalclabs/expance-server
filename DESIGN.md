@@ -282,7 +282,7 @@ target in its arc, `actions.py has_target`; the others hold their fire; rocket
 pods alternate), [mode] cycles groups, [X,T,θ,n] **engages** (below) and
 [alpha] orders **fire at will**: 5 PU from the capacitor, and
 every weapon with the locked hostile in its arc empties at it (a launcher
-its magazine, an energy weapon its volley). After a screen change [2nd]
+its magazine, but a torpedo tube two at most; an energy weapon its volley). After a screen change [2nd]
 fires only once it has been released, so a key pressed on a menu never
 fires. Each weapon fires out of its section's mount (fore, aft, port,
 starboard, dorsal, ventral) and engages only within its arc: 45° either

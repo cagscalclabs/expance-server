@@ -209,7 +209,8 @@ facets together.
 **Fire at will** (ACTION 10) needs a locked hostile target and takes 5 PU
 from the capacitor (refused with a MESSAGE otherwise). Every weapon that is
 ready and has the target in its arc then empties: an energy weapon fires
-its volley (its Volley stat, PART), a launcher its magazine, one shot per
+its volley (its Volley stat, PART), a launcher its magazine (a torpedo tube
+two rounds at most, then its usual cooldown), one shot per
 weapon every 0.2 s while the target stays in its arc and the power holds.
 STATUS `flags2` 0x02 is set while a volley is under way. Ordinary fire
 (controls 0x0100) still works meanwhile.

@@ -223,7 +223,8 @@ saved with the ship). A new launcher loads its family's first round.
 **Fire at will** (ACTION 10, 5 PU from the capacitor, a hostile lock):
 every weapon with the target in its arc empties at it, one shot or round
 every 0.2 s: an energy weapon its volley (above, each shot paid as usual),
-a launcher its magazine.
+a launcher its magazine. A torpedo tube launches **two at most**, however far its
+magazine is upgraded, then has its usual 3 s cooldown before anything more.
 
 | Shield | Pool | Recharge | Draw while recharging |
 |---|---|---|---|

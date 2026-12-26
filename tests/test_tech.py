@@ -189,6 +189,43 @@ def test_fire_at_will_empties_every_weapon_bearing_on_the_target(world):
     assert len(world.rockets) >= mag
 
 
+def test_a_torpedo_tube_launches_two_at_most_at_will(world):
+    pid, s = pilot(world)
+    undock(world, pid, s)
+    v = quiet_vex(world, s, ahead(s, 4000))
+    v.hull.keel = 10 ** 6
+    s.target = v.id
+    w = weapon(s, P_.ROCKET_POD)
+    w.part = P_.TORPEDO_TUBE
+    w.tech = SH.PARTS[P_.TORPEDO_TUBE].tech.upgraded({StatId.MAGAZINE: 3})
+    w.munition, w.mag, w.reload = ItemId.TORPEDO, 4, 0
+    s.cargo.pop(ItemId.TORPEDO, None)
+    assert w.tech.mag == 4 and w.tech.volley == 2
+    assert all(len(x) <= 15 for _, x in w.tech.lines())
+
+    def burst(ticks):
+        """Fire at will ordered again and again."""
+        for _ in range(ticks):
+            s.capacitor = s.hull.stats.capacitor
+            world.action(pid, Action.FIRE_AT_WILL)
+            world.step()
+    burst(round(w.tech.cooldown * 0.8))
+    assert w.mag == 2                                          # two, whatever is asked
+    burst(round(w.tech.cooldown * 0.6))
+    assert w.mag == 0                                          # the others after its cooldown
+    # cut short after one: no fresh volley at once
+    w.mag, w.cooldown, w.salvo = 4, 0, 0
+    world.action(pid, Action.FIRE_AT_WILL)
+    world.step()
+    assert w.mag == 3 and w.salvo == 1
+    s.target = 0
+    run(world, 10)
+    assert w.mag == 3 and w.salvo == 0
+    s.target = v.id
+    burst(10)
+    assert w.mag == 3
+
+
 def test_fire_at_will_needs_a_hostile_lock_and_a_weapon_bearing(world):
     pid, s = pilot(world)
     undock(world, pid, s)
