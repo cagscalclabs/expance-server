@@ -184,7 +184,7 @@ def step(sim: Sim, stn: Station) -> None:
         sim.book.dirty = True
         if f["left"] <= 0:
             done, f["now"] = f["now"], 0
-            stn.stock[done] = stn.stock.get(done, 0) + RECIPES[done].makes
+            stn.put(done, RECIPES[done].makes)
 
 
 def _next(sim: Sim, stn: Station, f: dict, tech) -> bool:

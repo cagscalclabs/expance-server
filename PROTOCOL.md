@@ -1025,9 +1025,10 @@ stat's level (up to 10), the members and its name. Members give, buy
 slots, fit and upgrade; only the owner downgrades, detaches, edits the
 members or renames. Its Store tab also lists the station's stock of
 rounds (− marks rounds to take aboard, ENTER takes them: free for the
-owner, half price for members) and its daily supply budget (the owner's
+owner, at a price for members) and its daily supply budget (the owner's
 + / − and ENTER), which the server spends on rounds once a day,
-and the owner's supply discount (ENTER spends a diplomacy point). + on a stock row
+the owner's supply discount (ENTER spends a diplomacy point), and the owner's
+supply list (ENTER: buy, hold or sell; + / − how many a buy keeps in stock). + on a stock row
 puts goods in. Under a Fabricator the Station tab has what it makes and how many to
 keep in stock (+ / −, the owner's), and how it is getting on.
 

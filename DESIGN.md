@@ -727,12 +727,26 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
   rounds. The owner sets a **daily supply** budget (500 cr steps, up to
   100,000): once a day (real time; the first run as soon as it is set)
   the pool spends up to that at the nearest Waypoint's prices, split
-  evenly over the five kinds of round (whatever is left buys one more of
+  evenly over the kinds of round on its buy list (whatever is left buys one more of
   each in turn; a **supply discount** row, for the owner: a diplomacy point takes
   15 % off, three times at most (45 %), for good and at every station they own,
   now or later), into the stock: 20 t, plus what its cargo-hold modules
-  carry. [+] puts goods in, for its fabricators. The owner takes from it free; members pay half price, into
-  the pool.
+  carry. [+] puts goods in, for its fabricators. The owner takes from it free; members pay
+  for it, into the pool.
+- **The supply list** (the owner's, under the stock): each kind of round is on Buy,
+  Hold or Sell. Buy has a number to keep in stock (or "any", as at first); the run
+  buys only what is short of it. Sell sells all of it on the next run for 90 % of
+  what it **cost the station**, on average, not of its list price: with the supply
+  discount that would make money from nothing. Anything else in the stock can be
+  sold too, but not bought. What was put in or made there counts as costing half its
+  list price (what a Waypoint pays for it).
+- **What members pay**: what it cost the station and 10 %, less up to 30 points by
+  their share of all that was ever given to the pool, the owner's gifts too (steel
+  at its list price). No more than 90 % of the Waypoint price, so that it is
+  the cheaper place, unless it cost the station more than that (no supply discount:
+  100 %): a member who gave nothing never pays less than it cost, and that floor sinks
+  by the same 30 points for those who gave. Never less than half the Waypoint price,
+  so that it is not bought to be sold.
 - **The Fabricator** (`fabricator.py`; a blueprint the Magnar Dynamo drops, for
   starbases only: 12,000 cr and 80 steel to fit) makes goods into the stock from the
   steel in the stores and what is in the stock, day and night. Under it the Station

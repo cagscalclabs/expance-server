@@ -16,7 +16,8 @@ Panels and their tabs ([left]/[right] on the calculator):
     station's storage goes with the station). At a player station it
     also shows the station's stock of rounds and its daily supply budget
     (the owner sets it); - marks rounds to take aboard (free for the
-    owner, half price for members), [enter] takes them.
+    owner, Station.price_for members), [enter] takes them; under it the
+    owner's list of what the supply run buys, and up to how many, and sells.
   - Refit opens the shipyard (PANEL_REFIT), and hands in the blueprints
     aboard: at a Waypoint for every pilot, at the pilot's own station for
     them alone (Sim.redeem_blueprint).
@@ -107,6 +108,7 @@ SCAN_FLAGS = {"head": P.PANEL_ROW_HEAD, "ok": 0, "warn": P.PANEL_ROW_WARN, "lost
 WINDOW = 10                  # rows sent at a time (what the calculator shows)
 GIVE_STEP = 1_000            # cr a press when giving credits to a station
 STEEL_STEP = 10              # plates a press when giving steel
+KEEP_STEP = 5                # rounds a press on the supply list (one, of those of 100 cr and more)
 
 HEAD, DIM, GOOD, WARN, TEXT = (P.PANEL_ROW_HEAD, P.PANEL_ROW_DIM, P.PANEL_ROW_GOOD,
                                P.PANEL_ROW_WARN, P.PANEL_ROW_TEXT)
@@ -644,7 +646,7 @@ def _rows_stock(sim, st, s, ui, stn) -> list[Row]:
                          f"[enter]: 1 diplomacy point, {SN.SUPPLY_OFF:.0%} off" if have_pt else
                          f"1 diplomacy point takes {SN.SUPPLY_OFF:.0%} off")
                         + "|for good, at every station you own."))
-    if stn.budget and stn.restock_at:
+    if (stn.budget or stn.selling()) and stn.restock_at:
         h = max(0.0, stn.restock_at - sim.book.now()) / 3600
         rows.append(Row(DIM, f"Next run in {h:.0f} h" if h >= 1 else "Next run within the hour"))
     have = SN.stock_kg(stn.stock)
@@ -655,10 +657,25 @@ def _rows_stock(sim, st, s, ui, stn) -> list[Row]:
         n = stn.stock.get(it, 0)
         k = ui.take.get(it, 0)
         price = stn.price_for(st.name, it)
-        cost = "Free for you, the owner." if not price else f"{_fmt(price)} cr each (half price)."
+        cost = "Free for you, the owner." if not price else \
+            f"{_fmt(price)} cr each (Waypoint: {_fmt(ITEMS[it].price)})."
         rows.append(Row(GOOD if k else 0, f"{ITEMS[it].name}|{s.cargo.get(it, 0)}|{n}|"
                         f"{f'{-k:+}' if k else ''}", ("take", it),
                         f"[-] take aboard, [+] put in; [enter].|{cost}"))
+    if owner:
+        rows.append(Row(HEAD, "Supply list|Have|Keep"))
+        for it in [*SN.SUPPLY_ITEMS, *sorted({i for i, n in stn.stock.items() if n > 0 and i not in SN.SUPPLY_ITEMS}
+                                             | {i for i in stn.selling() if i not in SN.SUPPLY_ITEMS})]:
+            what, keep = stn.order(it)
+            text = {SN.BUY: "The daily supply buys it.|[enter] changes it. [+][-] how many.",
+                    SN.HOLD: "Neither bought nor sold.|[enter] changes it.",
+                    SN.SELL: f"The next run sells all, {SN.BUYBACK:.0%} of cost.|[enter] changes it."}[what]
+            rows.append(Row(GOOD if what == SN.BUY else WARN if what == SN.SELL else DIM,
+                            f"{SN.ORDER_NAMES[what]}: {ITEMS[it].name}|{stn.stock.get(it, 0)}|"
+                            f"{(keep or 'any') if what == SN.BUY else ''}", ("order", it), text))
+    else:
+        rows.append(Row(DIM, f"Your pool share|{stn.share(st.name):.0%}", ("share",),
+                        "Of all ever given to it. The more you|give, the less you pay for its stock."))
     return rows
 
 
@@ -922,7 +939,7 @@ def _keys_store(sim, pid, s, st, ui, row, key) -> str:
         ui.take.clear()
         ui.budget = None
         return "Moves cleared."
-    if row.act and row.act[0] in ("budget", "take", "deal"):
+    if row.act and row.act[0] in ("budget", "take", "deal", "order"):
         return _keys_stock(sim, pid, s, st, ui, row, key)
     if not row.act or row.act[0] != "store":
         return ""
@@ -991,6 +1008,14 @@ def _keys_stock(sim, pid, s, st, ui, row, key) -> str:
             return note
         return ""
     item = row.act[1]
+    if row.act[0] == "order":
+        if not stn.owned_by(st.name) or key not in (PanelKey.ADD, PanelKey.SUB, PanelKey.ENTER):
+            return ""
+        sim.book.dirty = True
+        if key == PanelKey.ENTER:
+            return stn.next_order(item, sim.book.now())
+        step = KEEP_STEP if ITEMS[item].price < 100 else 1
+        return stn.set_keep(item, step if key == PanelKey.ADD else -step)
     if key in (PanelKey.ADD, PanelKey.SUB):
         k = ui.take.get(item, 0) + (1 if key == PanelKey.SUB else -1)
         k = max(-s.cargo.get(item, 0) if stn.fabs or stn.stock.get(item) else 0,
@@ -1027,7 +1052,7 @@ def _keys_station(sim, pid, s, st, ui, row, key, text) -> str:
                 n = min(ui.give_cr, st.credits)
                 st.credits -= n
                 st.credits_dirty = True
-                stn.give(credits=n)
+                stn.give(credits=n, by=st.name)
                 ui.give_cr = 0
                 return _changed(sim, stn, f"Gave {_fmt(n)} cr to {stn.name}.", refit=False)
             return ""
@@ -1042,7 +1067,7 @@ def _keys_station(sim, pid, s, st, ui, row, key, text) -> str:
             if key == PanelKey.ENTER and ui.give_steel:
                 n = min(ui.give_steel, have)
                 _take(sim, s, ItemId.STEEL, n)
-                stn.give(steel=n)
+                stn.give(steel=n, by=st.name)
                 ui.give_steel = 0
                 return _changed(sim, stn, f"Gave {n} steel plates.", refit=False)
             return ""

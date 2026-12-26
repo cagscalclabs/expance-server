@@ -663,6 +663,8 @@ def test_every_panel_line_fits_the_calculator(world, clock):
     st.budget, st.restock_at = 2500, clock.t + 5000
     st.stock = {i: 3 for i in SN.SUPPLY_ITEMS}
     sb.cargo[ItemId.DART] = 1
+    st.stock[ItemId.TITANIUM] = 2
+    st.orders = {ItemId.DART: (SN.SELL, 0), ItemId.TORPEDO: (SN.HOLD, 0), ItemId.HEAVY_TORPEDO: (SN.BUY, 9999)}
     for tab in (0, 2):
         open_station(world, bo, tab)
         for i in range(len(PN._rows(world, bo))):
@@ -756,10 +758,10 @@ def test_diplomacy_points_make_the_daily_supply_cheaper(tmp_path, clock):
     assert again.deals_of("zoe") == 3 and again.deals_of("Ann") == 0
 
 
-def test_the_stock_is_free_to_its_owner_and_half_price_to_members(world, clock):
+def test_the_stock_is_free_to_its_owner_and_sold_to_members(world, clock):
     pid, s, st = owned_station(world, clock)
     st.members = ["Bob"]
-    st.stock = {ItemId.TORPEDO: 6}
+    st.stock, st.paid = {ItemId.TORPEDO: 6}, {ItemId.TORPEDO: 300}
     open_station(world, pid, 0)
     i = row_of(world, pid, "Torpedo")
     key(world, pid, PanelId.STATION, PanelKey.SUB, i)
@@ -781,9 +783,9 @@ def test_the_stock_is_free_to_its_owner_and_half_price_to_members(world, clock):
         key(world, bob, PanelId.STATION, PanelKey.SUB, i)
     cr = world.players[bob].credits
     p = key(world, bob, PanelId.STATION, PanelKey.ENTER, i)
-    half = SH.ITEMS[ItemId.TORPEDO].price // 2
-    assert sb.cargo[ItemId.TORPEDO] == 3 and world.players[bob].credits == cr - 3 * half
-    assert st.credits == 3 * half and st.stock[ItemId.TORPEDO] == 1
+    each = 330                                        # what it cost, and a tenth
+    assert sb.cargo[ItemId.TORPEDO] == 3 and world.players[bob].credits == cr - 3 * each
+    assert st.credits == 3 * each and st.stock[ItemId.TORPEDO] == 1
 
 
 def test_the_stock_survives_a_restart(tmp_path, clock):

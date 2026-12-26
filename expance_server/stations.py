@@ -25,9 +25,11 @@ restart does not lose the work). A finished station:
   and 25 %); those offline are told when they next launch (`notices`);
 * keeps a **stock** of rounds: the owner sets a daily supply budget, and
   once a day (SUPPLY_DAY_S) that much of the pool buys rounds at the
-  nearest Waypoint's prices, split evenly over SUPPLY_ITEMS, into the
-  stock (up to stock_capacity). The owner takes from it free, members at
-  MEMBER_PRICE of the price (paid into the pool);
+  nearest Waypoint's prices, split evenly over those on its buy list, into
+  the stock (up to stock_capacity). The same run sells what is on its sell
+  list for BUYBACK of what it cost the station (`orders`, `paid`). The owner
+  takes from the stock free, members at what it cost and MARKUP, less for
+  those who have given to the pool (`gave`, price_for), paid into the pool;
 * with a Fabricator (fabricator.py), makes goods into its stock from the steel in
   its stores;
 * can be moved by its owner (`move`): for MOVE_SHARE of what it has cost, once in
@@ -54,8 +56,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .clock import TICK_RATE
-from .ships import (ALLOYS, FRAMES, ITEMS, LAUNCHERS, MUNITIONS, PARTS, WEAPON_PARTS, Alloy, Design,
-                    FrameId, GENERATORS, ItemCat, ItemId, PartId, build_plates)
+from .ships import (ALLOYS, FRAMES, ITEMS, LAUNCHERS, MUNITIONS, PARTS, SELL_RATE, WEAPON_PARTS, Alloy,
+                    Design, FrameId, GENERATORS, ItemCat, ItemId, PartId, build_plates)
 from . import advanced as AD
 from . import cloak as CL
 from . import fabricator as FB
@@ -111,7 +113,16 @@ SUPPLY_STEP = 500             # cr a press when the owner sets the budget
 SUPPLY_MAX = 100_000          # cr a day at most
 SUPPLY_OFF = 0.15             # off a run's prices for each diplomacy point the owner has put in ...
 SUPPLY_DEALS = 3              # ... this many at most (more would make rounds worth buying to sell)
-MEMBER_PRICE = 0.5            # what members pay for stock: this x the item's price
+# what members pay for stock: percent of what it cost the station ...
+MARKUP = 10                   # ... this much more ...
+GIVER_OFF = 30                # ... less up to this, by their share of all that was ever given to the pool ...
+MEMBER_TOP = 90               # ... but no more than this % of the Waypoint price, unless it cost the station more
+#                               (nor less than Waypoints buy at, SELL_RATE: else it is bought to be sold)
+BUYBACK = 0.9                 # what a supply run sells stock for: this x what it cost the station
+# what the supply run does with a kind of goods (Station.orders)
+HOLD, BUY, SELL = 0, 1, 2
+ORDER_NAMES = ("Hold", "Buy", "Sell")
+KEEP_MOST = 9999              # the most a buy order can ask for (0: no limit)
 STOCK_BASE_KG = 20_000        # what the stock holds without cargo-hold modules
 # moving it
 MOVE_SHARE = 0.1              # of what it has cost (Station.worth), from its pool and stores
@@ -173,6 +184,9 @@ class Station:
     moving: bool = False            # moved, and not working again yet (done_at: when it is)
     moved: float = 0.0              # unix time it last set off
     faction: str = ""               # "": a pilot's; else whose (endgame.FACTION: the Time-shifters)
+    paid: dict[int, float] = field(default_factory=dict)  # item -> cr one in stock cost it, on average (cost_of)
+    orders: dict[int, tuple[int, int]] = field(default_factory=dict)  # item -> (HOLD/BUY/SELL, how many to keep)
+    gave: dict[str, int] = field(default_factory=dict)   # callsign (lower) -> cr given to the pool, ever
     ship: int = 0                   # runtime: its Ship id in the sim
     foes: dict[int, int] = field(default_factory=dict)   # runtime: player id -> tick last hostile
     defenders: dict[int, int] = field(default_factory=dict)  # runtime: friend -> tick they hit a foe
@@ -258,9 +272,18 @@ class Station:
         return d
 
     # ---- rules (each raises StationError, or changes the record)
-    def give(self, credits: int = 0, steel: int = 0) -> None:
-        self.credits += max(0, credits)
-        self.steel += max(0, steel)
+    def give(self, credits: int = 0, steel: int = 0, by: str = "") -> None:
+        credits, steel = max(0, credits), max(0, steel)
+        self.credits += credits
+        self.steel += steel
+        worth = credits + steel * ITEMS[ItemId.STEEL].price
+        if by and worth:
+            self.gave[by.lower()] = self.gave.get(by.lower(), 0) + worth
+
+    def share(self, name: str) -> float:
+        """0..1: how much of all that was ever given to the pool `name` gave."""
+        total = sum(self.gave.values())
+        return self.gave.get(name.lower(), 0) / total if total else 0.0
 
     def buy_slot(self) -> str:
         if self.slots >= STATION_MAX_SLOTS:
@@ -384,24 +407,89 @@ class Station:
         """cr a unit of stock costs `name` (the owner: nothing)."""
         if self.owned_by(name):
             return 0
-        return max(1, round(ITEMS[item].price * MEMBER_PRICE))
+        full = ITEMS[item].price
+        cost, off = self.cost_of(item), GIVER_OFF * self.share(name)
+        up = lambda cr: math.ceil(round(cr, 6))
+        # who gave nothing never pays less than it cost; that floor sinks with what one gave
+        top = max(full * MEMBER_TOP // 100, up(cost * (100 - off) / 100))
+        return max(1, math.ceil(full * SELL_RATE), min(top, up(cost * (100 + MARKUP - off) / 100)))
+
+    def cost_of(self, item: int) -> float:
+        """cr one of these in stock cost the station. What was put in or made here
+        (or came before this was kept) counts as what a Waypoint pays for it."""
+        return self.paid.get(item, ITEMS[item].price * SELL_RATE)
+
+    def put(self, item: int, n: int, each: float | None = None) -> None:
+        """`n` more in stock, which cost it `each` (None: put in, or made here)."""
+        if n <= 0:
+            return
+        had = self.stock.get(item, 0)
+        worth = ITEMS[item].price * SELL_RATE if each is None else each
+        self.paid[item] = (had * self.cost_of(item) + n * worth) / (had + n)
+        self.stock[item] = had + n
+
+    def order(self, item: int) -> tuple[int, int]:
+        """(HOLD, BUY or SELL; how many a BUY keeps in stock, 0: no limit)."""
+        return self.orders.get(item, (BUY if item in SUPPLY_ITEMS else HOLD, 0))
+
+    def next_order(self, item: int, now: float) -> str:
+        """Buy, hold, sell, and round again (only rounds are bought)."""
+        what, keep = self.order(item)
+        what = {BUY: HOLD, HOLD: SELL, SELL: BUY if item in SUPPLY_ITEMS else HOLD}[what]
+        self.orders[item] = (what, keep)
+        if what == SELL and not self.budget and self.restock_at <= now:
+            self.restock_at = now + SUPPLY_DAY_S         # (not at once: time to change one's mind)
+        return f"{ITEMS[item].name}: {ORDER_NAMES[what].lower()}."
+
+    def set_keep(self, item: int, step: int) -> str:
+        what, keep = self.order(item)
+        if what != BUY:
+            return "!Only for what it buys: [enter] first."
+        self.orders[item] = (what, max(0, min(KEEP_MOST, keep + step)))
+        return ""
+
+    def selling(self) -> list[int]:
+        return sorted(it for it, (what, _) in self.orders.items() if what == SELL)
+
+    def wants(self) -> dict[int, int]:
+        """What a supply run may buy: round -> how many more at most."""
+        out = {}
+        for it in SUPPLY_ITEMS:
+            what, keep = self.order(it)
+            n = keep - self.stock.get(it, 0) if keep else 1 << 24
+            if what == BUY and n > 0:
+                out[it] = n
+        return out
+
+    def sell_off(self) -> tuple[int, int]:
+        """The supply run sells what is on the sell list, for BUYBACK of what it
+        cost (never of the list price: a discount would make money of it).
+        Returns (how many, cr into the pool)."""
+        n = cr = 0
+        for it in self.selling():
+            k = self.stock.pop(it, 0)
+            n += k
+            cr += int(k * self.cost_of(it) * BUYBACK)
+        self.credits += cr
+        return n, cr
 
     def restock(self, capacity_kg: int, now: float, deals: int = 0) -> tuple[dict[int, int], int]:
         """The supply run: up to the budget from the pool, split evenly over
-        SUPPLY_ITEMS at the owner's price (supply_price; what is left over buys one more of
+        what it wants at the owner's price (supply_price; what is left over buys one more of
         each in turn while it can), into the stock up to capacity_kg.
         Returns (bought, cr spent); the next run is a day on."""
         self.restock_at = now + SUPPLY_DAY_S
         spend = min(self.budget, self.credits)
         room = capacity_kg - stock_kg(self.stock)
         bought: dict[int, int] = {}
-        if spend <= 0 or room <= 0 or not SUPPLY_ITEMS:
+        wants = self.wants()
+        if spend <= 0 or room <= 0 or not wants:
             return bought, 0
         left = spend
-        cost = {it: supply_price(it, deals) for it in SUPPLY_ITEMS}
-        share = spend // len(SUPPLY_ITEMS)
-        for it in SUPPLY_ITEMS:
-            n = min(share // cost[it], room // ITEMS[it].mass_kg)
+        cost = {it: supply_price(it, deals) for it in wants}
+        share = spend // len(wants)
+        for it in wants:
+            n = min(share // cost[it], room // ITEMS[it].mass_kg, wants[it])
             if n > 0:
                 bought[it] = n
                 left -= n * cost[it]
@@ -409,15 +497,15 @@ class Station:
         more = True
         while more:
             more = False
-            for it in SUPPLY_ITEMS:
-                if cost[it] <= left and ITEMS[it].mass_kg <= room:
+            for it in wants:
+                if cost[it] <= left and ITEMS[it].mass_kg <= room and bought.get(it, 0) < wants[it]:
                     bought[it] = bought.get(it, 0) + 1
                     left -= cost[it]
                     room -= ITEMS[it].mass_kg
                     more = True
         self.credits -= spend - left
         for it, n in bought.items():
-            self.stock[it] = self.stock.get(it, 0) + n
+            self.put(it, n, cost[it])
         return bought, spend - left
 
     def _module(self, k: int) -> list:
@@ -445,6 +533,10 @@ class Station:
                 "members": list(self.members), "hull": self.hull, "budget": self.budget,
                 "restock_at": self.restock_at,
                 "stock": {str(k): v for k, v in self.stock.items() if v > 0},
+                **({"paid": p} if (p := {str(int(k)): round(v, 2) for k, v in self.paid.items()
+                                         if self.stock.get(k, 0) > 0}) else {}),
+                **({"orders": {str(int(k)): list(v) for k, v in self.orders.items()}} if self.orders else {}),
+                **({"gave": dict(self.gave)} if self.gave else {}),
                 **({"ref": self.ref, "rel": [round(x, 1) for x in self.rel]} if self.ref >= 0 else {}),
                 **({"fabs": [FB.to_json({x: v for x, v in f.items() if x != "why"}) for f in self.fabs]}
                    if self.fabs else {}),
@@ -495,6 +587,23 @@ class Station:
                 continue
             if it in ITEMS and isinstance(v, int) and not isinstance(v, bool) and 0 < v < 1 << 24:
                 stock[it] = v
+        paid = {}
+        raw = d.get("paid")
+        for k, v in (raw.items() if isinstance(raw, dict) else ()):
+            if k.isdigit() and int(k) in stock and isinstance(v, (int, float)) and not isinstance(v, bool) \
+                    and 0 <= v <= ITEMS[int(k)].price:
+                paid[int(k)] = float(v)
+        orders = {}
+        raw = d.get("orders")
+        for k, v in (raw.items() if isinstance(raw, dict) else ()):
+            if k.isdigit() and int(k) in ITEMS and isinstance(v, list) and len(v) == 2 \
+                    and all(isinstance(x, int) and not isinstance(x, bool) for x in v) \
+                    and v[0] in (HOLD, BUY, SELL) and 0 <= v[1] <= KEEP_MOST \
+                    and (v[0] != BUY or int(k) in SUPPLY_ITEMS):
+                orders[int(k)] = (v[0], v[1])
+        raw = d.get("gave")
+        gave = {k.lower(): v for k, v in (raw.items() if isinstance(raw, dict) else ())
+                if 0 < len(k) <= CALLSIGN_MAX and isinstance(v, int) and not isinstance(v, bool) and v > 0}
         ref, rel = d.get("ref", -1), d.get("rel")
         if not (isinstance(ref, int) and not isinstance(ref, bool) and isinstance(rel, list) and len(rel) == 3
                 and all(isinstance(x, (int, float)) and math.isfinite(x) for x in rel)):
@@ -511,7 +620,8 @@ class Station:
                    mods[:slots], members, hull, float(d.get("founded", 0.0)),
                    min(SUPPLY_MAX, whole(d.get("budget", 0))), float(d.get("restock_at", 0.0)),
                    stock, kit, ref, tuple(float(x) for x in rel), fabs, d.get("moving") is True,
-                   float(d.get("moved", 0.0)), str(d.get("faction", "")))
+                   float(d.get("moved", 0.0)), str(d.get("faction", "")),
+                   paid=paid, orders=orders, gave=gave)
 
 
 def upgrades_of(part: int) -> tuple[int, ...]:
@@ -635,6 +745,10 @@ class StationBook:
             if st.owned_by(old):
                 st.owner = new
             st.members = [new if m.lower() == low else m for m in st.members]
+            given = st.gave.pop(low, 0)
+            st.gave.pop(new.lower(), None)           # (whoever had it before)
+            if given:
+                st.gave[new.lower()] = given
         news = self.notices.pop(low, None)
         self.notices.pop(new.lower(), None)          # (for whoever had it before)
         if news:
@@ -949,7 +1063,7 @@ def give_stock(sim, st: Station, pid: int, give: dict[int, int]) -> str:
         s.cargo[it] -= k
         if not s.cargo[it]:
             del s.cargo[it]
-        st.stock[it] = st.stock.get(it, 0) + k
+        st.put(it, k)
         room -= k * ITEMS[it].mass_kg
         put += k
     if not put:
@@ -961,7 +1075,7 @@ def give_stock(sim, st: Station, pid: int, give: dict[int, int]) -> str:
 
 def take_stock(sim, st: Station, pid: int, want: dict[int, int]) -> str:
     """`pid` takes rounds from the stock into their hold: free for the
-    owner, MEMBER_PRICE for members (into the pool). Limited by the stock,
+    owner, Station.price_for members (into the pool). Limited by the stock,
     their hold and their credits."""
     from .ships import cargo_kg
     p = sim.players[pid]
@@ -1394,8 +1508,11 @@ def tick(sim) -> None:
         elif not st.done_at or now < st.done_at:
             st.opened = False
         FB.step(sim, st)
-        if st.opened and st.budget and now >= st.restock_at:
+        if st.opened and (st.budget or st.selling()) and now >= st.restock_at:
             deals = sim.book.deals_of(st.owner)
+            sold, cr = st.sell_off()                 # (first: it makes room, and pays for the rest)
+            if sold:
+                tell_friends(sim, st, f"{st.name}: sold {sold} item{'s' if sold != 1 else ''} from stock, {cr:,} cr.")
             bought, cost = st.restock(stock_capacity(sim, st), now, deals)
             sim.book.dirty = True
             if bought:
@@ -1404,9 +1521,9 @@ def tick(sim) -> None:
                 tell_friends(sim, st, f"{st.name}: {n} rounds in from {where}, {cost:,} cr"
                                       + (f" ({SUPPLY_OFF * deals:.0%} off)." if deals else "."))
             elif st.budget:
-                why = "the stock is full" if st.credits >= min(supply_price(i, deals)
-                                                               for i in SUPPLY_ITEMS) \
-                    else "the pool is empty"
+                wants = st.wants()
+                why = "nothing on its list to buy" if not wants else "the stock is full" \
+                    if st.credits >= min(supply_price(i, deals) for i in wants) else "the pool is empty"
                 tell_friends(sim, st, f"{st.name}: no supply run today: {why}.")
 
 
