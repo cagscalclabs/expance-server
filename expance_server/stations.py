@@ -1279,6 +1279,9 @@ def attacked(sim, ship, attacker: int) -> bool:
     if a is not None and a.ally:                 # a pilot's ally is a foe like them
         st.foes[attacker] = sim.ticks
         attacker = a.ally
+    if sim.drills.attacks(st, attacker):         # (its owner or a member: only a test)
+        st.foes[attacker] = sim.ticks
+        return True
     if attacker in sim.players and friend_of(sim, st, attacker):
         return False
     if attacker in sim.players:

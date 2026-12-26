@@ -42,7 +42,7 @@ def begin(sim, pid):
     key(sim, pid, PanelId.STATION, PanelKey.OPEN)
     key(sim, pid, PanelId.STATION, PanelKey.TAB, tab=2)
     sim.drain(pid)
-    key(sim, pid, PanelId.STATION, PanelKey.ENTER, row_of(sim, pid, "Test defenses"))
+    key(sim, pid, PanelId.STATION, PanelKey.ENTER, row_of(sim, pid, "Test defenses, AI"))
     return sim.drills.by_pilot.get(pid)
 
 
@@ -251,3 +251,209 @@ def test_the_attackers_could_be_built_and_get_better():
         SH.validate(w.design)
     assert len(DR.WAVES) == 4 and [w.n for w in DR.WAVES] == sorted(w.n for w in DR.WAVES)
     assert DR.WAVES[2].design.mods and DR.WAVES[3].design.mods and PN.WINDOW
+
+
+def test_half_of_what_a_wave_did_to_everything_is_mended_before_the_next():
+    sim, pid, s, st = base(PartId.RADIATOR, PartId.SHIELD, PartId.ARMOR, PartId.LASER)
+    begin(sim, pid)
+    o, d = sim.ships[st.ship], sim.drills.by_pilot[pid]
+    h = o.hull
+    fresh = [m.hp for m in h.modules]
+
+    def hurt(k):
+        for m in h.modules:
+            m.hp *= k
+        for x in h.sections:
+            x.structure, x.armor = x.structure * k, x.armor * k
+        h.keel *= k
+    hurt(0.6)
+    h.modules[1].hp = 0.0                             # one destroyed
+    sim.drills.next(d)
+    assert h.modules[1].hp == pytest.approx(fresh[1] / 2) and h.modules[1].online
+    assert all(m.hp == pytest.approx(0.8 * f) for k, (m, f) in enumerate(zip(h.modules, fresh)) if k != 1)
+    assert any(x.max_armor for x in h.sections)
+    for x in h.sections:
+        assert x.structure == pytest.approx(0.8 * x.max_structure)
+        assert x.armor == pytest.approx(0.8 * x.max_armor)
+    assert h.keel == pytest.approx(0.8 * h.max_keel)
+    hurt(0.5)                                         # half of this wave's: not of the one before
+    sim.drills.next(d)
+    assert h.keel == pytest.approx(0.6 * h.max_keel)
+    assert h.modules[0].hp == pytest.approx(0.6 * fresh[0])
+
+
+# ---- attacking it oneself
+
+def go(sim, pid):
+    key(sim, pid, PanelId.STATION, PanelKey.OPEN)
+    key(sim, pid, PanelId.STATION, PanelKey.TAB, tab=2)
+    sim.drain(pid)
+    key(sim, pid, PanelId.STATION, PanelKey.ENTER, row_of(sim, pid, "Test defenses, self"))
+    return sim.drills.by_pilot.get(pid)
+
+
+def ship(sim, pid):
+    s, p = sim.ships[pid], sim.players[pid]
+    return copy.deepcopy(([round(x.structure, 1) for x in s.hull.sections], [round(x.armor, 1) for x in s.hull.sections],
+                          [round(m.hp, 1) for m in s.hull.modules], round(s.hull.keel, 2),
+                          [(w.munition, w.mag) for w in s.weapons], dict(s.cargo), s.gas, p.credits, set(p.blueprints),
+                          s.docked, s.berth, s.spar, s.destroyed))
+
+
+def ready(*parts):
+    sim, pid, s, st = base(*parts)
+    s.cargo[ItemId.ROCKET] = 5
+    sim.players[pid].blueprints = {int(PartId.CLOAK)}
+    s.hull.sections[2].structure *= 0.9                          # (not as new: so it is again after)
+    return sim, pid, s, st, sim.ships[st.ship]
+
+
+def same(sim, pid, st, was):
+    now = ship(sim, pid)                     # (docked again, its hull is mended a little every tick)
+    assert now[0] == pytest.approx(was[0][0], abs=1.1) and now[1:] == was[0][1:]
+    return state(sim, st) == was[1] and not sim.ships[pid].warp \
+        and not leftovers(sim)[1] and pid not in st.foes
+
+
+def test_both_tests_are_on_the_station_tab():
+    sim, pid, s, st = base()
+    open_ = [r.cells for r in PN._rows_station(sim, pid, s, PN._ui(sim, pid))]
+    assert open_[1:3] == ["Test defenses, AI waves", "Test defenses, self"]
+
+
+def test_a_pilot_attacks_their_own_base_and_loses_nothing():
+    sim, pid, s, st, o = ready(*STRONG)
+    was = ship(sim, pid), state(sim, st)
+    pos, fwd = V.sub(s.pos, o.pos), s.frame.fwd
+    d = go(sim, pid)
+    msgs = sim.drain(pid)
+    assert not next(m for m in msgs if isinstance(m, P.Status)).flags & StatusFlags.DOCKED
+    assert all(len(m.text) <= 96 for m in msgs if isinstance(m, P.Msg))
+    assert s.docked is None and s.target == o.id and sim._hostile_to(s, o)
+    assert sim.dist(s, o) == pytest.approx(DR.START_R, rel=0.01)
+    assert sim.damage(o, (1.0, 0.0, 0.0), Damage(kinetic=9000.0), pid) is not None and state(sim, st) != was[1]
+    assert not any("under attack" in m.text for m in sim.drain(pid) if isinstance(m, P.Msg))
+    s.cargo.clear()                                              # whatever becomes of the hold
+    s.pos = V.add(o.pos, (1200.0, 0.0, 0.0))
+    for _ in range(S.ticks(110)):                                # it shoots them down by itself
+        sim.step()
+        if d.state == DR.DONE:
+            break
+    assert d.lost and d.head.startswith("It brought you down in")
+    assert same(sim, pid, st, was)
+    assert V.dist(V.sub(s.pos, o.pos), pos) < 1.0 and s.frame.fwd == fwd
+    assert sim.players[pid].combat["deaths"] == 0
+    msgs = sim.drain(pid)
+    assert any(isinstance(m, P.Status) and m.flags & StatusFlags.DOCKED for m in msgs)
+    p = next(m for m in msgs if isinstance(m, P.Ui))
+    assert p.title == "Defense test" and P.encode(p)
+    for r in range(p.total):
+        q = key(sim, pid, PanelId.STATION, PanelKey.SELECT, r)
+        assert P.encode(q) and all(len(x) <= 39 for x in q.detail.split("|"))
+    assert "station" in enter(sim, pid).title and not sim.drills.by_pilot
+    sim.step()
+    assert same(sim, pid, st, was)
+
+
+def test_the_base_can_be_brought_down_and_is_still_there(monkeypatch):
+    sim, pid, s, st, o = ready()
+    was = ship(sim, pid), state(sim, st)
+    monkeypatch.setattr(sim.endgame, "station_gone", lambda *a: pytest.fail("no"))
+    d = go(sim, pid)
+    o.hull.keel = 1.0
+    for _ in range(40):
+        sim.damage(o, (1.0, 0.0, 0.0), Damage(kinetic=5000.0), pid)
+    sim.step()
+    assert d.state == DR.DONE and d.head.startswith("You brought it down in")
+    assert st.ship in sim.ships and same(sim, pid, st, was) and sim.players[pid].combat["kills"] == 0
+
+
+@pytest.mark.parametrize("how", ["y=", "far", "warp", "quiet", "crash", "dock", "save", "sign off", "refit", "real"])
+def test_however_the_attack_ends_all_is_as_it_was(how):
+    sim, pid, s, st, o = ready(*STRONG)
+    bob, b = pilot(sim, "Bob")
+    out_in_space(sim, b)
+    was = ship(sim, pid), state(sim, st)
+    d = go(sim, pid)
+    s.hull.sections[0].structure = 3.0
+    o.hull.sections[1].structure = 3.0
+    s.cargo.clear()
+    if how == "y=":
+        sim.action(pid, Action.DOCK_ORBIT)
+        assert d.head.startswith("You broke off after")
+    elif how == "far":
+        s.pos = V.add(o.pos, (DR.LEASH + 500.0, 0.0, 0.0))
+        sim.step()
+    elif how == "warp":
+        s.warp = True
+        sim.step()
+    elif how == "quiet":
+        d.last = sim.ticks - DR.QUIET_TICKS - 1
+        sim.step()
+    elif how == "crash":
+        sim._crash(s, 0)
+        sim.step()
+        assert d.lost
+    elif how == "dock":
+        sim._dock(s, 0)                                          # (at whatever is close)
+    elif how == "save":
+        saved = sim.ship_state(pid, leaving=False)               # what a crash would bring back
+        assert saved["sections"][0][0] > 3.0 and sim.spars.cargo(pid)[ItemId.ROCKET] == 5
+        assert sim.drills.flying(pid) is d
+        saved = sim.ship_state(pid)
+        assert saved["docked"] is not None and saved["berth"] == st.id
+    elif how == "sign off":
+        hull = was[1]
+        sim.remove_player(pid)
+        assert state(sim, st) == hull and not sim.drills.by_pilot
+        return
+    elif how == "refit":
+        SN.refit(sim, st)
+    else:
+        b.pos = V.add(o.pos, (2000.0, 0.0, 0.0))
+        assert sim.damage(o, (1.0, 0.0, 0.0), Damage(kinetic=30.0), bob) is not None
+        assert bob in st.foes and ship(sim, pid) == was[0] and not sim.drills.by_pilot
+        return
+    assert same(sim, pid, st, was)
+
+
+def test_nobody_else_has_a_part_in_it():
+    sim, pid, s, st, o = ready(*STRONG)
+    bob, b = pilot(sim, "Bob")
+    out_in_space(sim, b)
+    v = sim.spawn_vex(o.sx, o.sy, V.add(o.pos, (3000.0, 0.0, 0.0)))
+    go(sim, pid)
+    big, side = Damage(kinetic=500.0), (1.0, 0.0, 0.0)
+    for x, by in ((s, bob), (s, v.id), (v, pid), (b, pid)):
+        assert sim.damage(x, side, big, by) is None
+    assert sim.damage(s, side, Damage(kinetic=1.0), o.id) is not None
+    # someone else's dogfight is no matter
+    sim.spars.live.append(__import__("expance_server.spar", fromlist=["Spar"]).Spar(bob, 9999, sim.ticks))
+    assert sim.damage(o, side, Damage(kinetic=1.0), pid) is not None
+    sim.spars.live.clear()
+    # and in a dogfight's way: no trading, no workshop
+    assert s.spar == o.id and "already" in sim.drills.start(bob, st)
+
+
+def test_the_pilots_own_weapons_reach_it_and_its_reach_them():
+    sim, pid, s, st, o = ready(*STRONG)
+    was = ship(sim, pid), state(sim, st)
+    d = go(sim, pid)
+    assert sim.set_target(pid, o.id, follow=True)                # the autopilot flies the attack
+    dealt = taken = 0
+    for _ in range(S.ticks(1)):
+        sim.step()
+    assert o.target == 0 and not sim.bolts                       # it waits to be hit, as with anyone
+    sim.set_input(pid, 1, P.Controls.FIRE)
+    for k in range(S.ticks(90)):
+        if k % S.ticks(5) == 0:
+            sim.action(pid, Action.FIRE_AT_WILL)
+        sim.step()
+        assert sim.view_msg(pid) is not None
+        if d.state == DR.DONE:
+            break
+        dealt = max(dealt, sim.shield_max(o) - o.shield + (1.0 - o.hull.integrity))
+        taken = max(taken, 1.0 - s.hull.integrity)
+    assert dealt > 0 and (taken > 0 or d.lost)
+    sim.action(pid, Action.DOCK_ORBIT)
+    assert d.state == DR.DONE and same(sim, pid, st, was)

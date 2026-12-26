@@ -2619,6 +2619,8 @@ class Sim:
                 self._engage_warp(s)
         elif action == Action.CANCEL_COURSE:
             self._cancel_course(s, "Autopilot off.")
+        elif action == Action.DOCK_ORBIT and self.drills.break_off(pid):
+            pass                                 # (they were testing their station's defenses)
         elif action == Action.DOCK_ORBIT:
             self._dock_or_orbit(s)
         elif action == Action.FIRE_AT_WILL:
@@ -2736,6 +2738,8 @@ class Sim:
         return None
 
     def _dock(self, s: Ship, idx: int) -> None:
+        if self.drills.break_off(s.id):
+            return
         info = self.galaxy.sector(s.sx, s.sy)
         st = self.station_at(info, idx)
         s.berth = st.id if st is not None else 0
@@ -4968,7 +4972,7 @@ class Sim:
         a = self.ships.get(attacker)
         if a is None or target.training or target.practice or a.training or a.practice:
             return False                 # (no ship behind it: not combat)
-        if a.spar and a.spar == target.id:
+        if a.spar and a.spar == target.id or target.spar and target.spar == a.id:
             return False                 # (agreed, and it does no harm: spar.py)
         return self.in_safe_zone(target) or self.in_safe_zone(a)
 
@@ -5726,6 +5730,8 @@ class Sim:
         s.dock_req = None
 
     def _destroy(self, target: Ship, killer: int) -> None:
+        if target.is_player and self.drills.beaten(target):
+            return
         by = self.ships.get(killer)
         if by is not None and by.ally:       # an ally's kills are its pilot's
             killer = by.ally

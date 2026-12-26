@@ -783,7 +783,7 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
   and as its hull falls past 75, 50 and 25 %; those not on are told when
   they next launch (the latest news of each station, up to six lines).
 - **Testing the defenses** (`drill.py`): the first row of the Station tab
-  ("Test defenses", for its owner and members) sends waves of ships at it:
+  ("Test defenses, AI waves", for its owner and members) sends waves of ships at it:
   2 AI skiffs, 2 AI corvettes, 3 Raider corvettes (beam and burst lasers and
   a dart rack, guns two levels up) and 4 Siege corvettes (two plasma cannons
   and a torpedo tube, guns three levels up, two heavy shields, titanium
@@ -791,11 +791,18 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
   arrows turn the view, and the HUD shows the station's hull, shields,
   weapons and rounds. After each wave a panel lists how it stands, and
   [enter] brings the next; one that has not won within 2 minutes gives up.
-  The test starts with the station fully repaired; half the damage is
-  repaired between waves, the rest and the rounds spent carry over, and at the end (the last wave, the station's
+  The test starts with the station fully repaired; half of what a wave did to
+  each module, section, armor plate and the keel is repaired before the next (a destroyed
+  module works again, at half), the rest and the rounds spent carry over, and at the end (the last wave, the station's
   fall, [y=], undocking or signing off) it is all put back as it was. The attackers pay
   nothing and only the station and they can hurt each other. One test at a
   time for a station, none while it is under attack; a real attack ends it.
+- **Attacking it oneself** ("Test defenses, self", the next row): the pilot's ship is put
+  7 km out and the station, fully repaired, fights it as it does any attacker: once it
+  has been hit, for a minute after each hit. It ends when either is destroyed,
+  with [y=], at warp, 50 km away or after 2 minutes without a hit; a panel lists how both
+  stood. Then the station and the ship, its hold, rounds and gas are as before, docked
+  where it was. Nobody else's hits count for the pilot meanwhile, nor theirs on anyone else.
 - **Spoils**: destroyed, a station drops **half its pool, its stock and its
   steel** to those who fought there: the killer, everyone who attacked it
   in the last minute, and its defenders (its owner and members who hit

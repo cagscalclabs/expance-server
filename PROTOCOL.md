@@ -1033,12 +1033,14 @@ supply list (ENTER: buy, hold or sell; + / − how many a buy keeps in stock). +
 puts goods in. Under a Fabricator the Station tab has what it makes and how many to
 keep in stock (+ / −, the owner's), and how it is getting on.
 
-The Station tab's "Test defenses" (server only, no new messages): while a
+The Station tab's "Test defenses, AI waves" (server only, no new messages): while a
 wave attacks, STATUS has flag 0x02 (docked) clear and shows the station's
 hull, shields, weapons and power for the ship's, and VIEW is of the station from outside; the
 left and right / up and down keys of INPUT turn it, and ACTION 9 ends the
 test. After each wave comes a STATUS with the flag set again, then panel 1
 with flag 0x04: how the station stands; ENTER on its rows goes on or ends it.
+"Test defenses, self" undocks the pilot to attack it; ACTION 9 ends that too, and the
+same STATUS and panel follow.
 
 Panel 2 is the cargo hold (tabs Systems, Cargo; the client shows its own
 Systems screen for tab 0). Panel 3 comes with flag 0x04 as the answer to

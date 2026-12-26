@@ -37,7 +37,7 @@ expance_server/
   store.py      per-pilot records: saved design, credits, points (designs.json);
                 blueprints shared with everyone (shared.json)
   stations.py   player stations: founding, building, pool, modules, members, turrets (stations.json)
-  drill.py      a station's defense test: waves of ships, watched from outside, all undone after
+  drill.py      a station's defense tests: waves of ships watched from outside, or the pilot's own attack; all undone after
   panel.py      station screens (PANEL): Buy / Sell / Store / Refit / Station tabs, founding
   treaty.py     old enemies as allies: the stand-off, the hail, the bosses that fly along
   reality.py    the reset a month after the victory (old data in realities/)

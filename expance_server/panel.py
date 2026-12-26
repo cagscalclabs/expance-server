@@ -752,8 +752,10 @@ def _rows_station(sim, pid, s, ui) -> list[Row]:
     owner = stn.owned_by(st.name)
     rows = [Row(HEAD, f"{stn.name}: {stn.owner}'s")]
     if stn.opened:
-        rows.append(Row(0, "Test defenses", ("test",),
+        rows.append(Row(0, "Test defenses, AI waves", ("test",),
                         "[enter]: waves of ships attack it.|You watch. All damage is undone after."))
+        rows.append(Row(0, "Test defenses, self", ("test_self",),
+                        "[enter]: you attack it, in your ship.|All is undone after: ship, hold, base."))
     rows.append(Row(GOOD if ui.give_cr else 0, f"Give credits|{_fmt(stn.credits)}|"
                     f"{_fmt(ui.give_cr) if ui.give_cr else ''}", ("give_cr",),
                     f"[+][-] {_fmt(GIVE_STEP)} cr, [enter] gives.|"
@@ -1073,6 +1075,8 @@ def _keys_station(sim, pid, s, st, ui, row, key, text) -> str:
             return ""
         if act == ("test",):
             return sim.drills.start(pid, stn) if key == PanelKey.ENTER else ""
+        if act == ("test_self",):
+            return sim.drills.start(pid, stn, alone=True) if key == PanelKey.ENTER else ""
         if act == ("slot",) and key == PanelKey.ENTER:
             return _changed(sim, stn, stn.buy_slot(), refit=False)
         if act[0] == "fit" and key == PanelKey.ENTER:

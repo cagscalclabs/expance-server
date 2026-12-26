@@ -202,7 +202,7 @@ class Spars:
         if a.training or target.training:
             return False
         for s, o in ((a, target), (target, a)):
-            if s.spar:
+            if s.spar and self.of(s.id) is not None:
                 self._off(self.of(s.id), f"Dogfight off: {o.name} is in it too.")
         return False
 
@@ -228,7 +228,7 @@ class Spars:
             self.sim._cargo_changed(s)                  # (this hull too holds what it holds)
 
     def docked(self, pid: int) -> None:
-        if self.sim.ships[pid].spar:
+        if self.of(pid) is not None and self.sim.ships[pid].spar:
             self._off(self.of(pid), f"Dogfight off: {self._name(pid)} docked.")
 
     def left(self, pid: int) -> None:
@@ -243,12 +243,16 @@ class Spars:
     def saved(self, pid: int) -> Snapshot | None:
         """What to save of a pilot's ship instead of how it is now."""
         sp = self.of(pid)
-        return self.back.get(pid) or (sp.snaps[pid] if sp is not None and sp.snaps else None)
+        return self.back.get(pid) or (sp.snaps[pid] if sp is not None and sp.snaps else None) \
+            or self.sim.drills.saved(pid)
 
     def cargo(self, pid: int) -> dict[int, int]:
         """The hold to save."""
         sp = self.of(pid)
-        return sp.snaps[pid].cargo if sp is not None and sp.snaps else self.sim.players[pid].cargo
+        if sp is not None and sp.snaps:
+            return sp.snaps[pid].cargo
+        test = self.sim.drills.saved(pid)
+        return test.cargo if test is not None else self.sim.players[pid].cargo
 
     # ---- how
     def of(self, pid: int) -> Spar | None:
