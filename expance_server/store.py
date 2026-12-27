@@ -16,7 +16,11 @@ time}} (whom they have won over: treaty.py), "daily": "YYYY-MM-DD" (the last day
 had the daily pay), "reach": int (the furthest ring they have docked in: advanced.py),
 "known": [item id] (goods not sold that they have had aboard: fabricator.py),
 "errands": {"now": errands.Errand | null, "day", "had", "intel": the last day they took a mission that pays in intel},
-"clues": [int] (the intel they have, by number: clues.py), "callsign": str (account records)}.
+"clues": [int] (the intel they have, by number: clues.py), "wins": {callsign: unix time}
+(the pilots they have a point for beating, and since when: pvp.py), "prey": {callsign:
+{"at": [unix time], "until": unix time}} (weaker pilots they have hunted: fairplay.py),
+"peak": [tech level, unix time] (their strongest ship of late: fairplay.py),
+"callsign": str (account records)}.
 Pre-1.3 files stored the design itself as the record; those still load
 (with the starting credits).
 """
@@ -185,6 +189,30 @@ class PilotStore:
         from .clues import clean
         return clean(self._record(name).get("clues"))
 
+    def wins(self, name: str) -> dict[str, float]:
+        """The pilots this one has a point for beating, and when they got it (pvp.py)."""
+        raw = self._record(name).get("wins")
+        return {k: float(v) for k, v in raw.items() if type(v) in (int, float) and v == v} \
+            if isinstance(raw, dict) else {}
+
+    def prey(self, name: str) -> dict[str, dict]:
+        """The weaker pilots this one has hunted (fairplay.py)."""
+        from .fairplay import clean
+        return clean(self._record(name).get("prey"))
+
+    def peak(self, name: str) -> tuple[float, float]:
+        """How strong the pilot's strongest ship of late is, and when they last flew it."""
+        from .fairplay import clean_peak
+        return clean_peak(self._record(name).get("peak"))
+
+    def rename_beaten(self, old: str, new: str) -> None:
+        """A pilot has a new callsign: it makes them nobody new to beat, or to hunt."""
+        for rec in self.data.values():
+            for had in (rec.get("wins"), rec.get("prey")) if isinstance(rec, dict) else ():
+                if isinstance(had, dict) and old.lower() in had:
+                    had[new.lower()] = had.pop(old.lower())
+        self._save()
+
     def treaties(self, name: str) -> dict[str, dict]:
         """Whom the pilot has won over (treaty.py): {sector: {"boss", "back"}}."""
         raw = self._record(name).get("treaties")
@@ -202,7 +230,8 @@ class PilotStore:
             blueprints=None, points: dict[str, int] | None = None, feats=None,
             ship: dict | None | bool = False, kept=None, advanced=None, charted=None,
             treaties: dict[str, dict] | None = None, daily: str | None = None,
-            errands: dict | None = None, reach: int | None = None, known=None, clues=None) -> None:
+            errands: dict | None = None, reach: int | None = None, known=None, clues=None, wins=None,
+            prey=None, peak=None) -> None:
         """Save what is given, in one write. `ship`: as put_ship() (False:
         leave it as it is)."""
         rec = dict(self._record(name))
@@ -216,6 +245,12 @@ class PilotStore:
             rec["reach"] = int(reach)
         if known is not None:
             rec["known"] = sorted(int(i) for i in known)
+        if prey is not None:
+            rec["prey"] = {k: {"at": [round(t) for t in v["at"]], "until": round(v["until"])} for k, v in prey.items()}
+        if peak is not None:
+            rec["peak"] = [round(peak[0], 3), round(peak[1])]
+        if wins is not None:
+            rec["wins"] = {k: round(v) for k, v in wins.items()}
         if clues is not None:
             rec["clues"] = [int(c) for c in clues]
         if errands is not None:

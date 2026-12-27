@@ -79,7 +79,7 @@ def test_helping_the_attacked_earns_diplomacy_and_joining_the_attacker_costs_it(
     sim._destroy(sim.ships[a], c)
     assert len(sim.duels.live) == 1      # dan still flies on that side
     sim._destroy(sim.ships[d], c)
-    assert points(sim, c) == (4, 1)
+    assert points(sim, c) == (4, 2)      # one for each beaten
     assert points(sim, b) == (3, 0)      # never hurt them
 
 
@@ -108,14 +108,50 @@ def test_a_quiet_minute_is_a_draw_and_signing_off_in_the_thick_of_it_a_defeat(si
     assert points(sim, d) == (3, 1) and not sim.duels.live
 
 
-def test_the_same_pilot_is_worth_a_point_once_a_day(sim):
-    a, b = pilot(sim, "ann"), pilot(sim, "bob", 1)
+def beat(sim, winner, *losers):
+    for p in losers:
+        hit(sim, p, winner), hit(sim, winner, p)
+    for p in losers:
+        sim._destroy(sim.ships[p], winner)
+    for p in losers:
+        sim.ships[p].destroyed_ticks = 0
+        sim.ships[p].hull.repair_all()
+    assert not sim.duels.live
+
+
+def test_each_pilot_is_worth_a_point_once_a_week(sim):
+    me, one, two = pilot(sim, "me"), pilot(sim, "One", 1), pilot(sim, "Two", 2)
+    t = [sim.book.now()]
+    sim.book.now = lambda: t[0]
     for _ in range(3):
-        hit(sim, a, b), hit(sim, b, a)
-        sim._destroy(sim.ships[a], b)
-        sim.ships[a].destroyed_ticks = 0
-        sim.ships[a].hull.repair_all()
-    assert points(sim, b) == (3, 1)
+        beat(sim, me, one)
+        assert points(sim, me)[1] == 1                      # no farming ...
+    assert any("(No point: One again in 7 days.)" in m.text for m in sim.drain(me) if isinstance(m, P.Msg))
+    beat(sim, me, two)
+    assert points(sim, me)[1] == 2                          # ... but each other pilot counts
+    beat(sim, one, me)
+    assert points(sim, one)[1] == 1                         # (and it is each winner's own)
+    t[0] += 7 * 86400 - 60
+    beat(sim, me, one)
+    assert points(sim, me)[1] == 2
+    t[0] += 61
+    beat(sim, me, one)
+    assert points(sim, me)[1] == 3
+
+
+def test_beating_two_at_once_is_a_point_for_each(sim):
+    me, one, two = pilot(sim, "me"), pilot(sim, "One", 1), pilot(sim, "Two", 2)
+    beat(sim, me, one, two)
+    assert points(sim, me)[1] == 2 and set(sim.players[me].wins) == {"one", "two"}
+
+
+def test_whom_a_pilot_has_beaten_is_saved(tmp_path):
+    store = PilotStore(tmp_path / "pilots.json")
+    store.put("ann", wins={"bob": 1_800_000_000.0})
+    assert PilotStore(tmp_path / "pilots.json").wins("ann") == {"bob": 1_800_000_000.0}
+    assert store.wins("bob") == {}
+    store.data["ann"]["wins"] = ["2026-12-27", 2]
+    assert store.wins("ann") == {}
 
 
 # ---- Advanced Defense and Combat

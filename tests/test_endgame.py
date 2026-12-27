@@ -168,7 +168,7 @@ def test_its_fall_begins_the_countdown_once(sim):
     sim.damage(custodian(sim), (1.0, 0.0, 0.0), Damage(kinetic=1.0), s.id)
     sim._destroy(custodian(sim), s.id)
     st = sim.players[s.id]
-    assert Pt.QI_DRIVE in st.blueprints and st.points["combat"] == 2
+    assert Pt.QI_DRIVE in st.blueprints and st.points["combat"] == 5
     told = [m.text for m in sim.drain(far.id) if isinstance(m, P.Msg)]
     assert " ".join(t for t in told if "destroyed the" not in t) == EG.FELL_TEXT
     assert all(len(t) <= 96 for t in told)

@@ -243,6 +243,11 @@ def test_a_new_sign_in_changes_the_callsign(provider, tmp_path):
         server.sim.shared.share(24, "Kai")
         server.sim.shared.owe("Kai", "corona")
         server.policy.strike("Kai", "notice 1")
+        server.store.put("old", wins={"kai": 5})
+        bee = next(p for p in server.sim.players.values() if p.name == "Bee")
+        bee.prey["kai"], bee.peak = {"at": [], "until": 4.0e9}, (2.5, 3.9e9)
+        bee.record_dirty = True
+        next(p for p in server.sim.players.values() if p.name == "Bee").wins["kai"] = 7.0
 
         server.store.claim("acct:user-Z", "Zed")
         c, _ = await sign_in(port, "zed")                # another's, online or not: refused
@@ -265,6 +270,16 @@ def test_a_new_sign_in_changes_the_callsign(provider, tmp_path):
         assert server.stations.take_notices("nova") == ["Home was attacked"]
         assert server.sim.shared.parts == {24: "Nova"}
         assert server.sim.shared.owed == {"nova": ["corona"]}
+        assert server.store.wins("old") == {"nova": 5}         # (no new pilot to beat)
+        assert next(p for p in server.sim.players.values() if p.name == "Bee").wins == {"nova": 7.0}
+        assert bee.prey == {"nova": {"at": [], "until": 4.0e9}}
+        b.send(P.Bye())                                      # saved, and there again
+        assert await b.closed()
+        provider.accounts = ["user-B"] * 9
+        b, _ = await sign_in(port, "Bee")
+        await welcomed(b)
+        bee = next(p for p in server.sim.players.values() if p.name == "Bee")
+        assert bee.prey == {"nova": {"at": [], "until": 4.0e9}} and bee.peak == (2.5, 3.9e9)
         assert server.policy.strikes("Nova") == 1 and server.policy.strikes("Kai") == 0
         assert "Nova" in (tmp_path / "stations.json").read_text()
     run(provider, t, data_dir=str(tmp_path))

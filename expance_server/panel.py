@@ -111,7 +111,7 @@ def _panel_id_from(msg) -> int:
         return _UI_TO_PANEL.get((msg.class_, msg.sub), PanelId.NONE)
     return msg.panel
 POINT_HELP = {"diplomacy": "Share blueprints, help the attacked.|Hostiles may spare you. Attacks cost 1.",
-              "combat": "Win a fight against pilots; the Vex|Corona's end, once, to all who hit it.",
+              "combat": "Beat a pilot (each one once a week), or|help destroy a boss, once for each.",
               "stealth": "Destroy the Umbra in void space.|A cloak level costs one."}
 SCAN_FLAGS = {"head": P.PANEL_ROW_HEAD, "ok": 0, "warn": P.PANEL_ROW_WARN, "lost": P.PANEL_ROW_DIM}
 WINDOW = 10                  # rows sent at a time (what the calculator shows)

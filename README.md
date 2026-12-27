@@ -39,6 +39,7 @@ expance_server/
   stations.py   player stations: founding, building, pool, modules, members, turrets (stations.json)
   drill.py      a station's defense tests: waves of ships watched from outside, or the pilot's own attack; all undone after
   panel.py      station screens (PANEL): Buy / Sell / Vault / Refit / Station tabs, founding
+  fairplay.py   a pilot who keeps destroying the same weaker one can't lock or harm them for a week
   clues.py      intel: what some planet missions pay, and the words of each clue for the PDA page
   treaty.py     old enemies as allies: the stand-off, the hail, the bosses that fly along
   reality.py    the reset a month after the victory (old data in realities/)

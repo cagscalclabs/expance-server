@@ -885,7 +885,8 @@ class Session:
                                   points=st.points, feats=st.feats, kept=st.kept,
                                   advanced=st.advanced, charted=st.charted, treaties=st.treaties,
                                   daily=st.daily, errands=sim.errands_saved(self.pid),
-                                  reach=st.reach, known=st.known, clues=st.clues,
+                                  reach=st.reach, known=st.known, clues=st.clues, wins=st.wins,
+                                  prey=st.prey, peak=st.peak,
                                   # with the workshop's queue: what a job took and the
                                   # job itself must never be saved one without the other
                                   ship=(sim.ship_state(self.pid, leaving=False)
@@ -1109,6 +1110,11 @@ class GameServer:
         self.stations.rename(old, new)
         self.save_stations()
         self.sim.shared.rename(old, new)
+        self.store.rename_beaten(old, new)
+        for st in self.sim.players.values():
+            for had in (st.wins, st.prey):
+                if old.lower() in had:
+                    had[new.lower()] = had.pop(old.lower())
         for ship in self.sim.ships.values():         # a boss that will owe them a point
             if old.lower() in ship.fought:
                 ship.fought.discard(old.lower())
@@ -1143,7 +1149,10 @@ class GameServer:
                                    self.store.errands(session.key),
                                    self.store.reach(session.key),
                                    self.store.known(session.key),
-                                   self.store.clues(session.key))
+                                   self.store.clues(session.key),
+                                   self.store.wins(session.key),
+                                   self.store.prey(session.key),
+                                   self.store.peak(session.key))
 
     def leave(self, session: Session) -> None:
         if session.pid is not None:

@@ -869,7 +869,7 @@ shields, a level-3 auto-repair; hull and heat × 11, damage + 20 %, both on top 
 the ring's) wakes 2 **Sentinels** when the fight starts and one more every 90 s, at
 most 3 at a time. While one flies, it feeds the Custodian 5 % of its shields a
 second, so they go first. It pays 40,000 cr × 3.25, the **QI Drive** blueprint and,
-once in a pilot's life, 2 combat points to all who damaged it. Its first end starts
+once in a pilot's life, 5 combat points to all who damaged it. Its first end starts
 the invasion.
 
 **The Time-shifters** (`endgame.py`) hold 5 sectors of ring 10, which opens 7 days
@@ -975,8 +975,10 @@ either place, with no pay.
 The part itself is still bought like any other. A pilot who has unlocked one for
 themself can win another and share it.
 
-**The Corona's end gives a combat point** to every pilot who damaged it, once in a
-pilot's life.
+**Every boss gives combat points** to each pilot who damaged it, once: the Champion 1,
+the Corona 2, the Relic Custodian 5. The Umbra, the Magnar Dynamo and the Baryx Maw, whose
+hulls grow with the ring, give 2 in rings 1 to 3, 3 in rings 4 to 6 and 4 in rings 7 to 9,
+once in each of their sectors.
 
 **The Corona leads the fight into the Sun** (`sim.py _boss_wakes`), where its
 pulses are strongest. Dogfight speeds would take days, so its wake does it:

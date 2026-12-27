@@ -39,6 +39,7 @@ import numpy as np
 from . import clock as CK
 from . import defaults as D
 from . import drill as DR
+from . import fairplay as FP
 from . import fx as FX
 from . import protocol as P
 from . import raster as R
@@ -755,13 +756,30 @@ AI_PATROL, AI_ATTACK, AI_CIRCLE, AI_EVADE, AI_EXTEND, AI_INSPECT, AI_WITHDRAW = 
 AI_NAMES = ("patrol", "attack", "circle", "evade", "extend", "inspect", "withdraw")
 
 
-# what gives a point only once in a pilot's life: boss key -> kind (store.POINTS)
-FEATS = {"corona": ("combat", 1), RE.KEY: ("combat", 2), EG.FEAT: ("combat", 3)}
+# what gives points only once in a pilot's life: a boss's key (or the invasion's end) ->
+# ((what is noted in PlayerState.feats, kind (store.POINTS), how many), ...). A second row is
+# what was added later: who has had the first gets it the next time they do it.
+FEATS = {
+    "champion": (("champion", "combat", 1),),
+    "corona": (("corona", "combat", 1), ("corona+", "combat", 1)),
+    RE.KEY: ((RE.KEY, "combat", 2), (RE.KEY + "+", "combat", 3)),
+    EG.FEAT: ((EG.FEAT, "combat", 3),),
+}
+HUNT_POINTS, HUNT_RINGS = 2, 3       # combat points for the boss of a hunt (void.Voids), and one more every so many rings
 
 
-def feat_points(feat: str) -> tuple[str, int] | None:
-    """(kind, points) a feat gives; void space's in every void sector."""
-    return ("stealth", VD.STEALTH_POINTS) if feat.startswith("void:") else FEATS.get(feat)
+def feat_points(feat: str) -> tuple[tuple[str, str, int], ...]:
+    """The rows (as FEATS has them) of a feat, () if it gives nothing. The bosses that every
+    ring has (key "kind:x,y") give theirs once in each of their sectors: the further out, the
+    tougher they are and the more it is."""
+    if feat in FEATS:
+        return FEATS[feat]
+    kind, _, at = feat.partition(":")
+    if kind not in (VOID, MG.MAGNETAR, SG.SINGULAR) or not at:
+        return ()
+    sx, sy = (int(v) for v in at.split(","))
+    n = HUNT_POINTS + (max(1, ring_of(sx, sy)) - 1) // HUNT_RINGS
+    return ((feat, "stealth", VD.STEALTH_POINTS), (feat + "+", "combat", n)) if kind == VOID else ((feat, "combat", n),)
 
 
 # ---- the Vex bosses (easter eggs, the solar system only)
@@ -906,6 +924,9 @@ class PlayerState:
     errands_day: str = ""
     errands_had: set[str] = field(default_factory=set)
     clues: list[int] = field(default_factory=list)   # intel they have, by number, the oldest first (clues.py)
+    wins: dict[str, float] = field(default_factory=dict)   # pilot beaten (lower case) -> unix time of the point for it (pvp.py)
+    prey: dict[str, dict] = field(default_factory=dict)    # weaker pilots they have hunted (fairplay.py)
+    peak: tuple[float, float] = (0.0, 0.0)   # (tech level, unix time) of the strongest ship they have flown lately
     clue_day: str = ""                   # the last day they took a mission that pays in it
     reach: int = 0                       # the furthest ring they have docked in (advanced.py)
     known: set[int] = field(default_factory=set)     # goods not sold that they have had (fabricator.py)
@@ -1016,6 +1037,7 @@ class Sim:
         self.towed: dict[int, V.Vec] = {}         # ship id -> how far a boss's wake took it this step
         self.training_timers: dict[int, int] = {}      # player id -> ticks
         self.duels = DU.Duels(self)               # fights between pilots, and their points
+        self.fair = FP.FairPlay(self)             # ... and those that are none
         self.voids = VD.Voids(self)               # void space's hunters
         self.singulars = SG.Singularities(self)   # ... and a black hole's, its bursts and who falls in
         self.magnetars = MG.Magnetars(self)       # ... and a magnetar's, and its flares
@@ -1993,7 +2015,8 @@ class Sim:
                    blueprints=(), points: dict[str, int] | None = None, feats=(),
                    kept=(), advanced: dict[str, int] | None = None, charted=(),
                    treaties: dict[str, dict] | None = None, daily: str = "",
-                   errands: dict | None = None, reach: int = 0, known=(), clues=()) -> int:
+                   errands: dict | None = None, reach: int = 0, known=(), clues=(), wins=None,
+                   prey: dict[str, dict] | None = None, peak: tuple[float, float] = (0.0, 0.0)) -> int:
         """Register a player (in the shipyard, no ship in space yet)."""
         pid = self._alloc_id()
         self.players[pid] = PlayerState(name, credits)
@@ -2008,7 +2031,8 @@ class Sim:
         self.players[pid].feats = set(feats)
         self.players[pid].daily = daily
         self.players[pid].reach, self.players[pid].known = reach, set(known)
-        self.players[pid].clues = list(clues)
+        self.players[pid].clues, self.players[pid].wins = list(clues), dict(wins or {})
+        self.players[pid].prey, self.players[pid].peak = dict(prey or {}), peak
         if errands:
             st, had = self.players[pid], errands.get("had")
             st.errand = ER.Errand.from_json(errands.get("now"), self)
@@ -2370,6 +2394,7 @@ class Sim:
         self.drills.stop(pid)
         self.spars.left(pid)
         self.duels.left(pid)
+        self.fair.left(pid)
         self.treaties.left(pid)
         self.errands.left(pid)
         self.guide.left(pid)
@@ -2893,18 +2918,21 @@ class Sim:
                                              f"(you have {p.points[kind]})."))
 
     def _feat(self, pid: int, feat: str) -> None:
-        """A feat gives its point (FEATS) once in a pilot's life."""
+        """A feat gives its points (feat_points) once in a pilot's life."""
         p = self.players[pid]
-        got = feat_points(feat)
-        if got is not None and feat not in p.feats:
-            p.feats.add(feat)
-            self.award(pid, *got)
+        got: dict[str, int] = {}
+        for noted, kind, n in feat_points(feat):
+            if noted not in p.feats:
+                p.feats.add(noted)
+                got[kind] = got.get(kind, 0) + n
+        for kind, n in got.items():
+            self.award(pid, kind, n)
 
     def _boss_feat(self, v: Ship, killer: int) -> None:
         """Whoever damaged this boss shares its feat, however it died: also
         those shot down on the way, and (when they next launch) those who
         have signed off."""
-        if feat_points(v.boss.key) is None:
+        if not feat_points(v.boss.key):
             return
         names = set(v.fought)
         if killer in self.players:
@@ -3046,6 +3074,10 @@ class Sim:
         cands = sorted((d, o.id) for o in self.ships.values()
                        if o is not s and o.in_space and CL.sees(s, o)
                        and (d := self.dist(s, o)) <= TARGET_RANGE)
+        no = {i for _, i in cands if self.fair.blocked(s.id, i)}
+        if no and len(no) == len(cands):
+            self.fair.rejects(s, self.ships[cands[0][1]])
+        cands = [c for c in cands if c[1] not in no]
         if not cands:
             s.target = 0
             return
@@ -3202,6 +3234,8 @@ class Sim:
         if (t is None or t is s or not t.in_space or not self.near(s, t.sx, t.sy)
                 or not CL.sees(s, t) or self.dist(s, t) > self.detect_range(s)):
             self.send(pid, P.Msg(Channel.SYSTEM, "Lock failed: no such contact."))
+            return False
+        if self.fair.rejects(s, t):
             return False
         s.target = t.id
         if not (intercept or follow):
@@ -4132,6 +4166,7 @@ class Sim:
             self.spars.step()
             self.guide.step()
             self.intel.step()
+            self.fair.step()
             self.endgame.step()
             SN.tick(self)                    # stations finished, and where they are
         self._step_vex_respawn(near)
@@ -5482,7 +5517,9 @@ class Sim:
         if a.spar and a.spar == b.id:
             return True
         if (got := self.treaties.fight(a, b)) is not None:
-            return got
+            return got and not self.fair.blocked(TY.side(a), TY.side(b))
+        if a.is_player and b.is_player and self.fair.blocked(a.id, b.id):
+            return False
         if a.kind == STARBASE:
             st = self.station_ships.get(a.id)
             return st is not None and (b.is_player or b.ally or b.raid == st.id) and SN.is_foe(self, st, b.id)
@@ -5682,17 +5719,20 @@ class Sim:
         if self.spars.hurt(target, attacker):
             return None                  # the rest of a spar that is over
         spar = target.spar != 0 and target.spar == attacker
+        by = self.ships.get(attacker)
+        who = TY.side(by) if by is not None else attacker    # (what an ally does its pilot answers for)
+        if who in self.players and not spar and self.fair.shields(target, who):
+            return None
         if target.is_player and self.station_ships and not spar:
             SN.defended(self, attacker, target.id)
-        by = self.ships.get(attacker)
         if by is not None and by.might != 1.0:
             dmg, jolt = dmg.scaled(by.might), jolt * by.might
         body = target.frame.to_body(from_world)
         sec, aim, spare = self.tempers.aimed(by, target, body, section_hit(body))
         target.last_hit = self.ticks
-        if target.is_player and attacker in self.players and attacker != target.id \
+        if target.is_player and who in self.players and who != target.id \
                 and dmg.total > 0 and not spar:
-            self.duels.hit(attacker, target.id)
+            self.duels.hit(who, target.id)
         if not spar:
             self._provoked(target, attacker)
         if attacker in self.players and attacker != target.id:
@@ -5823,7 +5863,7 @@ class Sim:
                 self.players[target.id].fight.deaths += 1
                 self.end_fight(target.id, "lost")
         if target.is_player:
-            self.duels.down(target.id)
+            self.duels.down(target.id, killer)
             self._wreck(target)
             p = self.players.get(target.id)
             if p is not None and p.blueprints:   # and so do its blueprints

@@ -583,9 +583,20 @@ moves in steps of 24 degrees in a turn and settles when the turn ends
   ship first loses the blueprint (SHIPS.md, Vex bosses).
 - **Points** (`store.py POINTS`): diplomacy, combat and stealth, saved with
   the pilot and shown on the Cargo screen. Diplomacy: 1 for each blueprint
-  shared. Combat: 1 for the Corona's end, to every pilot who damaged it, once
-  in a pilot's life (`sim.py FEATS`; one who has signed off gets it when they
-  next launch). Nothing gives stealth points yet.
+  shared. Combat: 1 for each pilot beaten in a fight, the same one again after 7 days (`pvp.py`), and for
+  each boss, to every pilot who damaged it, once (`sim.py FEATS`, `feat_points`; one
+  who has signed off gets it when they next launch): Champion 1, Corona 2, Custodian 5.
+  Umbra, Dynamo and Maw: 2, and 1 more every 3 rings, once in each of their sectors. Stealth:
+  5 for the Umbra, once in each void sector.
+- **Enough is enough** (`fairplay.py`): a pilot who has destroyed the same pilot 3 times
+  within 24 hours, began each of those fights and flies a ship at least twice as strong
+  (`sensors.tech_level`; their strongest of the last 24 hours) can't lock that pilot for
+  7 days ("Target lock rejected. That's enough. Fight someone else."), and their hits,
+  and their allies', do nothing to them. Not counted: fights the weaker one began or joined,
+  or had coming (caught scanning), those in which somebody helped them, those within 60 km
+  of a starbase that either owns or is a member of, and spars. Each of a gang is counted for
+  themself. The block is off while the weaker one attacks that pilot, and once they are more
+  than half as strong. Saved with the pilot (`prey`, `peak`); it follows a change of callsign.
 - **What hostiles are out for** (`temper.py`): when a fight with a sector's hostiles
   begins, the pilot's points in hand are weighed: 1.25 × diplomacy − combat. The further
   that is from 0, the likelier (x / (x + 4), at most 90 %) the fight is not an ordinary one.

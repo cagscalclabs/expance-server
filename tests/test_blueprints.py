@@ -16,7 +16,7 @@ from expance_server import stations as SN
 from expance_server import vec as V
 from expance_server.combat import Damage, Hull
 from expance_server.clock import ticks
-from expance_server.galaxy import LS, Galaxy
+from expance_server.galaxy import HOME, LS, Galaxy
 from expance_server.ships import PartId as Pt
 from expance_server.store import POINTS, PilotStore, SharedBook
 
@@ -336,7 +336,7 @@ def test_your_own_station_unlocks_it_for_you_alone(sol, monkeypatch):
     before = st.credits
     press(sim, pid, "Advanced drive")
     assert sim.builds(pid) == {Pt.ADVANCED_DRIVE} and not sim.builds(other)
-    assert not st.blueprints and st.credits == before and not any(st.points.values())
+    assert not st.blueprints and st.credits == before and not st.points["diplomacy"]
     assert s.design.count(Pt.ADVANCED_DRIVE) == 0          # unlocked, still to be bought
     # it can win another, which only a Waypoint takes
     kill(sim, "champion", pid, s)
@@ -401,7 +401,7 @@ def corona_fight(sim, s, hitters):
     return v
 
 
-def test_the_corona_gives_each_participant_one_combat_point_ever(sol):
+def test_the_corona_gives_each_participant_its_combat_points_once(sol):
     sim, pid, s = sol
     two, s2 = pilot(sim, WARDEN, name="Bee")
     idle, _ = pilot(sim, WARDEN, name="Cee")
@@ -409,19 +409,34 @@ def test_the_corona_gives_each_participant_one_combat_point_ever(sol):
     sim._destroy(s2, v.id)                                 # shot down on the way: still in it
     sim._destroy(v, pid)
     pts = [sim.players[p].points["combat"] for p in (pid, two, idle)]
-    assert pts == [1, 1, 0]
-    assert any("+1 combat point" in t for t in texts(sim.drain(two)))
+    assert pts == [2, 2, 0]
+    assert any("+2 combat points" in t for t in texts(sim.drain(two)))
     for _ in range(2):
         sim._destroy(corona_fight(sim, s, (pid, idle)), idle)
-    assert [sim.players[p].points["combat"] for p in (pid, two, idle)] == [1, 1, 1]
+    assert [sim.players[p].points["combat"] for p in (pid, two, idle)] == [2, 2, 2]
     kill(sim, "champion", pid, s)
-    assert sim.players[pid].points["combat"] == 1
+    assert sim.players[pid].points["combat"] == 3
+    old = sim.players[idle]                                # from when the Corona gave one
+    old.feats, old.points["combat"] = {"corona"}, 1
+    sim._feat(idle, "corona")
+    sim._feat(idle, "corona")
+    assert old.points["combat"] == 2
+
+
+def test_the_harder_a_boss_the_more_points():
+    def combat(key):
+        return sum(n for _, kind, n in S.feat_points(key) if kind == "combat")
+    assert [combat(b.key) for b in S.BOSSES] == [1, 2, 5]
+    x, y = HOME
+    for kind in ("void", "magnetar", "singularity"):
+        assert [combat(f"{kind}:{x + r},{y}") for r in range(1, 10)] == [2, 2, 2, 3, 3, 3, 4, 4, 4]
+    assert S.feat_points("nobody") == S.feat_points("void") == ()
 
 
 def test_the_corona_dying_to_the_sun_still_counts(sol):
     sim, pid, s = sol
     sim._destroy(corona_fight(sim, s, (pid,)), 0)
-    assert sim.players[pid].points["combat"] == 1
+    assert sim.players[pid].points["combat"] == 2
 
 
 def test_a_participant_who_signed_off_gets_the_point_later(sol):
@@ -430,7 +445,7 @@ def test_a_participant_who_signed_off_gets_the_point_later(sol):
     v = corona_fight(sim, s, (pid, two))
     sim.remove_player(two)
     sim._destroy(v, pid)
-    for want in (1, 0):                                    # (once: a fresh record shows it)
+    for want in (2, 0):                                    # (once: a fresh record shows it)
         back, _ = pilot(sim, WARDEN, name="bee")
         assert sim.players[back].points["combat"] == want
         sim.remove_player(back)
@@ -444,7 +459,7 @@ def test_the_cargo_screen_shows_points_and_blueprints(sol):
     ui.panel = P.PanelId.CARGO
     cells = [r.cells for r in PN._rows(sim, pid)]
     assert "Advanced drive" in cells and "Diplomacy|3|" in cells
-    assert "Combat|0|" in cells and "Stealth|0|" in cells
+    assert "Combat|1|" in cells and "Stealth|0|" in cells
 
 
 def test_shared_blueprints_and_points_survive_a_restart(tmp_path):

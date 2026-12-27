@@ -323,6 +323,7 @@ def test_the_hunt_wave_by_wave_then_the_umbra(sim):
     for (lo, hi), n in zip(VD.WAVES + ((6, 6),), sizes):
         assert lo <= n <= hi
     assert Pt.CLOAK in st.blueprints and st.points["stealth"] == VD.STEALTH_POINTS
+    assert st.points["combat"] == S.HUNT_POINTS
     sim.ticks += ticks(1)
     sim.voids.step()
     assert sim.voids.at[key].quiet > sim.ticks
