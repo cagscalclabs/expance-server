@@ -879,7 +879,7 @@ class Session:
             st.credits_dirty = st.cargo_dirty = st.design_dirty = st.record_dirty = False
             self.server.store.put(self.key, design=ship.design if ship else None,
                                   credits=st.credits, cargo=sim.spars.cargo(self.pid),
-                                  missions=st.missions_done, stored=st.stored,
+                                  missions=st.missions_done, vault=st.vault,
                                   unlocked=st.unlocked, blueprints=st.blueprints,
                                   points=st.points, feats=st.feats, kept=st.kept,
                                   advanced=st.advanced, charted=st.charted, treaties=st.treaties,
@@ -1128,7 +1128,7 @@ class GameServer:
         return self.sim.add_player(session.name, self.store.credits(session.key),
                                    self.store.cargo(session.key),
                                    self.store.missions(session.key),
-                                   self.store.stored(session.key),
+                                   self.store.vault(session.key),
                                    self.store.unlocked(session.key),
                                    self.store.blueprints(session.key),
                                    self.store.points(session.key),

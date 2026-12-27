@@ -104,7 +104,8 @@
       ["ui", "trace clear", "Back to flight."],
     ]],
     ["Station", "y=", [
-      ["ui", "◀ ▶", "Switch tabs: Buy, Sell, Store, Refit, Station."],
+      ["ui", "◀ ▶", "Switch tabs: Buy, Sell, Vault, Refit, Station."],
+      ["ui", "stat", "On a module of your station: its stats and upgrades. Again: back."],
       ["ui", "▲ ▼", "Pick a row."],
       ["ui", "+ −", "Change an amount."],
       ["ui", "enter", "Do it: buy, sell, move, upgrade. On Refit's first row, open the shipyard."],

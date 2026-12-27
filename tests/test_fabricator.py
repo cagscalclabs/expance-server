@@ -139,7 +139,7 @@ def test_a_starbase_out_there_counts_as_getting_there_and_sells_the_new_goods(wo
     sim = world
     pid, s, st = owned_station(sim, clock, credits=1_000_000)
     p = sim.players[pid]
-    assert p.reach == 0 and [k for k, _ in PN._tabs(sim, s)] == ["store", "refit", "station"]
+    assert p.reach == 0 and [k for k, _ in PN._tabs(sim, s)] == ["vault", "refit", "station"]
     st.sx, st.sy = next(iter(ring_cells(6)))
     sim.ships[st.ship].sx, sim.ships[st.ship].sy = st.sx, st.sy
     st.opened = False                                                       # (finished just now)
@@ -147,7 +147,7 @@ def test_a_starbase_out_there_counts_as_getting_there_and_sells_the_new_goods(wo
     assert p.reach == 6
     p.reach = 6
     st.sx, st.sy = sim.ships[st.ship].sx, sim.ships[st.ship].sy = s.sx, s.sy
-    assert [k for k, _ in PN._tabs(sim, s)] == ["store", "refit", "buy", "station"]
+    assert [k for k, _ in PN._tabs(sim, s)] == ["vault", "refit", "buy", "station"]
     m = open_station(sim, pid, 2)
     assert m.rows and all("lectrum" in r.cells or r.flags & P.PANEL_ROW_HEAD for r in m.rows)
 
@@ -179,6 +179,7 @@ def test_only_who_has_the_blueprint_fits_one(world, clock):
     sim = world
     pid, s, st = owned_station(sim, clock)
     open_station(sim, pid, 2)
+    key(sim, pid, PanelId.STATION, PanelKey.ENTER, row_of(sim, pid, "Add a module"), 2)
     assert not any(r.act == ("fit", Pt.FABRICATOR) for r in PN._rows(sim, pid))
     sim.players[pid].unlocked.add(Pt.FABRICATOR)
     assert any(r.act == ("fit", Pt.FABRICATOR) for r in PN._rows(sim, pid))
@@ -278,12 +279,13 @@ def test_the_panel_sets_it_and_feeds_the_stock(world, clock):
     s.cargo = p.cargo = {I.ELECTRUM: 9}
     st.stock = {}
     open_station(sim, pid, 2)
+    key(sim, pid, PanelId.STATION, PanelKey.STAT, row_of(sim, pid, "Fabricator"), 2)
     for _ in range(3):
-        key(sim, pid, PanelId.STATION, PanelKey.ADD, row_of(sim, pid, "  Makes"), 2)
+        key(sim, pid, PanelId.STATION, PanelKey.ADD, row_of(sim, pid, "Makes"), 2)
     assert st.fabs[0]["make"] == FB.choices(p)[2] != 0
-    key(sim, pid, PanelId.STATION, PanelKey.ADD, row_of(sim, pid, "  Keep"), 2)
+    key(sim, pid, PanelId.STATION, PanelKey.ADD, row_of(sim, pid, "Keep"), 2)
     assert st.fabs[0]["keep"] == FB.KEEP + FB.KEEP_STEP
-    open_station(sim, pid, 0)
+    key(sim, pid, PanelId.STATION, PanelKey.STAT, 0, 2)
     rows = PN._rows(sim, pid)
     at = next(i for i, r in enumerate(rows) if r.act == ("take", I.ELECTRUM))
     for _ in range(12):                                                     # (all nine, no more)
@@ -301,8 +303,9 @@ def test_a_member_cannot_change_what_it_makes(world, clock):
     bee, b = pilot(sim, "Bee")
     st.members.append("Bee")
     dock_at(sim, bee, b, st)
-    open_station(sim, bee, 2)
-    m = key(sim, bee, PanelId.STATION, PanelKey.ADD, row_of(sim, bee, "  Makes"), 2)
+    open_station(sim, bee, 1)
+    key(sim, bee, PanelId.STATION, PanelKey.STAT, row_of(sim, bee, "Fabricator"), 1)
+    m = key(sim, bee, PanelId.STATION, PanelKey.ADD, row_of(sim, bee, "Makes"), 1)
     assert m.note.startswith("!Only the owner") and st.fabs[0]["make"] == 0
 
 
@@ -375,7 +378,7 @@ def test_a_starbase_moves_for_a_tenth_of_what_it_cost(world, clock):
     (lambda sim, st, s: st.foes.update({77: sim.ticks}), "attack"),
     (lambda sim, st, s: setattr(sim.endgame, "raid", {"station": st.id}), "Time-shifters"),
     (lambda sim, st, s: setattr(st, "credits", 5), "pool"),
-    (lambda sim, st, s: setattr(st, "steel", 0), "stores"),
+    (lambda sim, st, s: setattr(st, "steel", 0), "inventory"),
     (lambda sim, st, s: setattr(s, "warp", True), "warp"),
 ])
 def test_it_does_not_move_out_of_a_siege_or_unpaid(world, clock, spoil, why):

@@ -446,11 +446,11 @@ makes no charge: the sides it leaves are bare until their emitters refill them.
   Vex's level** (at least 1,000 cr), and reloads the launchers' magazines.
 - **[y=] docked** opens the station's tabs ([←]/[→] cycle them; up/down a
   row, [+]/[−] amounts, [enter] does it, [del] empties or removes). At a
-  Waypoint: **Buy | Sell | Store | Refit**. Buy and Sell are carts: [+]/[−]
+  Waypoint: **Buy | Sell | Vault | Refit**. Buy and Sell are carts: [+]/[−]
   fill them and nothing changes hands until [enter], so the fifth torpedo
-  you did not want costs nothing. **Store** keeps items at that station
-  ([+] into storage, [−] back aboard, [enter] moves them): stored items are
-  not lost with the ship. **Refit** opens the shipyard.
+  you did not want costs nothing. **Vault** keeps up to 20 t of items
+  ([+] into it, [−] back aboard, [enter] moves them): each pilot has one, the same at
+  every Waypoint and every station of their own, and it is not lost with a ship or a station. **Refit** opens the shipyard.
 - Waypoints sell supplies into the cargo hold, listed by category: **ship
   materials** (alloy plates for the workshop: steel 25 cr, 98 kg; titanium
   150 cr, 55 kg), **ship modules** (below), **ammunition** (homing rockets
@@ -703,7 +703,10 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
   fission reactor and goes on the chart, the waypoint list and the World Map.
 - **Docking**: its owner and the **members** the owner names (Station tab,
   "Add a member") dock there; everyone else is refused. Docked, [y=] shows
-  **Store | Refit | Station**.
+  **Vault | Refit | Station** (a member: no Vault). The Station tab has its name, its
+  inventory, its modules (one row each; [stat] opens a module's page: health, upgrades,
+  better alloys, a fabricator's orders), the pool, the supply orders, the tests, the
+  members and "Add a module", in that order.
 - **The pool**: a station has its own credits. Members give credits and
   steel to it; slots, modules and upgrades are paid from the pool and its
   stores, never from the pilot.
@@ -736,17 +739,19 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
 - **Who may**: members give, buy slots, fit and upgrade. Only the owner
   downgrades (half the level's cost back), detaches (half the module's
   price and its levels' back), edits the members and renames it.
-- **The stock**: the Store tab also shows the station's own stock of
-  rounds. The owner sets a **daily supply** budget (500 cr steps, up to
+- **The inventory**: what is kept in the station itself (its *stock*, and the steel its
+  slots and modules are built from, which takes no room). [+] puts in anything from the
+  hold, [−] takes out; only the owner takes steel out. It is lost with the station.
+  Under "Supply orders" the owner sets a **daily supply** budget (500 cr steps, up to
   100,000): once a day (real time; the first run as soon as it is set)
   the pool spends up to that at the nearest Waypoint's prices, split
   evenly over the kinds of round on its buy list (whatever is left buys one more of
   each in turn; a **supply discount** row, for the owner: a diplomacy point takes
   15 % off, three times at most (45 %), for good and at every station they own,
   now or later), into the stock: 20 t, plus what its cargo-hold modules
-  carry. [+] puts goods in, for its fabricators. The owner takes from it free; members pay
+  carry. The owner takes from it free; members pay
   for it, into the pool.
-- **The supply list** (the owner's, under the stock): each kind of round is on Buy,
+- **The supply list** (the owner's, in the supply orders): each kind of round is on Buy,
   Hold or Sell. Buy has a number to keep in stock (or "any", as at first); the run
   buys only what is short of it. Sell sells all of it on the next run for 90 % of
   what it **cost the station**, on average, not of its list price: with the supply
@@ -762,8 +767,8 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
   so that it is not bought to be sold.
 - **The Fabricator** (`fabricator.py`; a blueprint the Magnar Dynamo drops, for
   starbases only: 12,000 cr and 80 steel to fit) makes goods into the stock from the
-  steel in the stores and what is in the stock, day and night. Under it the Station
-  tab has *what it makes* and *how many to keep in stock*, both the owner's to set.
+  steel in the stores and what is in the stock, day and night. Its page ([stat])
+  has *what it makes* and *how many to keep in stock*, both the owner's to set.
   It can make whatever the owner has access to: all that stations sell them, and what
   they have had in their hold once (durasteel, the rarer gases, a temporal charge;
   electrum plate from their first piece of electrum). What a recipe lacks in titanium
@@ -790,7 +795,7 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
   are alerted when it comes under attack (again every 30 s while it lasts)
   and as its hull falls past 75, 50 and 25 %; those not on are told when
   they next launch (the latest news of each station, up to six lines).
-- **Testing the defenses** (`drill.py`): the first row of the Station tab
+- **Testing the defenses** (`drill.py`): on the Station tab
   ("Test defenses, AI waves", for its owner and members) sends waves of ships at it:
   2 AI skiffs, 2 AI corvettes, 3 Raider corvettes (beam and burst lasers and
   a dart rack, guns two levels up) and 4 Siege corvettes (two plasma cannons
@@ -818,7 +823,7 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
   30 km). The credits are shared evenly; the rounds and plates go one at a
   time in turn into whichever holds have room, and what none can carry is
   lost in the wreck. Destroyed by no pilot, it drops nothing. The rest of
-  it is gone, with what pilots had stored there; ships docked there are
+  it is gone, with its inventory (vaults are safe); ships docked there are
   put out.
 - Stations are saved in `stations.json` in the data dir (damage and place
   every 30 s and on shutdown).

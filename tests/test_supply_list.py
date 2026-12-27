@@ -76,7 +76,8 @@ def test_what_members_pay():
 def test_the_owner_sets_the_list_and_the_run_follows_it(world, clock):
     pid, s, st = owned_station(world, clock, credits=1000)
     st.stock = {I.DART: 52, I.TITANIUM: 4}
-    open_station(world, pid, 0)
+    open_station(world, pid, 2)
+    key(world, pid, PanelId.STATION, PanelKey.ENTER, row_of(world, pid, "Supply orders"), 2)
     press = lambda k, text: key(world, pid, PanelId.STATION, k, row_of(world, pid, text))
     press(PanelKey.ADD, "Buy: Torpedo")
     press(PanelKey.ADD, "Buy: Homing rocket")
@@ -111,8 +112,9 @@ def test_members_see_their_share_and_not_the_list(world, clock):
     key(world, bob, PanelId.STATION, PanelKey.ADD, i, tab)
     key(world, bob, PanelId.STATION, PanelKey.ENTER, i, tab)
     assert st.gave == {"bob": PN.GIVE_STEP}
-    open_station(world, bob, 0)
     rows = [r.cells for r in PN._rows(world, bob)]
+    key(world, bob, PanelId.STATION, PanelKey.ENTER, row_of(world, bob, "Supply orders"), tab)
+    rows += [r.cells for r in PN._rows(world, bob)]
     assert "Your pool share|100%" in rows and not any(r.startswith("Supply list") for r in rows)
 
 

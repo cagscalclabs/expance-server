@@ -66,6 +66,11 @@ def row_of(sim, pid, text):
     return next(i for i, r in enumerate(rows) if r.cells.startswith(text))
 
 
+def page(sim, pid, text, tab=2):
+    """[stat] on the row starting with text."""
+    return key(sim, pid, PanelId.STATION, PanelKey.STAT, row_of(sim, pid, text), tab)
+
+
 def found(sim, pid, s, name="Kestrel"):
     sim.action(pid, Action.DOCK_ORBIT)
     if s.orbit is not None:                      # by a planet: into orbit, out, and again
@@ -286,7 +291,7 @@ def test_owner_and_members_dock_and_others_are_refused(world, clock):
     assert any("members only" in m.text for m in world.drain(bob) if isinstance(m, P.Msg))
     # Ann names Bob a member (the Station tab)
     p = open_station(world, pid, 2)
-    assert p.tabs == ["Store", "Refit", "Station"]
+    assert p.tabs == ["Vault", "Refit", "Station"]
     r = row_of(world, pid, "Add a member")
     p = key(world, pid, PanelId.STATION, PanelKey.TEXT, r, 2, "Bob")
     assert st.member("bob"), p.note
@@ -326,13 +331,14 @@ def test_the_pool_pays_for_slots_modules_and_ten_levels(world, clock):
     key(world, pid, PanelId.STATION, PanelKey.ENTER, r, 2)
     assert st.credits == 49_000 and world.players[pid].credits == c0 - 49_000
     s.cargo[ItemId.STEEL] = 60
-    r = row_of(world, pid, "Give steel")
+    r = row_of(world, pid, "Steel plate")
     for _ in range(6):
         key(world, pid, PanelId.STATION, PanelKey.ADD, r, 2)
     key(world, pid, PanelId.STATION, PanelKey.ENTER, r, 2)
     assert st.steel == 60 and ItemId.STEEL not in s.cargo
     # a laser: credits and steel from the station, not the pilot
     c1 = world.players[pid].credits
+    key(world, pid, PanelId.STATION, PanelKey.ENTER, row_of(world, pid, "Add a module"), 2)
     r = row_of(world, pid, "Pulse laser")
     p = key(world, pid, PanelId.STATION, PanelKey.ENTER, r, 2)
     assert [m[0] for m in st.modules] == [PartId.FISSION, PartId.LASER], p.note
@@ -343,7 +349,8 @@ def test_the_pool_pays_for_slots_modules_and_ten_levels(world, clock):
     assert any(w.part == PartId.LASER for w in ship.weapons)
     # its damage, to level 10 and no further
     st.credits = 10_000_000
-    r = row_of(world, pid, "  Damage")
+    page(world, pid, "Pulse laser")
+    r = row_of(world, pid, "Damage")
     for _ in range(12):
         p = key(world, pid, PanelId.STATION, PanelKey.ADD, r, 2)
     assert st.modules[1][1][T.StatId.DAMAGE] == T.BASE_MAX_UPGRADE_LEVELS
@@ -353,6 +360,7 @@ def test_the_pool_pays_for_slots_modules_and_ten_levels(world, clock):
     # a slot
     n = st.slots
     st.steel = 1000
+    key(world, pid, PanelId.STATION, PanelKey.STAT, 0, 2)
     key(world, pid, PanelId.STATION, PanelKey.ENTER, row_of(world, pid, "Open a slot"), 2)
     assert st.slots == n + 1
 
@@ -372,6 +380,7 @@ def test_owner_rebuilds_modules_in_better_alloys(world, clock):
         rows = PN._rows(sim, rpid)
         return next(i for i, row in enumerate(rows) if row.act == ("rebuild", mod_k, alloy))
 
+    page(world, pid, "Pulse laser")
     # no titanium plates yet: row is dim (not green)
     r = rebuild_row(world, pid, 1, SH.Alloy.TITANIUM)
     assert PN._rows(world, pid)[r].flags == 0
@@ -392,7 +401,8 @@ def test_owner_rebuilds_modules_in_better_alloys(world, clock):
     bob, sb = pilot(world, "Bob")
     out_in_space(world, sb)
     dock_at(world, bob, sb, st)
-    open_station(world, bob, 2)
+    open_station(world, bob, 1)
+    page(world, bob, "Pulse laser", 1)
     bob_rows = PN._rows(world, bob)
     assert not any(isinstance(row.act, tuple) and len(row.act) > 0 and row.act[0] == "rebuild" for row in bob_rows)
     assert st.modules[1][2] == SH.Alloy.TITANIUM
@@ -410,20 +420,24 @@ def test_members_upgrade_but_only_the_owner_takes_away(world, clock):
     bob, sb = pilot(world, "Bob")
     out_in_space(world, sb)
     dock_at(world, bob, sb, st)
-    open_station(world, bob, 2)
-    r = row_of(world, bob, "  Damage")
-    key(world, bob, PanelId.STATION, PanelKey.ADD, r, 2)
+    open_station(world, bob, 1)                                # (no vault here: it is not his)
+    page(world, bob, "Pulse laser", 1)
+    r = row_of(world, bob, "Damage")
+    key(world, bob, PanelId.STATION, PanelKey.ADD, r, 1)
     assert st.modules[1][1] == {T.StatId.DAMAGE: 1}
-    p = key(world, bob, PanelId.STATION, PanelKey.SUB, r, 2)
+    p = key(world, bob, PanelId.STATION, PanelKey.SUB, r, 1)
     assert st.modules[1][1] == {T.StatId.DAMAGE: 1} and "owner" in p.note
-    p = key(world, bob, PanelId.STATION, PanelKey.DEL, row_of(world, bob, "Pulse laser"), 2)
+    p = key(world, bob, PanelId.STATION, PanelKey.STAT, r, 1)
+    p = key(world, bob, PanelId.STATION, PanelKey.DEL, row_of(world, bob, "Pulse laser"), 1)
     assert len(st.modules) == 2 and "owner" in p.note
-    assert not any(r.act == ("add_member",) for r in PN._rows(world, bob))
+    assert not any(r.act in (("add_member",), ("rename",)) for r in PN._rows(world, bob))
     # the owner can
     dock_at(world, pid, s, st)
     open_station(world, pid, 2)
-    key(world, pid, PanelId.STATION, PanelKey.SUB, row_of(world, pid, "  Damage"), 2)
+    page(world, pid, "Pulse laser")
+    key(world, pid, PanelId.STATION, PanelKey.SUB, row_of(world, pid, "Damage"), 2)
     assert st.modules[1][1] == {}
+    key(world, pid, PanelId.STATION, PanelKey.STAT, 0, 2)
     key(world, pid, PanelId.STATION, PanelKey.DEL, row_of(world, pid, "Pulse laser"), 2)
     assert [m[0] for m in st.modules] == [PartId.FISSION]
     # the last generator stays
@@ -467,7 +481,7 @@ def test_a_destroyed_station_is_gone_with_what_was_in_it(world, clock):
     st = found(world, pid, s)
     finish(world, clock, pid, s, st)
     dock_at(world, pid, s, st)
-    world.players[pid].stored[SN.store_key(st)] = {ItemId.TORPEDO: 2}
+    world.players[pid].vault = {ItemId.TORPEDO: 2}
     bob, sb = pilot(world, "Bob")
     out_in_space(world, sb, 1000.1)          # (from the Waypoint's zone it could not)
     o = world.ships[st.ship]
@@ -478,7 +492,7 @@ def test_a_destroyed_station_is_gone_with_what_was_in_it(world, clock):
     world.damage(o, (1.0, 0, 0), Damage(kinetic=500), bob)
     assert st.ship not in world.ships and st.id not in world.book.stations
     assert s.docked is None and s.berth == 0
-    assert SN.store_key(st) not in world.players[pid].stored
+    assert world.players[pid].vault == {ItemId.TORPEDO: 2}      # (that is not in it)
     msgs = world.drain(pid)
     assert any("destroyed by Bob" in m.text for m in msgs if isinstance(m, P.Msg))
     sec = [m for m in msgs if isinstance(m, P.Sector)][-1]
@@ -526,7 +540,7 @@ def test_a_bad_station_file_is_survived(tmp_path):
     assert book.next_id == 5
 
 
-# ---- Buy / Sell / Store at the Waypoint ------------------------------------------------
+# ---- Buy / Sell / Vault at the Waypoint ------------------------------------------------
 
 def waypoint(world, credits=10_000):
     pid, s = pilot(world, credits=credits)
@@ -542,7 +556,7 @@ def waypoint(world, credits=10_000):
 def test_the_waypoint_tabs_and_its_unaligned(world):
     pid, s = waypoint(world)
     p = open_station(world, pid)
-    assert p.tabs == ["Buy", "Sell", "Store", "Refit"] and p.corner.startswith("Cart")
+    assert p.tabs == ["Buy", "Sell", "Vault", "Refit"] and p.corner.startswith("Cart")
     p = key(world, pid, PanelId.STATION, PanelKey.TAB, tab=3)
     assert p.corner == "Unaligned"
     p = key(world, pid, PanelId.STATION, PanelKey.ENTER, 0, 3)
@@ -587,7 +601,7 @@ def test_the_sell_cart_sells_on_enter(world):
     assert st.credits == c0 + 3 * int(SH.ITEMS[ItemId.STEEL].price * SH.SELL_RATE)
 
 
-def test_stored_items_survive_the_ship(world):
+def test_the_vault_survives_the_ship(world):
     pid, s = waypoint(world)
     st = world.players[pid]
     s.cargo[ItemId.TORPEDO] = 3
@@ -596,11 +610,10 @@ def test_stored_items_survive_the_ship(world):
     for _ in range(5):                                        # no more than there are
         key(world, pid, PanelId.STATION, PanelKey.ADD, r, 2)
     key(world, pid, PanelId.STATION, PanelKey.ENTER, r, 2)
-    skey = PN.store_key(world, s)
-    assert st.stored[skey] == {ItemId.TORPEDO: 3} and ItemId.TORPEDO not in s.cargo
+    assert st.vault == {ItemId.TORPEDO: 3} and ItemId.TORPEDO not in s.cargo
     assert st.record_dirty
     world._destroy(s, 0)
-    assert st.stored[skey] == {ItemId.TORPEDO: 3}
+    assert st.vault == {ItemId.TORPEDO: 3}
     s.destroyed_ticks = 1
     world.step()                                 # a new ship at the Waypoint
     assert not s.destroyed and not s.cargo.get(ItemId.TORPEDO)
@@ -614,7 +627,7 @@ def test_stored_items_survive_the_ship(world):
     key(world, pid, PanelId.STATION, PanelKey.SUB, r, 2)
     key(world, pid, PanelId.STATION, PanelKey.SUB, r, 2)
     key(world, pid, PanelId.STATION, PanelKey.ENTER, r, 2)
-    assert s.cargo[ItemId.TORPEDO] == 2 and st.stored[skey] == {ItemId.TORPEDO: 1}
+    assert s.cargo[ItemId.TORPEDO] == 2 and st.vault == {ItemId.TORPEDO: 1}
 
 
 def test_a_full_station_tab_fits_one_frame(world, clock):
@@ -665,13 +678,32 @@ def test_every_panel_line_fits_the_calculator(world, clock):
     sb.cargo[ItemId.DART] = 1
     st.stock[ItemId.TITANIUM] = 2
     st.orders = {ItemId.DART: (SN.SELL, 0), ItemId.TORPEDO: (SN.HOLD, 0), ItemId.HEAVY_TORPEDO: (SN.BUY, 9999)}
-    for tab in (0, 2):
-        open_station(world, bo, tab)
-        for i in range(len(PN._rows(world, bo))):
-            check(key(world, bo, PanelId.STATION, PanelKey.SELECT, i, tab))
-    open_station(world, bo, 0)
-    check(key(world, bo, PanelId.STATION, PanelKey.SUB, row_of(world, bo, "Torpedo")))
-    check(key(world, bo, PanelId.STATION, PanelKey.ENTER, row_of(world, bo, "Torpedo")))
+    st.modules += [[p, {}] for p in SN.STATION_PARTS if p not in (PartId.SHIELD, PartId.LASER)][:9]
+    st.fabs = [SN.FB.blank() for m in st.modules if m[0] == PartId.FABRICATOR]
+    SN.refit(world, st)
+
+    def every_row(who, tab):
+        for i in range(len(PN._rows(world, who))):
+            check(key(world, who, PanelId.STATION, PanelKey.SELECT, i, tab))
+    for who, ship in ((bo, sb), (pid, s)):                  # the owner, and a member
+        if who == pid:
+            st.members = ["Ann"]
+            out_in_space(world, s)
+            dock_at(world, pid, s, st)
+        for tab in range(len(PN._tabs(world, ship))):
+            open_station(world, who, tab)
+            every_row(who, tab)
+        for i, r in enumerate(PN._rows(world, who)):
+            assert len(r.cells) <= P.PANEL_CELL
+            if r.act[:1] in (("module",), ("page",)):
+                assert key(world, who, PanelId.STATION, PanelKey.STAT, i, tab).flags & P.UI_F_BACK
+                every_row(who, tab)
+                assert all(len(x.cells) <= P.PANEL_CELL for x in PN._rows(world, who))
+                p = key(world, who, PanelId.STATION, PanelKey.STAT, 0, tab)
+                assert not p.flags & P.UI_F_BACK and p.sel == i       # back where it was
+    open_station(world, bo, 2)
+    check(key(world, bo, PanelId.STATION, PanelKey.SUB, row_of(world, bo, "Torpedo"), 2))
+    check(key(world, bo, PanelId.STATION, PanelKey.ENTER, row_of(world, bo, "Torpedo"), 2))
     check(key(world, bo, PanelId.CARGO, PanelKey.OPEN))
 
 
@@ -692,7 +724,8 @@ def owned_station(world, clock, credits=0):
 
 def test_the_daily_supply_buys_rounds_from_the_pool_once_a_day(world, clock):
     pid, s, st = owned_station(world, clock, credits=10_000)
-    open_station(world, pid, 0)                       # Store
+    open_station(world, pid, 2)
+    page(world, pid, "Supply orders")
     i = row_of(world, pid, "Daily supply")
     for _ in range(4):
         key(world, pid, PanelId.STATION, PanelKey.ADD, i)
@@ -731,7 +764,8 @@ def test_diplomacy_points_make_the_daily_supply_cheaper(tmp_path, clock):
     world = S.Sim(Galaxy(7470), stations=SN.StationBook(path, clock))
     pid, s, st = owned_station(world, clock, credits=50_000)
     me = world.players[pid]
-    open_station(world, pid, 0)
+    open_station(world, pid, 2)
+    page(world, pid, "Supply orders")
     i = row_of(world, pid, "Supply discount")
     assert key(world, pid, PanelId.STATION, PanelKey.ENTER, i).note.startswith("!Needs 1")
     me.points["diplomacy"] = 5
@@ -762,7 +796,7 @@ def test_the_stock_is_free_to_its_owner_and_sold_to_members(world, clock):
     pid, s, st = owned_station(world, clock)
     st.members = ["Bob"]
     st.stock, st.paid = {ItemId.TORPEDO: 6}, {ItemId.TORPEDO: 300}
-    open_station(world, pid, 0)
+    open_station(world, pid, 2)
     i = row_of(world, pid, "Torpedo")
     key(world, pid, PanelId.STATION, PanelKey.SUB, i)
     key(world, pid, PanelId.STATION, PanelKey.SUB, i)
@@ -774,10 +808,12 @@ def test_the_stock_is_free_to_its_owner_and_sold_to_members(world, clock):
     out_in_space(world, sb)
     dock_at(world, bob, sb, st)
     world.step()
-    open_station(world, bob, 0)
+    open_station(world, bob, 1)
+    page(world, bob, "Supply orders", 1)
     i = row_of(world, bob, "Daily supply")
     p = key(world, bob, PanelId.STATION, PanelKey.ADD, i)
     assert p.note.startswith("!Only the owner")
+    key(world, bob, PanelId.STATION, PanelKey.STAT, 0)
     i = row_of(world, bob, "Torpedo")
     for _ in range(3):
         key(world, bob, PanelId.STATION, PanelKey.SUB, i)
@@ -786,6 +822,86 @@ def test_the_stock_is_free_to_its_owner_and_sold_to_members(world, clock):
     each = 330                                        # what it cost, and a tenth
     assert sb.cargo[ItemId.TORPEDO] == 3 and world.players[bob].credits == cr - 3 * each
     assert st.credits == 3 * each and st.stock[ItemId.TORPEDO] == 1
+
+
+def test_one_vault_at_every_waypoint_and_base_of_ones_own(world, clock):
+    cy, sc = waypoint(world)
+    pid, s, st = owned_station(world, clock)
+    me = world.players[pid]
+    st.members = ["Bob"]
+    s.cargo.clear()
+    s.cargo[ItemId.TORPEDO] = 2
+    me.vault = {ItemId.DART: 5, ItemId.STEEL: 150}
+    p = open_station(world, pid, 0)
+    assert p.tabs[0] == "Vault" and p.corner == f"{5 * 15 + 150 * 98:,}/20,000 kg"
+    press = lambda k, text, n=1: [key(world, pid, PanelId.STATION, k, row_of(world, pid, text)) for _ in range(n)][-1]
+    press(PanelKey.ADD, "Torpedo", 2)
+    press(PanelKey.SUB, "Dart", 5)
+    p = press(PanelKey.ENTER, "Dart")
+    assert p.note == "Moved 7 items." and me.vault == {ItemId.STEEL: 150, ItemId.TORPEDO: 2} and s.cargo == {ItemId.DART: 5}
+    # full: no more goes in than there is room for
+    me.vault = {ItemId.STEEL: 204}                    # 19,992 kg
+    press(PanelKey.ADD, "Dart", 5)
+    assert press(PanelKey.ENTER, "Dart").note == "!Moved 0: the vault is full."
+    # more in it than it holds (from before it was one vault): it only comes out
+    me.vault = {ItemId.STEEL: 400}
+    press(PanelKey.SUB, "Steel", 3)
+    press(PanelKey.ENTER, "Steel")
+    assert me.vault == {ItemId.STEEL: 397} and s.cargo[ItemId.STEEL] == 3
+    # a member has none there
+    bob, sb = pilot(world, "Bob")
+    out_in_space(world, sb)
+    dock_at(world, bob, sb, st)
+    assert open_station(world, bob, 0).tabs == ["Refit", "Station"]
+    # and at a Waypoint it is the same one
+    world.players[cy].vault = {ItemId.DART: 9}
+    open_station(world, cy, 2)
+    assert any(r.cells == "Dart|0|9|" for r in PN._rows(world, cy))
+
+
+def test_what_was_stored_at_each_station_is_in_the_vault(tmp_path):
+    from expance_server.store import PilotStore
+    path = tmp_path / "designs.json"
+    store = PilotStore(path)
+    store.data["ann"] = {"stored": {"w:1,2,3": {"3": 4, "1": 1}, "p:7": {"3": 2, "x": 1}, "bad": 5}}
+    assert store.vault("Ann") == {3: 6, 1: 1}
+    store.put("Ann", vault={3: 5})
+    assert store.vault("Ann") == {3: 5} and "stored" not in store.data["ann"]
+    assert PilotStore(path).vault("Ann") == {3: 5}
+
+
+def test_the_steel_is_in_the_inventory_and_only_the_owner_takes_it(world, clock):
+    pid, s, st = owned_station(world, clock)
+    st.members, st.steel, st.stock = ["Bob"], 30, {}
+    s.cargo.clear()
+    open_station(world, pid, 2)
+    press = lambda who, k, tab: key(world, who, PanelId.STATION, k, row_of(world, who, "Steel plate"), tab)
+    press(pid, PanelKey.SUB, 2)
+    press(pid, PanelKey.SUB, 2)
+    assert press(pid, PanelKey.ENTER, 2).note == "Took 20 steel plates."
+    assert st.steel == 10 and s.cargo == {ItemId.STEEL: 20}
+    bob, sb = pilot(world, "Bob")
+    out_in_space(world, sb)
+    dock_at(world, bob, sb, st)
+    sb.cargo.clear()
+    sb.cargo[ItemId.STEEL] = 7
+    open_station(world, bob, 1)
+    assert press(bob, PanelKey.SUB, 1).note.startswith("!Only the owner")
+    press(bob, PanelKey.ADD, 1)                       # fewer than a step aboard: all of them
+    press(bob, PanelKey.ENTER, 1)
+    assert st.steel == 17 and not sb.cargo and st.gave["bob"] == 7 * SH.ITEMS[ItemId.STEEL].price
+
+
+def test_a_page_closes_when_its_module_is_taken_off(world, clock):
+    pid, s, st = owned_station(world, clock, credits=100_000)
+    st.modules.append([PartId.LASER, {}])
+    SN.refit(world, st)
+    open_station(world, pid, 2)
+    p = page(world, pid, "Pulse laser")
+    assert p.title == "Pulse laser" and p.flags & P.UI_F_BACK
+    st.detach(1)
+    p = key(world, pid, PanelId.STATION, PanelKey.ADD, p.sel, 2)
+    assert not p.flags & P.UI_F_BACK and [m[0] for m in st.modules] == [PartId.FISSION]
 
 
 def test_the_stock_survives_a_restart(tmp_path, clock):
@@ -979,6 +1095,9 @@ def test_a_station_fits_any_ship_weapon_and_blueprint_ones_for_who_has_them(worl
     kinds = lambda: {r.act[1] for r in PN._rows_station(world, s.id, s, world.players[s.id].ui)    # noqa: E731
                      if r.act[:1] == ("fit",)}
     open_station(world, s.id, 2)
+    assert not kinds()                                       # (behind its last row)
+    assert PN._rows(world, s.id)[-1].cells.startswith("Add a module")
+    key(world, s.id, PanelId.STATION, PanelKey.ENTER, len(PN._rows(world, s.id)) - 1, 2)
     assert set(SH.WEAPON_PARTS) - kinds() == {PartId.SOLAR_PULSE, PartId.ARC_CANNON}
     world.players[s.id].unlocked.add(PartId.SOLAR_PULSE)
     assert PartId.SOLAR_PULSE in kinds()

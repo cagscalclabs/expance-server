@@ -40,7 +40,7 @@ def base(*parts, name="Ann"):
 
 def begin(sim, pid):
     key(sim, pid, PanelId.STATION, PanelKey.OPEN)
-    key(sim, pid, PanelId.STATION, PanelKey.TAB, tab=2)
+    key(sim, pid, PanelId.STATION, PanelKey.TAB, tab=len(PN._tabs(sim, sim.ships[pid])) - 1)
     sim.drain(pid)
     key(sim, pid, PanelId.STATION, PanelKey.ENTER, row_of(sim, pid, "Test defenses, AI"))
     return sim.drills.by_pilot.get(pid)
@@ -318,7 +318,8 @@ def same(sim, pid, st, was):
 def test_both_tests_are_on_the_station_tab():
     sim, pid, s, st = base()
     open_ = [r.cells for r in PN._rows_station(sim, pid, s, PN._ui(sim, pid))]
-    assert open_[1:3] == ["Test defenses, AI waves", "Test defenses, self"]
+    i = open_.index("Test defenses, AI waves")
+    assert open_[i + 1] == "Test defenses, self"
 
 
 def test_a_pilot_attacks_their_own_base_and_loses_nothing():

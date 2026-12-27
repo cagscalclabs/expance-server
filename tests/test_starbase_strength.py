@@ -66,6 +66,7 @@ def test_the_advanced_modules_fit_a_starbase(world, clock):
     tab = len(PN._tabs(world, s)) - 1
     names = lambda who: [r.cells.split("|")[0] for r in PN._rows(world, who) if r.act[:1] == ("fit",)]
     open_station(world, pid, tab)
+    key(world, pid, PanelId.STATION, PanelKey.ENTER, row_of(world, pid, "Add a module"), tab)
     assert "Advanced shields" not in names(pid)
     me.unlocked = me.unlocked | {Pt.ADVANCED_SHIELDS}
     assert "Advanced shields" in names(pid) and "Advanced emitter" not in names(pid)
@@ -75,15 +76,19 @@ def test_the_advanced_modules_fit_a_starbase(world, clock):
     out_in_space(world, sb)
     dock_at(world, bob, sb, st)
     world.step()
-    open_station(world, bob, tab)
+    tab_b = len(PN._tabs(world, sb)) - 1
+    open_station(world, bob, tab_b)
+    key(world, bob, PanelId.STATION, PanelKey.ENTER, row_of(world, bob, "Add a module"), tab_b)
     assert "Advanced shields" not in names(bob)
     i = row_of(world, pid, "Advanced shields")
     assert key(world, pid, PanelId.STATION, PanelKey.ENTER, i, tab).note.startswith("Fitted")
-    i = row_of(world, bob, "  Boost")
+    key(world, bob, PanelId.STATION, PanelKey.STAT, 0, tab_b)
+    key(world, bob, PanelId.STATION, PanelKey.STAT, row_of(world, bob, "Advanced shields"), tab_b)
+    i = row_of(world, bob, "Boost")
     for _ in range(2):
-        key(world, bob, PanelId.STATION, PanelKey.ADD, i, tab)
+        key(world, bob, PanelId.STATION, PanelKey.ADD, i, tab_b)
     assert st.modules[-1][1] == {StatId.GAIN: 2}
-    assert key(world, bob, PanelId.STATION, PanelKey.ADD, i, tab).note.startswith("!")     # at the top
+    assert key(world, bob, PanelId.STATION, PanelKey.ADD, i, tab_b).note.startswith("!")     # at the top
     for part in (Pt.ADVANCED_SHIELDS, Pt.ADVANCED_EMITTER):                                # every line fits
         for line in PN.PARTS[part].blurb.split("|"):
             assert len(line) <= 38

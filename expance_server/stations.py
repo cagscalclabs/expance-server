@@ -10,7 +10,7 @@ restart does not lose the work). A finished station:
 * feels where it stands (starlight, gravity, rocks, void space), and comes
   with the modules that takes, at a higher price (site_needs);
 * is a dock for its owner and the members the owner names (anyone else is
-  refused), with refits, storage (see panel.py) and repairs;
+  refused), with refits, its inventory (see panel.py) and repairs;
 * has STATION_SLOTS module slots (up to STATION_MAX_SLOTS bought), filled
   with modules from STATION_PARTS bought with credits and steel; it needs
   a generator (the first one comes with it, and the last cannot go);
@@ -118,7 +118,7 @@ STATION_DOCK = 600.0          # m beyond its radius: docking range
 MAX_MEMBERS = 12
 NAME_MAX = 12                 # a station's name (it goes on the chart: SECTOR)
 CALLSIGN_MAX = 16
-# the daily supply run (the Store tab)
+# the daily supply run (the Station tab's "Supply orders")
 SUPPLY_DAY_S = 86_400         # s between runs (real time)
 SUPPLY_STEP = 500             # cr a press when the owner sets the budget
 SUPPLY_MAX = 100_000          # cr a day at most
@@ -529,7 +529,7 @@ class Station:
         if self.credits < cr:
             raise StationError(f"The pool needs {cr - self.credits:,} more cr.")
         if self.steel < steel:
-            raise StationError(f"The stores need {steel - self.steel} more steel.")
+            raise StationError(f"The inventory needs {steel - self.steel} more steel.")
         self.credits -= cr
         self.steel -= steel
 
@@ -1121,10 +1121,10 @@ def give_stock(sim, st: Station, pid: int, give: dict[int, int]) -> str:
         room -= k * ITEMS[it].mass_kg
         put += k
     if not put:
-        return "!The station's stock is full."
+        return "!The inventory is full."
     sim._cargo_changed(s)
     sim.book.dirty = True
-    return f"!Put in {put}: the stock is full." if short else f"Put {put} into the station's stock."
+    return f"!Put in {put}: the inventory is full." if short else f"Put {put} into the inventory."
 
 
 def take_stock(sim, st: Station, pid: int, want: dict[int, int]) -> str:
@@ -1442,8 +1442,6 @@ def destroyed(sim, ship, killer: int) -> None:
               if ship.hull.cause.startswith(cause)), "unknown")
     tell_friends(sim, st, f"{st.name} was destroyed by {who}.",
                  f"{st.name} was destroyed by {who} ({_when(sim)}).", f"{st.name} was ")
-    for p in sim.players.values():
-        p.stored.pop(store_key(st), None)
     sim.chart_changed(st.sx, st.sy)
     sim.endgame.station_gone(st, killer)
 
@@ -1497,7 +1495,7 @@ def move_problem(sim, st: Station) -> str:
     if st.credits < cr:
         return f"Its pool needs {cr - st.credits:,} more cr."
     if st.steel < steel:
-        return f"Its stores need {steel - st.steel} more steel."
+        return f"Its inventory needs {steel - st.steel} more steel."
     return ""
 
 
@@ -1522,10 +1520,6 @@ def move(sim, st: Station, sx: int, sy: int, pos) -> None:
     sim.book.save()                              # (now: it must not be in both places after a crash)
     text = f"{st.name} is moving to sector {sx},{sy}: out of action for {MOVE_S // 60} min."
     tell_friends(sim, st, text, text)
-
-
-def store_key(st: Station) -> str:
-    return f"p:{st.id}"
 
 
 def _place(sim, st: Station, ship) -> None:

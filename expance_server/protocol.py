@@ -18,7 +18,7 @@ from . import clock
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 34
+PROTO_MINOR = 35
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = clock.TICK_RATE   # ticks (and VIEWs) a second
@@ -1770,6 +1770,7 @@ class PanelKey(IntEnum):
     SECOND = 7        # [2nd]
     TEXT = 8          # text typed for the row (a row with PANEL_ROW_TEXT)
     CLOSE = 9         # the pilot left the screen
+    STAT = 10         # [stat]: the page behind the row, or back from it (1.35)
 
 
 PANEL_SEL = 0x01      # PANEL flags: jump to row `sel`
@@ -1910,8 +1911,8 @@ class UiClass(IntEnum):
 
 class UiSub(IntEnum):
     # UiClass.DOCK
-    WAYPOINT = 1   # NPC waypoint station: Buy | Sell | Store | Refit
-    STATION  = 2   # player station: Store | Refit | [Buy] | Station
+    WAYPOINT = 1   # NPC waypoint station: Buy | Sell | Vault | Refit
+    STATION  = 2   # player station: [Vault] | Refit | [Buy] | Station
     SPACE    = 3   # [y=] in space: found station / build site
     # UiClass.CARGO
     HOLD     = 1   # Systems + Cargo tabs
@@ -1936,6 +1937,7 @@ class UiKey(IntEnum):
     SECOND = 7
     TEXT   = 8
     CLOSE  = 9
+    STAT   = 10
 
 
 class UiMask(IntEnum):
@@ -1952,6 +1954,7 @@ class UiMask(IntEnum):
 
 UI_F_SEL   = 0x01   # UI flags: jump to row `sel`
 UI_F_REFIT = 0x02   # open the shipyard on ENTER
+UI_F_BACK  = 0x08   # a page behind a row: [stat] and [clear] go back (key STAT, 1.35)
 
 
 @dataclass

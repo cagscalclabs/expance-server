@@ -6,8 +6,8 @@ case), and the record also holds the account's callsign, which binds it to
 that account; without sign-in, the lower-cased callsign.
 
 Record: {"design": {"frame": .., "slots": [..]} | null, "credits": int,
-"cargo": {item: count}, "missions": int (patrols flown), "stored": {station
-key: {item: count}} (items left at stations), "unlocked": [part id] (blueprints
+"cargo": {item: count}, "missions": int (patrols flown), "vault": {item:
+count} (what they keep in it; before 1.35 "stored", one for each station), "unlocked": [part id] (blueprints
 redeemed at the pilot's own station), "blueprints": [part id] (aboard, not redeemed yet),
 "kept": [[part, alloy, [[stat, level]]]] (improved modules off the ship: ships.Kept),
 "points": {"diplomacy" | "combat" | "stealth": int}, "feats": [str] (what gave a
@@ -110,24 +110,20 @@ class PilotStore:
         except (TypeError, ValueError):
             return 0
 
-    def stored(self, name: str) -> dict[str, dict[int, int]]:
-        """Items the pilot keeps at stations: {station key: {item: count}}."""
-        raw = self._record(name).get("stored")
-        out: dict[str, dict[int, int]] = {}
-        if isinstance(raw, dict):
-            for key, items in raw.items():
-                if not isinstance(key, str) or not isinstance(items, dict):
+    def vault(self, name: str) -> dict[int, int]:
+        """What the pilot keeps in their vault: {item: count}. Before 1.35 every
+        station had a storage of its own ("stored"): those are added up here."""
+        rec = self._record(name)
+        old = rec.get("stored")
+        out: dict[int, int] = {}
+        for items in [rec.get("vault"), *(old.values() if isinstance(old, dict) else ())]:
+            for k, v in (items.items() if isinstance(items, dict) else ()):
+                try:
+                    item, n = int(k), int(v)
+                except (TypeError, ValueError):
                     continue
-                got = {}
-                for k, v in items.items():
-                    try:
-                        item, n = int(k), int(v)
-                    except (TypeError, ValueError):
-                        continue
-                    if item in ITEMS and n > 0:
-                        got[item] = min(n, 1_000_000)
-                if got:
-                    out[key] = got
+                if item in ITEMS and n > 0:
+                    out[item] = min(out.get(item, 0) + n, 1_000_000)
         return out
 
     def _parts(self, name: str, field: str) -> set[int]:
@@ -195,7 +191,7 @@ class PilotStore:
 
     def put(self, name: str, design: Design | None = None, credits: int | None = None,
             cargo: dict[int, int] | None = None, missions: int | None = None,
-            stored: dict[str, dict[int, int]] | None = None, unlocked=None,
+            vault: dict[int, int] | None = None, unlocked=None,
             blueprints=None, points: dict[str, int] | None = None, feats=None,
             ship: dict | None | bool = False, kept=None, advanced=None, charted=None,
             treaties: dict[str, dict] | None = None, daily: str | None = None,
@@ -232,9 +228,9 @@ class PilotStore:
                 rec[field] = sorted(int(p) for p in parts)
         if missions is not None:
             rec["missions"] = int(missions)
-        if stored is not None:
-            rec["stored"] = {k: {str(i): int(n) for i, n in v.items() if n > 0}
-                             for k, v in stored.items() if any(n > 0 for n in v.values())}
+        if vault is not None:
+            rec["vault"] = {str(i): int(n) for i, n in vault.items() if n > 0}
+            rec.pop("stored", None)
         if design is not None:
             rec["design"] = design.to_json()
         if credits is not None:

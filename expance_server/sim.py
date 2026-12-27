@@ -876,8 +876,8 @@ class PlayerState:
     mission_retry: int = 0
     missions_done: int = 0               # patrols flown (saved: record_dirty)
     last_patrol: tuple[int, int, int] | None = None   # its post, not sent there twice running
-    record_dirty: bool = False           # missions_done or station storage to save
-    stored: dict[str, dict[int, int]] = field(default_factory=dict)   # station key -> items
+    record_dirty: bool = False           # missions_done or the vault to save
+    vault: dict[int, int] = field(default_factory=dict)   # item -> count: at every Waypoint and base of theirs
     unlocked: set[int] = field(default_factory=set)      # blueprints redeemed for them alone
     blueprints: set[int] = field(default_factory=set)    # aboard, lost with the ship
     catalog_dirty: bool = False          # Sim.builds has grown: send PARTS again
@@ -1963,7 +1963,7 @@ class Sim:
 
     def add_player(self, name: str, credits: int = START_CREDITS,
                    cargo: dict[int, int] | None = None, missions: int = 0,
-                   stored: dict[str, dict[int, int]] | None = None, unlocked=(),
+                   vault: dict[int, int] | None = None, unlocked=(),
                    blueprints=(), points: dict[str, int] | None = None, feats=(),
                    kept=(), advanced: dict[str, int] | None = None, charted=(),
                    treaties: dict[str, dict] | None = None, daily: str = "",
@@ -1974,7 +1974,7 @@ class Sim:
         self.players[pid].cargo = {i: n for i, n in (cargo or {}).items()
                                    if i in ITEMS and n > 0}
         self.players[pid].missions_done = max(0, missions)
-        self.players[pid].stored = {k: dict(v) for k, v in (stored or {}).items()}
+        self.players[pid].vault = dict(vault or {})
         self.players[pid].unlocked = set(unlocked)
         self.players[pid].blueprints = set(blueprints) - set(self.shared.parts)
         self.players[pid].points.update(points or {})
@@ -2037,7 +2037,7 @@ class Sim:
         for own in self.book.owned(st.name):
             if own.complete(self.book.now()):
                 AD.reached(self, pid, own.sx, own.sy)
-        FB.learn(st, [i for d in st.stored.values() for i in d])
+        FB.learn(st, list(st.vault))
         back = self._trim_magazines(ship, st)
         self._fit_cargo(ship, sell=True)
         self._cargo_changed(ship)
