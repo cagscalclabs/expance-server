@@ -50,12 +50,13 @@ from . import advanced as AD
 from . import errands as ER
 from . import fabricator as FB
 from . import gas as GA
+from . import harvest as HV
 from . import intel as IN
 from . import protocol as P
 from . import stations as SN
 from . import treaty as TY
 from .protocol import PanelId, PanelKey, UiClass, UiSub, UiKey, UiMask, UI_F_BACK, UI_F_SEL, UI_F_REFIT
-from .ships import (ALLOYS, BASE_PARTS, BLUEPRINT_PAY, ITEMS, MODULE_ITEM, OUTER_ITEMS, PARTS, PERSONAL, PartId,
+from .ships import (ALLOYS, BASE_PARTS, BLUEPRINT_PAY, GENERATORS, ITEMS, MODULE_ITEM, OUTER_ITEMS, OUTER_PARTS, PARTS, PERSONAL, PartId,
                     PRACTICE_ITEM, STATION_MODULES, ItemCat, ItemId, build_plates, buildable,
                     cargo_kg, fit_module)
 from .store import POINTS
@@ -877,6 +878,13 @@ def _rows_module(sim, pid, s, stn, k: int) -> list[Row]:
         rows.append(Row(GOOD if have >= n else 0, f"{spec.name}|{n}|{have}", ("rebuild", k, a),
                         f"[enter]: rebuild in {spec.name.lower()}.|"
                         f"{n} {spec.name.lower()} plates from your hold."))
+    if part in GENERATORS and owner and not stn.faction:
+        rows.append(Row(HEAD, f"Replace with|{_fmt(stn.refund(k))} cr back|"))
+        for p in _fits(sim, pid):
+            if p in GENERATORS and p != part:
+                cr, steel = SN.module_price(p)
+                rows.append(Row(0, f"{PARTS[p].name}||{_fmt(cr)}+{steel}st", ("swap", k, p),
+                                f"{PARTS[p].blurb}|[enter] swaps it in the same slot."))
     if part == PartId.FABRICATOR:
         rows += [Row(HEAD, "Orders|Have|Set to"), *_rows_fab(stn, stn.fab_index(k), owner)]
     tech = ship.design.tech_at(*SN.SITES[k], ship.hull.gains) if m is not None else PARTS[part].tech.upgraded(levels)
@@ -884,16 +892,20 @@ def _rows_module(sim, pid, s, stn, k: int) -> list[Row]:
     rows.append(Row(HEAD, "Numbers"))
     return rows + [Row(DIM, f"{label}||{value}"[:P.PANEL_CELL]) for label, value in
                    [("Mass", f"{PARTS[part].mass} t"), ("Power", f"{power:+.1f} PU/s" if power else "none"),
-                    *tech.lines()]]
+                    *tech.lines(), *HV.now(sim, ship, tech)]]
+
+
+def _fits(sim, pid) -> list[int]:
+    """The parts this pilot may fit on a station."""
+    return [p for p in SN.STATION_PARTS
+            if buildable(p, sim.builds(pid)) and OUTER_PARTS.get(p, 0) <= sim.players[pid].reach]
 
 
 def _rows_add(sim, pid, stn) -> list[Row]:
     """The modules there are to fit."""
     free = stn.slots - len(stn.modules)
     rows = [Row(HEAD, f"Free slots: {free}|pool {_fmt(stn.credits)} cr|{stn.steel} steel")]
-    for part in SN.STATION_PARTS:
-        if not buildable(part, sim.builds(pid)):
-            continue
+    for part in _fits(sim, pid):
         cr, steel = SN.module_price(part)
         rows.append(Row(0 if free > 0 else DIM, f"{PARTS[part].name}||{_fmt(cr)}+{steel}st", ("fit", part),
                         f"{PARTS[part].blurb}|[enter] fits it: {_fmt(cr)} cr, {steel} steel."))
@@ -1193,6 +1205,12 @@ def _keys_station(sim, pid, s, st, ui, row, key, text) -> str:
             if s is None:
                 return "!Not in a ship."
             return _changed(sim, stn, stn.rebuild_module(act[1], act[2], s.cargo))
+        if act[0] == "swap" and key == PanelKey.ENTER:
+            if not owner:
+                return "!Only the owner replaces modules."
+            note = _changed(sim, stn, stn.replace_generator(act[1], act[2]))
+            ui.page = ("module", act[1], act[2])     # (still on its page)
+            return note
         if act[0] == "module" and key == PanelKey.DEL:
             if not owner:
                 return "!Only the owner detaches modules."

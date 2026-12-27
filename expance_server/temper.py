@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 from . import protocol as P
 from . import vec as V
 from .clock import ticks
-from .ships import NSECT, SHIELDS, WEAPON_PARTS, PartId
+from .ships import GENERATORS, NSECT, SHIELDS, WEAPON_PARTS, PartId
 
 if TYPE_CHECKING:                                   # pragma: no cover
     from .sim import Ship, Sim
@@ -41,7 +41,7 @@ SHIELD_LOW = 0.25              # ... no weapon, and no more shield than this
 EXPOSED = 0.25                 # a section is in the line of fire: the cosine off its axis
 
 GUNS = frozenset(WEAPON_PARTS) | frozenset(SHIELDS)
-VITALS = frozenset({PartId.BRIDGE, PartId.FISSION, PartId.FUSION_REACTOR})
+VITALS = frozenset({PartId.BRIDGE, *GENERATORS})
 
 
 @dataclass

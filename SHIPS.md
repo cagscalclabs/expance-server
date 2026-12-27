@@ -90,6 +90,9 @@ draws.
 | Bridge | 0 | 10 t | −1 | any | 30 | command + life support; lose it, lose the ship |
 | Fission reactor | 900 | 20 t | +12 | any | 30 | generator; needs no gas |
 | Fusion reactor | 1,500 | 25 t | +20 | any | 30 | generator; burns gas (see *Reactor gas*) |
+| Thermal reactor | 1,200 | 18 t | +8 rated | any | 26 | generator; 2 to 40 PU/s by the starlight (see *Reactors without fuel*) |
+| Induction core | 4,000 | 21 t | +12 rated | any | 28 | generator; 3 to 48 PU/s by the electric and magnetic fields; **sold once you have docked in ring 2** |
+| Gravity reactor | 9,000 | 32 t | +14 rated | any | 34 | generator; 3.5 to 70 PU/s by the pull; **sold once you have docked in ring 4** |
 | Ion drive | 600 | 14 t | −4 | aft | 25 | 3.0 MN; **0.1c sublight, no warp** |
 | Fusion drive | 1,200 | 18 t | −8 | aft | 25 | 4.5 MN; **0.3c sublight, warp 2** |
 | Warp drive | 2,600 | 22 t | −12 | aft | 25 | 3.5 MN; **0.2c sublight, warp 3** (4.05 fully upgraded) |
@@ -140,6 +143,10 @@ The Auto-repair (8 t) is a bench of manipulators and spare stock, as heavy as
 a shield emitter.
 
 The Quantum drive (28 t) is a Corona drive's coil and a cryostat for its core.
+The Thermal reactor (18 t) has no core and no shielding, but absorber panels, a heat
+engine and its cold side: a little under a fission reactor (20 t). The Induction core
+(21 t) is superconducting pickup coils and their cryostat. The Gravity reactor (32 t)
+is heavy masses on long lever arms: its weight is what makes its power.
 
 Derived performance:
 
@@ -334,6 +341,21 @@ it. A system's effect is its level (engines: sublight speed and warp factor;
 shields: recharge rate; sensors: contact range and LONGSCAN radius; weapons:
 rate of fire; cooling: radiator capacity; RCS: turn rate above the 25 °/s
 base).
+
+### Reactors without fuel
+
+`harvest.py`. Output = rated × gain (+10 % a level of Output), never under a quarter
+of the rated output, whatever its damage.
+
+| Reactor | Gain | ×1 | Best |
+|---|---|---|---|
+| Thermal | √(starlight / Earth's), so 1 / distance | Earth | ×5, inside a star's heat; about ×3 where the autopilot stops |
+| Induction | the strongest of: a magnetar (×4 within 60 ls, falling as its flares do), a gas giant (×1.5 to 3.5 radii), a rocky planet of 3,000 km radius or more (×0.5 likewise), both falling with distance^1.5; inside a nebula ×1 | a nebula | ×4 |
+| Gravity | √(pull in m/s²) | 1 m/s², about Earth's high orbit | ×5 |
+
+A docked ship's make their rated output at least. The shipyard and the "power
+short" warning count the quarter only. They carry what load they can before a
+fusion reactor burns gas. Stations fit them too.
 
 ### Reactor gas
 

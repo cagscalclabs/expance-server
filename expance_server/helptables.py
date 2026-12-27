@@ -12,7 +12,7 @@ from html import escape
 from . import ships as SH
 from .clock import seconds
 from .ships import ALLOYS, FRAMES, ITEMS, MUNITIONS, PARTS, SECTION_NAMES, TEMPLATES, ItemCat
-from .tech import (AIM_MAX, SHIELD_PARTS, Amplifier, EFFICIENCY_RANGE, STATS, ArmorPlate, AutoRepair, Bridge, Capacitor, Drive, Emitter, Fabricator, Family, Generator, Hold,
+from .tech import (AIM_MAX, SHIELD_PARTS, Amplifier, EFFICIENCY_RANGE, STATS, ArmorPlate, AutoRepair, Bridge, Capacitor, Collector, Drive, Emitter, Fabricator, Family, Generator, Hold,
                    Launcher, Radiator, Rcs, Sensor, Shield, StatId, upgrade_cost)
 
 DAMAGE_KIND = {Family.LASER: "Thermal", Family.PLASMA: "Thermal 70 % + explosive 30 %, heats the section",
@@ -55,6 +55,10 @@ def effect(p: SH.Part) -> str:
     t = p.tech
     if isinstance(t, Bridge):
         return "Command and life support. Lose it and the ship is lost."
+    if isinstance(t, Collector):
+        return (f"Makes {num(t.trickle)} to {num(t.output * t.most)} PU/s, by how much "
+                f"{ {'electric': 'electricity'}.get(t.source, t.source)} there is around it; see "
+                '<a href="#flying-harvest">Reactors without fuel</a>.')
     if isinstance(t, Generator):
         return f"Makes {num(t.output)} PU/s."
     if isinstance(t, Drive):

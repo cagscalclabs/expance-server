@@ -58,6 +58,7 @@
             <li><a href="#flying-dock">Docking and orbit</a></li>
             <li><a href="#flying-power">Power</a></li>
             <li><a href="#flying-gas">Reactor gas</a></li>
+            <li><a href="#flying-harvest">Reactors without fuel</a></li>
             <li><a href="#flying-space">Gravity, heat and rocks</a></li>
           </ol></li>
         <li><a href="#map">4. The map</a>
@@ -285,6 +286,15 @@
           <li>The reactor's <strong>Efficiency</strong> upgrade makes gas last longer and gets more out of the radiation.</li>
           <li>Docked or signed off, you burn nothing.</li>
         </ul>
+
+        <h3 id="flying-harvest">Reactors without fuel</h3>
+        <p>Three reactors live off what is around them, on a ship or on a starbase. In the right place they beat a fusion reactor and burn nothing. In open space they make a quarter of their rated power, and no more.</p>
+        <ul>
+          <li><strong>Thermal reactor:</strong> starlight. 8 PU/s by Earth, 21 by Mercury, about 25 where the autopilot stops by the Sun, and up to 40 closer in, where the heat burns your ship. By Jupiter it is down to 2. Every shipyard sells it.</li>
+          <li><strong>Induction core</strong> (ring 2): electric and magnetic fields. Up to 48 PU/s by a magnetar, 18 in orbit of a gas giant, 12 inside a nebula, 6 by Earth, Venus or Mars, and 3 in open space.</li>
+          <li><strong>Gravity reactor</strong> (ring 4): the pull of whatever is near. About 15 PU/s in Earth orbit, 24 by Jupiter, up to 70 close to a star or a black hole, and 3.5 in open space.</li>
+        </ul>
+        <p>The shipyard counts only what they make in open space, so it may call your ship short of power. The reactor's own page (<kbd>stat</kbd>) shows what it makes where you are. Docked, it makes its rated power at least. They run beside other reactors: what they make, a fusion reactor need not, which saves gas. For long trips, carry a fission or fusion reactor too.</p>
         <h3 id="flying-space">Gravity, heat and rocks</h3>
         <p>The planets go round the Sun and the moons round their planets, at their real speeds. When the server restarts each night they are a day further on. A ship near a planet travels with it, so a ship parked by Earth stays by Earth and speeds there are measured against Earth. Stations stay put beside their planet.</p>
         <ul>
@@ -568,7 +578,7 @@
 
         <h3 id="beyond">Beyond Home</h3>
         <p>Every ring outward is harder. Home gets harder as you leave its centre; everywhere else it is the other way round, and the centre is the worst of it. Your sensors know nothing of a sector until you enter it. From then on it stays on your charts. If what they find there is well beyond your ship, they say so: <em>Sensors indicate hostiles that outmatch you.</em></p>
-        <p>Some things are first sold further out: Auto-repair in ring 1, the quantum drive in ring 3, Advanced training in rings 3 and 6, electrum plates in ring 6. Dock there once, or finish a starbase there, and from then on every station anywhere sells them to you.</p>
+        <p>Some things are first sold further out: Auto-repair in ring 1, the induction core in ring 2, the quantum drive in ring 3, the gravity reactor in ring 4, Advanced training in rings 3 and 6, electrum plates in ring 6. Dock there once, or finish a starbase there, and from then on every station anywhere sells them to you.</p>
         <p>In the dark between two sectors you may pass a stray planet, a comet, an asteroid or even a black hole.</p>
 
         <h3 id="ghost">Ghosts</h3>
@@ -610,7 +620,7 @@
           <li><strong>Build it:</strong> the site needs 250 steel plates. Bring them in your hold and deliver them from within 20 km (<kbd>y=</kbd> again). With the last plate it is finished 30 minutes later, with a fission reactor. Until then it is not on the chart, the waypoint list or the World Map. To find it again, look for its green mark in the view, or press <kbd>y=</kbd> in space and pick "Fly to" for the autopilot.</li>
           <li><strong>Who docks:</strong> you and the members you add on the Station tab. Docked, your station has Vault, Refit and Station tabs (members see no Vault: it opens only at Waypoints and stations of your own), and a Buy tab once you have reached ring 6.</li>
           <li><strong>The pool:</strong> a station has its own credits. You and your members give credits and steel; slots, modules and upgrades are paid from the pool.</li>
-          <li><strong>Modules:</strong> 4 slots to start, up to 12 bought. Fit generators, shields, any ship weapon, sensors, capacitors, radiators, armor, cargo holds and fusion drives, for credits and steel. "Add a module" is the last row of the Station tab. <kbd>stat</kbd> on a module opens its page, with its health, its upgrades (each stat up to level 10) and the better alloys it can be rebuilt in. All its power comes from its generators, so it must keep at least one; the first is free and they need no gas.</li>
+          <li><strong>Modules:</strong> 4 slots to start, up to 12 bought. Fit generators, shields, any ship weapon, sensors, capacitors, radiators, armor, cargo holds and fusion drives, for credits and steel. "Add a module" is the last row of the Station tab. <kbd>stat</kbd> on a module opens its page, with its health, its upgrades (each stat up to level 10) and the better alloys it can be rebuilt in. All its power comes from its generators, so it must keep at least one; the first is free and they need no gas. To change it for another kind, even with every slot full, press <kbd>stat</kbd> on it and pick one under "Replace with": you pay for the new one and get half back for the old one and its upgrades. <a href="#flying-harvest">Reactors without fuel</a> suit a station by a star, a magnetar, a gas giant or a black hole.</li>
           <li><strong>Built heavier:</strong> its shields hold and recharge 1.5 times what they do on a ship, and its armor plates are worth 1.5 times as much. If you have unlocked the Advanced shields or the Advanced emitter, you can fit those too.</li>
           <li><strong>Advanced starbases</strong> costs 100,000 of your own credits, on the Refit tab of any station once you have docked 4 rings out from Home. It raises the 1.5 to 1.75 for weapons, shields and armor plates, and lets you open two more slots (14). It is for good, and counts for every station you own, now or later.</li>
           <li><strong>Its weapons</strong> do 1.5 times the damage they do on a ship, and turn all round onto whoever attacks it. Launchers load from the station's inventory, so set a daily supply. A torpedo tube launches everything it holds at once, then reloads. The solar pulse needs its blueprint, and is strongest near a star.</li>

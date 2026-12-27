@@ -1388,3 +1388,44 @@ def test_each_of_several_stations_moves_by_itself(world, clock):
     assert "S1" in press(own[1]).note and not any(st.moving for st in own)      # another's row: asked again
     press(own[1])
     assert [st.moving for st in own] == [False, True, False] and (own[1].sx, own[1].sy) == (x + 4, y)
+
+
+def test_the_only_generator_is_replaced_in_its_slot_on_a_full_station(world, clock):
+    pid, s, st = owned_station(world, clock, credits=1_049)
+    st.modules[0][1] = {}
+    st.modules += [[int(PartId.ARMOR), {}, 0] for _ in range(st.slots - 1)]
+    st.steel = 60
+
+    def swap(name):
+        open_station(world, pid, 2)
+        page(world, pid, "Fission")
+        return key(world, pid, PanelId.STATION, PanelKey.ENTER, row_of(world, pid, name), 2)
+    assert swap("Fusion reactor").note == "!The pool needs 1 more cr."
+    assert st.modules[0][0] == PartId.FISSION and st.steel == 60
+    st.credits = 1_050                                       # 1,500 less 450 for the old one
+    st.steel = 49
+    assert "1 more steel" in swap("Fusion reactor").note and st.credits == 1_050
+    st.steel = 60
+    p = swap("Fusion reactor")
+    assert not p.note.startswith("!") and len(p.note) <= 60, p.note
+    assert st.modules[0][0] == PartId.FUSION_REACTOR and len(st.modules) == st.slots
+    assert (st.credits, st.steel) == (0, 10)
+    cells = [r.cells for r in PN._rows(world, pid)]          # still on its page, now the new one's
+    assert any(c.startswith("Fission reactor") for c in cells) and max(map(len, cells)) <= P.PANEL_CELL
+    world.step()
+    assert world.ships[st.ship].gen == pytest.approx(20.0)
+
+
+def test_only_generators_are_replaced_and_only_by_the_owner(world, clock):
+    pid, s, st = owned_station(world, clock, credits=50_000)
+    st.steel = 500
+    st.modules.append([int(PartId.ARMOR), {}, 0])
+    for k, part in ((1, PartId.FISSION), (0, PartId.LASER), (0, PartId.FISSION)):
+        with pytest.raises(SN.StationError):
+            st.replace_generator(k, part)
+    assert (st.credits, st.steel) == (50_000, 500)
+    open_station(world, pid, 2)
+    page(world, pid, "Fission")
+    assert any(r.act[:1] == ("swap",) for r in PN._rows(world, pid))
+    st.owner = "somebody"
+    assert not any(r.act[:1] == ("swap",) for r in PN._rows_module(world, pid, s, st, 0))

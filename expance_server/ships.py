@@ -25,7 +25,8 @@ from enum import IntEnum
 
 from . import actions as A
 from .clock import fticks, ticks
-from .tech import (ENERGY_PARTS, SHIELD_PARTS, WARP_TOP, Amplifier, ArmorPlate, AutoRepair, Bridge, Capacitor, Cloak, Drive, Emitter, Fabricator, Family, Fit, Generator, Hold,
+from .tech import (ENERGY_PARTS, FIELD, HEAT, PULL, SHIELD_PARTS, WARP_TOP, Amplifier, ArmorPlate, AutoRepair, Bridge, Capacitor,
+                   Cloak, Collector, Drive, Emitter, Fabricator, Family, Fit, Generator, Hold,
                    Interposer, Launcher, Munition, Radiator, Rcs, Sensor, Shield, StatId, STATS, Tech,
                    level_limit, ship_warp)
 
@@ -126,6 +127,9 @@ class PartId(IntEnum):
     ADVANCED_SHIELDS = 33    # these two from the heavy ships' blueprints (HullFrame.blueprint)
     ADVANCED_EMITTER = 34
     QUANTUM_DRIVE = 35   # sold from ring 3 outward (OUTER_PARTS)
+    THERMAL_REACTOR = 36     # these three live off what is around them (harvest.py)
+    INDUCTION_CORE = 37   # sold from ring 2 outward (OUTER_PARTS)
+    GRAVITY_REACTOR = 38     # sold from ring 4 outward (OUTER_PARTS)
 
 
 class ItemId(IntEnum):
@@ -176,6 +180,16 @@ PARTS: dict[int, Part] = {p.id: p for p in (
          "12 PU/s. Needs no gas.", Generator(12.0)),
     Part(P_.FUSION_REACTOR, "Fusion reactor", "FUSN", Cat.POWER, 1500, 25, 20.0, ALL, 30,
          "20 PU/s. Burns gas.", Generator(20.0, 7.0)),
+    # reactors without fuel (harvest.py); `power` is what they make at x1. No core and no
+    # shielding, but absorber panels, a heat engine and its cold side: under a fission reactor (20 t)
+    Part(P_.THERMAL_REACTOR, "Thermal reactor", "THRM", Cat.POWER, 1200, 18, 8.0, ALL, 26,
+         "8 PU/s by Earth, 25 by a star.", Collector(8.0, source=HEAT)),
+    # superconducting pickup coils round the frame and their cryostat: near a fission reactor
+    Part(P_.INDUCTION_CORE, "Induction core", "INDC", Cat.POWER, 4000, 21, 12.0, ALL, 28,
+         "Magnetars, gas giants, nebulae", Collector(12.0, source=FIELD, most=4.0)),
+    # heavy masses on long lever arms, worked by the pull: it is weight that makes its power
+    Part(P_.GRAVITY_REACTOR, "Gravity reactor", "GRAV", Cat.POWER, 9000, 32, 14.0, ALL, 34,
+         "Strong by planets, black holes", Collector(14.0, source=PULL)),
     Part(P_.ION_DRIVE, "Ion drive", "ION", Cat.ENGINE, 600, 14, -4.0, mask(Section.AFT),
          25, "0.1c sublight, no warp.", Drive(3.0e6, 0.1, 0.0)),
     Part(P_.FUSION_DRIVE, "Fusion drive", "FDRV", Cat.ENGINE, 1200, 18, -8.0,
@@ -305,7 +319,8 @@ BASE_PARTS = frozenset({PartId.FABRICATOR})     # only starbases fit them (stati
 
 # parts only sold to pilots who have docked this many rings out (PlayerState.reach); from then
 # on every station sells them (session.handle_design)
-OUTER_PARTS = {PartId.AUTO_REPAIR: 1, PartId.QUANTUM_DRIVE: 3}
+OUTER_PARTS = {PartId.AUTO_REPAIR: 1, PartId.INDUCTION_CORE: 2, PartId.QUANTUM_DRIVE: 3,
+               PartId.GRAVITY_REACTOR: 4}
 
 
 def sold_further_out(old: Design | None, new: Design, ring: int) -> int | None:
@@ -359,6 +374,7 @@ SHIELDS: dict[int, Shield] = {p.id: p.tech for p in PARTS.values()
                               if isinstance(p.tech, Shield)}
 ENGINES: dict[int, Drive] = {p.id: p.tech for p in PARTS.values() if isinstance(p.tech, Drive)}
 GENERATORS = tuple(p.id for p in PARTS.values() if isinstance(p.tech, Generator))
+COLLECTORS = tuple(p.id for p in PARTS.values() if isinstance(p.tech, Collector))
 WEAPON_PARTS = tuple(EMITTERS) + tuple(LAUNCHERS)
 # what each launcher loads until the pilot picks otherwise
 AMMO: dict[int, int] = {pid: munitions_for(t.family)[0] for pid, t in LAUNCHERS.items()}

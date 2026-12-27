@@ -27,7 +27,7 @@ from . import vec as V
 from .galaxy import SECTOR_M, VOID
 from .physics import GAS_GIANT_R
 from .protocol import BodyKind
-from .ships import ITEMS, PARTS, ItemId, PartId, cargo_kg
+from .ships import COLLECTORS, ITEMS, PARTS, ItemId, PartId, cargo_kg
 
 if TYPE_CHECKING:                                   # pragma: no cover
     from .sim import Ship, Sim
@@ -281,6 +281,7 @@ def short_for(sim: Sim, s: Ship, sx: int, sy: int, pos: V.Vec) -> bool:
         speed, draw = 2.0 ** w * C, drive * WARP_DRAW_FACTOR * 2.0 ** (w - max(1.0, sim.warp_rating(s)))
     else:
         speed, draw = sim.sublight_cap(s), drive
+    fission += sum(m.tech.trickle for p in COLLECTORS for m in s.hull.working(p))     # (on the way: no more)
     if speed <= 0:
         return False
     fusion = [m.tech for m in s.hull.working(PartId.FUSION_REACTOR)]

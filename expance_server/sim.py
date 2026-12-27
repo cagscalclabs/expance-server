@@ -73,6 +73,7 @@ from . import fabricator as FB
 from . import guide as GD
 from . import treaty as TY
 from . import gas as GA
+from . import harvest as HV
 from . import glow as GL
 from . import qi as QI
 from . import magnetar as MG
@@ -85,7 +86,7 @@ from . import intel as IN
 from . import temper as TE
 from . import wake as WK
 from .news import News, lines
-from .tech import AIM_MAX, SHIELD_PARTS, WARP_TOP, Emitter, Launcher, Munition, ship_warp
+from .tech import AIM_MAX, SHIELD_PARTS, WARP_TOP, Collector, Emitter, Launcher, Munition, ship_warp
 from .store import POINTS, SharedBook
 from .ships import (ALLOYS, AMMO, BLUEPRINT_PAY, PERSONAL, EMITTERS, LASERS, LAUNCHERS, MUNITIONS, SHIELDS, WEAPON_PARTS,
                     C, ENGINES, FRAMES, GENERATORS, ITEMS, PARTS, POD_RELOAD_TICKS,
@@ -513,6 +514,7 @@ class Ship:
     ratio: float = 1.0     # supply / demand when the capacitor is empty
     blackout: bool = False  # out of power: everything dead until the capacitor is at 25 %
     gen: float = 0.0       # PU/s produced this tick
+    gen_full: float = 0.0  # PU/s its reactors would make here undamaged, all running
     cargo: dict[int, int] = field(default_factory=dict)   # item id -> count (players:
     #                        the PlayerState's dict, so it persists)
     controls: int = 0
@@ -3314,13 +3316,19 @@ class Sim:
         if h.amplify():                           # an amplifier lost, or back
             self.rearm(s)
         st = h.stats
-        gen = fusion = economy = 0.0
+        gen = fusion = economy = full = 0.0
         dry = GA.dry(s)
         for pid in GENERATORS:
             for m in h.by_part.get(pid, ()):
+                works = GEN_FLOOR + (1.0 - GEN_FLOOR) * m.health
+                if isinstance(m.tech, Collector):              # what there is here to draw on
+                    best = HV.output(self, s, m.tech)
+                    out = max(m.tech.trickle, best * works)
+                else:
+                    best = m.tech.output
+                    out = (m.tech.dry_output if dry else best) * works
+                full += best
                 if m.online and h.sections[m.section].heat < GENERATOR_SCRAM_HEAT:
-                    out = (m.tech.dry_output if dry else m.tech.output) \
-                        * (GEN_FLOOR + (1.0 - GEN_FLOOR) * m.health)
                     gen += out
                     if m.tech.radiation:
                         fusion += out
@@ -3391,10 +3399,10 @@ class Sim:
                 w.salvo = 0
             self.send(s.id, P.Msg(Channel.ALERT, "Power failure: all systems down until the "
                                                   f"capacitor is back at {BLACKOUT_RESTART:.0%}."))
-        s.gen, s.req, s.ratio = gen, req, ratio
+        s.gen, s.gen_full, s.req, s.ratio = gen, full, req, ratio
         if s.gas is not None:
             # what the reactors really made: the load and the capacitor's
-            # share; the fission ones carry what they can of it
+            # share; those that need no gas carry what they can of it
             served = req[System.LIFE] if s.blackout else demand
             made = min(gen, max(0.0, served + (s.capacitor - charge) / self.dt))
             made = max(0.0, made - (gen - fusion)) if fusion and not dry and s.docked is None else 0.0
@@ -3630,7 +3638,7 @@ class Sim:
         systems = [P.SystemPower(i, s.levels[i], tenths(s.req[i]),
                                  pct(s.ratio, 1.0) if s.req[i] > 0 else 100)
                    for i in range(NSYS)]
-        return P.Power(tenths(s.gen), tenths(st.gen), tenths(sum(s.req)),
+        return P.Power(tenths(s.gen), tenths(s.gen_full or st.gen), tenths(sum(s.req)),
                        tenths(s.capacitor), tenths(st.capacitor), systems, *GA.report(s))
 
     # ---------------------------------------------------------- rendering

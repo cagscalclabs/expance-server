@@ -213,6 +213,11 @@ continuously (engines in proportion to speed, plus shields, sensors, weapons
 standby, radiators, RCS and life support), and lasers take a lump from the
 capacitor per shot. A capacitor buffers the difference.
 
+Three reactors burn nothing and live off what is around the ship or station: starlight
+(Thermal, in every shipyard), electric and magnetic fields (Induction core, ring 2) and
+gravity (Gravity reactor, ring 4). Each beats a fusion reactor in its own places and makes
+a quarter of its rating in open space (`harvest.py`; numbers in SHIPS.md).
+
 - [trace] opens the **power screen**: one row per system with its level
   (0–10, [+]/[−]), draw and supply. Lowering a level sheds load (and
   capability). [÷] is all stop here too.
@@ -651,8 +656,8 @@ of it are saved with the pilot (`Errand.to_json`).
 
 ## What a ring opens
 
-Some things are first sold a way out: Auto-repair (ring 1), the Quantum drive
-(ring 3), Advanced training I and II (rings 3 and 6), Advanced starbases (ring 4)
+Some things are first sold a way out: Auto-repair (ring 1), the Induction core
+(ring 2), the Quantum drive (ring 3), the Gravity reactor (ring 4), Advanced training I and II (rings 3 and 6), Advanced starbases (ring 4)
 and electrum plate (ring 6). A pilot gets them by docking at any
 station in that ring once, or by owning a finished starbase there. From then on
 **every** station sells them to that pilot, in every ring (`advanced.reached`,
@@ -717,7 +722,8 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
   steel. Every upgradeable stat of a module takes **10 levels** (the part's
   factor per level, the same as on a ship; each level costs 35 % of the
   part's price × the level). A station needs a generator: the last one
-  cannot be detached.
+  cannot be detached, but its owner can replace it with another kind in the
+  same slot, on its page ("Replace with").
 - **Its weapons** do 1.5 times their damage aboard a ship (`STATION_MIGHT`), and its
   shields (pool and recharge) and armor plates are worth 1.5 times as much
   (`STATION_WARD`; not the Time-shifters' bases, which have their own strength).

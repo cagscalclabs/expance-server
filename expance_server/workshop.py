@@ -45,6 +45,7 @@ from .ships import (ALLOYS, ARMOR_PER_PLATE, FRAMES, ITEMS, MUNITIONS, NSECT, PA
                     REPAIR_SHARE, SECTION_NAMES, ItemId, PartId, build_plates, hull_plates,
                     munitions_for, resist, slot_plates)
 from . import advanced as AD
+from . import harvest as HV
 from .tech import (ADVANCED_RANKS, LEVELS_PER_RANK, POINT_STATS, STATS, Launcher, max_level,
                    upgrade_seconds)
 
@@ -663,7 +664,7 @@ def part_msg(sim: Sim, pid: int, op: int, section: int, slot: int, arg: int) -> 
         health = m.health if m is not None else 1.0
         hp, max_hp = (round(m.hp), round(m.max_hp)) if m is not None else (0, 0)
     lines = [("Mass", f"{part.mass} t"),
-             ("Power", f"{part.power:+.1f} PU/s" if part.power else "none")] + tech.lines()
+             ("Power", f"{part.power:+.1f} PU/s" if part.power else "none")] + tech.lines() + HV.now(sim, s, tech)
     if m is not None:
         emp = f"offline {m.scrambled:.0f} s" if m.alive and not m.online else \
             f"{m.holds:.0f}, takes {resist(alloy, 'electric'):.0%}"

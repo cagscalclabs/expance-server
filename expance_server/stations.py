@@ -59,7 +59,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .clock import TICK_RATE
-from .ships import (ALLOYS, FRAMES, ITEMS, LAUNCHERS, MUNITIONS, PARTS, SELL_RATE, WEAPON_PARTS, Alloy,
+from .ships import (ALLOYS, COLLECTORS, FRAMES, ITEMS, LAUNCHERS, MUNITIONS, PARTS, SELL_RATE, WEAPON_PARTS, Alloy,
                     Design, FrameId, GENERATORS, ItemCat, ItemId, PartId, build_plates)
 from . import advanced as AD
 from . import cloak as CL
@@ -150,7 +150,7 @@ MAX_NOTICES = 6               # kept a pilot while they are away
 # what a station may fit: every ship weapon, and fusion drives (to hold it against
 # a strong pull; it does not travel); the bridge (control hub) is built in. Blueprint parts only for a pilot
 # who may build them (panel.py)
-STATION_PARTS = (PartId.FISSION, PartId.FUSION_REACTOR, PartId.LIGHT_SHIELD, PartId.SHIELD,
+STATION_PARTS = (PartId.FISSION, PartId.FUSION_REACTOR, *COLLECTORS, PartId.LIGHT_SHIELD, PartId.SHIELD,
                  PartId.HEAVY_SHIELD, *WEAPON_PARTS, PartId.FUSION_DRIVE, PartId.SENSOR, PartId.CAPACITOR,
                  PartId.RADIATOR, PartId.ARMOR, PartId.CARGO_HOLD, PartId.FABRICATOR,
                  PartId.ADVANCED_SHIELDS, PartId.ADVANCED_EMITTER)
@@ -317,13 +317,29 @@ class Station:
             self.fabs.append(FB.blank())
         return f"Fitted a {PARTS[part].name.lower()}: {cr:,} cr, {st} steel."
 
-    def detach(self, k: int) -> str:
+    def refund(self, k: int) -> int:
+        """cr back for taking module k off, its upgrades with it."""
         part, levels, *_ = self._module(k)
-        if part in GENERATORS and self.generators() <= 1:
-            raise StationError("A station needs a generator.")
-        back = int(PARTS[part].cost * DETACH_REFUND) + sum(
+        return int(PARTS[part].cost * DETACH_REFUND) + sum(
             int(upgrade_cost(PARTS[part].cost, n) * DOWNGRADE_REFUND)
             for lvl in levels.values() for n in range(1, lvl + 1))
+
+    def replace_generator(self, k: int, part: int) -> str:
+        """Another generator in the slot of module k, in one go: the last one can't
+        be detached, and a full station has no slot to fit the new one in first."""
+        old = self._module(k)[0]
+        if old not in GENERATORS or part not in GENERATORS or part not in STATION_PARTS or part == old:
+            raise StationError("Only a generator, for another kind.")
+        (cr, steel), back = module_price(part), self.refund(k)
+        self._charge(cr - back, steel)               # (what the old one gives goes toward it)
+        self.modules[k] = [int(part), {}, Alloy.STEEL]
+        return f"{PARTS[part].name} in: {cr:,} cr, {steel} steel, {back:,} cr back."
+
+    def detach(self, k: int) -> str:
+        part, _levels, *_ = self._module(k)
+        if part in GENERATORS and self.generators() <= 1:
+            raise StationError("A station needs a generator.")
+        back = self.refund(k)
         if part == PartId.FABRICATOR:
             del self.fabs[self.fab_index(k)]
         del self.modules[k]

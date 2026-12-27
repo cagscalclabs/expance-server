@@ -302,6 +302,30 @@ class Generator(Tech):
         return rows
 
 
+HEAT, FIELD, PULL = "starlight", "electric", "gravity"     # what a Collector lives off (harvest.py)
+
+
+@dataclass(frozen=True)
+class Collector(Generator):
+    """A reactor that needs no fuel, but something around it to draw on: `output`
+    is what it makes at x1 (harvest.gain)."""
+    source: str = HEAT
+    most: float = 5.0                   # x its output, at best
+    least: float = 0.25                 # x its output in open space
+
+    @property
+    def trickle(self) -> float:
+        """PU/s it makes anywhere."""
+        return self.least * self.output
+
+    def contribute(self, st, fit):
+        st.gen += self.trickle          # (all a design can count on)
+
+    def lines(self):
+        return [("Rated", f"{self.output:.1f} PU/s"), ("Feeds on", self.source),
+                ("Range", f"{self.trickle:.1f}-{self.output * self.most:.0f} PU/s")]
+
+
 @dataclass(frozen=True)
 class Drive(Tech):
     thrust: float                       # N
@@ -659,7 +683,7 @@ def aimed(t, k: float):
     return dataclasses.replace(t, full=t.full * k, range=t.range * k)
 
 
-__all__ = ["Amplifier", "ENERGY_PARTS", "SHIELD_PARTS", "WARP_TOP", "ArmorPlate", "AutoRepair", "AIM_MAX", "aimed", "Bridge", "Capacitor", "Cloak", "POINT_STATS", "Drive", "ENERGY_FAMILIES", "Emitter",
+__all__ = ["Amplifier", "ENERGY_PARTS", "SHIELD_PARTS", "WARP_TOP", "ArmorPlate", "AutoRepair", "AIM_MAX", "aimed", "Bridge", "Capacitor", "Cloak", "Collector", "FIELD", "HEAT", "PULL", "POINT_STATS", "Drive", "ENERGY_FAMILIES", "Emitter",
            "FAMILY_NAMES", "Fabricator", "Family", "Fit", "Generator", "Hold", "Interposer", "Launcher", "Munition",
            "PROJECTILE_FAMILIES", "Radiator", "Rcs", "STATS", "Sensor", "Shield", "StatId",
            "StatSpec", "Tech", "Mount", "boosted", "upgrade_cost", "upgrade_seconds", "max_level",
