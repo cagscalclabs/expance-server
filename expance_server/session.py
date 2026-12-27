@@ -12,6 +12,7 @@ from . import chat as CH
 from . import webchat as WC
 from . import commands as CMD
 from . import endgame as EG
+from . import fleet as FL
 from . import reality as RL
 from .clock import TICK_RATE, ticks
 from . import protocol as P
@@ -42,7 +43,7 @@ STATION_SAVE_TICKS = ticks(30)  # player stations (stations.json): their damage,
 log = logging.getLogger("expance.session")
 
 # callsigns nobody can have: who the server and the Time-shifters speak as
-RESERVED_NAMES = {x.upper() for x in (CMD.SERVER_NAME, EG.SHIFTER, EG.SHIFTERS)}
+RESERVED_NAMES = {x.upper() for x in (CMD.SERVER_NAME, EG.SHIFTER, EG.SHIFTERS, *(k.name for k in FL.CLASSES))}
 
 IDLE_TIMEOUT = 10.0          # seconds without a complete frame before drop
 HANDSHAKE_TIMEOUT = 10.0     # seconds from connect to a successful HELLO
@@ -1172,6 +1173,8 @@ class GameServer:
         """Player stations (stations.py): their damage and place, and any change;
         and the chat."""
         self.chat_feed.save()
+        if self.endgame.phase == EG.OPEN:
+            self.endgame.checkpoint()
         if self.stations.path is None:
             return
         if self.sim.station_ships:

@@ -1016,9 +1016,15 @@ CUSTODIAN_DESIGN = _armed(dataclasses.replace(
     hull_alloy=Alloy.DURASTEEL), 3).with_level(Section.DORSAL, 2, StatId.REPAIR, 3)
 SENTINEL_DESIGN = _d(FrameId.VEX_RAIDER, (P.BEAM_LASER, P.LASER), (P.FUSION_DRIVE, P.RADIATOR),
                      (P.SHIELD,), (P.RCS,), (P.BRIDGE,), (P.FUSION_REACTOR,))
-# the Time-shifters' ship (endgame.py): its tube holds temporal charges
-SHIFTER_DESIGN = _d(FrameId.VEX_RAIDER, (P.DISRUPTOR, P.TORPEDO_TUBE), (P.FUSION_DRIVE, P.RADIATOR),
+# the Time-shifters' ships (fleet.py), guns fore; their tubes hold temporal charges
+FLICKER_DESIGN = _d(FrameId.VEX_RAIDER, (P.DISRUPTOR, P.LASER), (P.FUSION_DRIVE, P.FUSION_DRIVE),
                     (P.SHIELD,), (P.RCS,), (P.BRIDGE,), (P.FUSION_REACTOR,))
+PARADOX_DESIGN = _d(FrameId.VEX_CHAMPION, (P.DISRUPTOR, P.PLASMA_CANNON, P.DISRUPTOR, P.TORPEDO_TUBE),
+                    (P.FUSION_DRIVE, P.FUSION_DRIVE, P.RADIATOR), (P.SHIELD, P.RADIATOR), (P.SHIELD, P.CAPACITOR),
+                    (P.BRIDGE, P.RCS, P.CAPACITOR), (P.FUSION_REACTOR, P.FUSION_REACTOR))
+MONOLITH_DESIGN = _d(FrameId.VEX_CHAMPION, (P.DISRUPTOR, P.TORPEDO_TUBE, P.HEAVY_SHIELD, P.ARMOR),
+                     (P.FUSION_DRIVE, P.FUSION_DRIVE, P.ARMOR), (P.HEAVY_SHIELD, P.ARMOR), (P.HEAVY_SHIELD, P.ARMOR),
+                     (P.BRIDGE, P.RADIATOR, P.AUTO_REPAIR), (P.FUSION_REACTOR, P.FUSION_REACTOR))
 # who attacks a station whose defenses are tested, in turn, and how many (drill.py): the starters, then two
 # corvettes with better guns, and those upgraded
 ATTACK_SHIPS = (

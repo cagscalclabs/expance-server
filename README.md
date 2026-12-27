@@ -42,6 +42,7 @@ expance_server/
   treaty.py     old enemies as allies: the stand-off, the hail, the bosses that fly along
   reality.py    the reset a month after the victory (old data in realities/)
   endgame.py    the invasion: countdown, ring 10, the Time-shifters' bases and raids (endgame.json)
+  fleet.py      ... what the Time-shifters can afford: credits, ships, repairs
   relic.py      the Relic's boss and its Sentinels
   magnetar.py   magnetar sectors: flares that knock modules offline, Magnars and their Dynamo
   qi.py         the QI Drive's jump

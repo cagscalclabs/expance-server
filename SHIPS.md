@@ -849,27 +849,43 @@ the invasion.
 after the Custodian's end. (Growing older never opens it.)
 
 - Each has a **base**, a pilots' station with every slot full (2 fusion reactors, 3
-  heavy shields, 3 disruptors, 2 plasma cannons, capacitor, sensors), hull × 1.5. It
+  heavy shields, 3 disruptors, 2 plasma cannons, capacitor, sensors), hull × 0.8, damage × 0.35. It
   has 200,000 cr, half of it for whoever breaks it.
-- They swarm any pilot in such a sector: 10 s after they come in, and 45 s after the
-  last of a swarm is gone. One ship comes for certain, and each further one with 60 %,
-  up to as many as they have bases. Each is a raider's hull × 3 with a disruptor and
-  **temporal charges** (below).
-- 12 h after the ring opens, and every 6–12 h from then on, as many go for a pilots'
-  station, which everybody hears 15 min before. They reach ring 6, and one ring
-  further in for each station they have taken; never Home. After an hour they give up.
-  A station that falls is theirs in 30 min unless the raiders there are destroyed: a
-  base more (hull × 1, 60,000 cr), so more ships each time.
+- **It is a war of resources** (`fleet.py`). Once a day each of their bases that stands,
+  one they took included, brings 10,000 cr: first for repairs, then for ships. They hold
+  at most a day and a half's income, in ships and credits together. What is destroyed is
+  gone until the next supply:
+
+  | Ship | Price | Hull × | Damage × | Speed × | Armed with | Breaks off below |
+  |---|---|---|---|---|---|---|
+  | **Flicker**, fast | 4,000 | 1.5 (raider) | 0.4 | 1.5 | disruptor, pulse laser | 60 % |
+  | **Paradox**, offense | 8,000 | 1.2 (champion) | 0.5 | 1 | 2 disruptors, plasma cannon, temporal charges (3) | 50 % |
+  | **Monolith**, tank | 10,000 | 2.2 (champion) | 0.4 | 0.7 | disruptor, temporal charges (2), 3 heavy shields, auto-repair | 40 % |
+
+- One hurt that much (keel, bridge or hull as a whole) stops shooting, runs, and is gone
+  20 s later. It needs up to 10 h in the yard and up to 40 % of its price.
+- Pilots in such a sector are swarmed by ships of the fleet: 10 s after they come in, and
+  45 s after the last of a swarm is gone, up to as many as they have bases, until none is left.
+- 12 h after the ring opens, and every 6–12 h from then on, 50 to 75 % of the ships that are
+  ready (2 to 6) go for a pilots' station, which everybody hears 15 min before. They reach
+  ring 6, and one ring further in for each station they have taken; never Home. After an
+  hour they give up. A station that falls is theirs in 30 min unless the raiders there
+  are destroyed: a base more (hull × 0.7, 60,000 cr), so more credits every day.
 - **Allies**: a pilot with a treaty (DESIGN.md, "The end of the map") has that sector's
   boss along, as strong as it is as a foe: Champion, Corona, Custodian, or that void
   sector's Umbra. One per treaty, and all of them fly. Enemies and bases shoot at them too.
 - With the first five bases gone the rest collapse and it is over: 3 combat points,
   once, to everyone who damaged one.
 
-Simulated with fully upgraded Corvettes (5 fights each), the wins: Custodian
-0 of 5 with 1 or 2 ships, 2 with 3, 4 with 4; a base with its swarm 0 of 5 with 1
-or 2 ships, 1 with 3, 4 with 5. A bare station falls to 3–5 raiders in 10–20 min,
-one built like a base only to 4 or 5.
+Simulated with fully upgraded Corvettes (5 fights each), the wins: Custodian 0 of 5
+with 1 or 2 ships, 2 with 3, 4 with 4. One against one: a Flicker 3 of 5, a Paradox 2, a
+Monolith 1. Three against two Flickers, a Paradox and a Monolith: 4. A raid with
+nobody there: a bare station falls 5 of 5, a middling one (2 shields, 3 guns) 2, one built
+like a base 0; with two pilots there the middling one always held. A base with no ships left
+to guard it: 0 with 3 or 4, 5 with 5 (4 Heavy Corvettes: 4 of 5); with its whole fleet, 0 with 5.
+Three days of raids: undefended, 1 to 4 of 7 stations fall and the fleet stays at its
+most; with 3 or 4 pilots at every raid who also strike back once a day, none falls and the
+fleet shrinks to between 1 and 9 ships.
 
 **Ghosts** (`wake.py`) live in the space between two sectors, within 1,000 ls of
 the border. A ship that crosses it at warp, however fast, has a 25 % chance of

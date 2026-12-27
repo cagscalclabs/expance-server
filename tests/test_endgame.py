@@ -6,6 +6,7 @@ import math
 import pytest
 
 from expance_server import endgame as EG
+from expance_server import fleet as FL
 from expance_server import galaxy as G
 from expance_server import protocol as P
 from expance_server import qi as QI
@@ -172,7 +173,7 @@ def test_its_fall_begins_the_countdown_once(sim):
     assert " ".join(t for t in told if "destroyed the" not in t) == EG.FELL_TEXT
     assert all(len(t) <= 96 for t in told)
     assert sim.endgame.phase == EG.COUNTDOWN_ON and sim.endgame.at == sim.clock.t + 7 * 86400
-    assert [x["kind"] for x in sim.news.items] == ["boss", "invasion"]
+    assert [x["kind"] for x in sim.news.items] == ["boss", "invasion", "invasion"]
     at = sim.endgame.at
     sim.clock.t += 1000
     sim.endgame.relic_fell("Bee")
@@ -244,8 +245,8 @@ def test_whoever_enters_is_swarmed_and_again(sim):
     assert 1 <= len(ids) <= 5
     for i in ids:
         o = sim.ships[i]
-        assert o.name == EG.SHIFTER and s.id in o.hostile and sim.dist(o, s) < 20_000
-        assert [w.munition for w in o.weapons if w.munition] == [ItemId.TEMPORAL]
+        assert o.clan == EG.SHIFTER and o.name in {c.name for c in FL.CLASSES} and s.id in o.hostile and sim.dist(o, s) < 20_000
+        assert {w.munition for w in o.weapons if w.munition} <= {ItemId.TEMPORAL}
         sim._destroy(o, s.id)
     run(sim, 40)
     assert not sim.endgame.swarms[st.id].ids
@@ -291,10 +292,9 @@ def test_raiders_fight_a_station_with_nobody_there_and_take_it(sim):
     assert r["state"] == "coming" and r["name"] == "Haven"
     assert any("headed for Haven" in t for t in texts(sim.drain(s.id)))
     assert any("raided Haven" in t for t in sim.book.notices["ann"])
-    r["n"] = 5
     sim.clock.t += EG.WARNING
     run(sim, 1.1)
-    assert len(sim.endgame.raiders) == 5
+    assert 4 <= len(sim.endgame.raiders) <= 6 and len(r["ships"]) == len(sim.endgame.raiders)
     base = sim.ships[st.ship]
     run(sim, 150)
     assert base.hull.integrity < 1 or base.id not in sim.ships
@@ -346,7 +346,8 @@ def test_a_raid_goes_on_after_a_restart(tmp_path):
     run(sim, 1.1)
     clock.t += EG.WARNING
     run(sim, 1.1)
-    n = sim.endgame.raid["n"]
+    n = len(sim.endgame.raid["ships"])
+    sim.endgame.checkpoint()
     SN.save_hulls(sim)
     sim.book.save(True)
     sim = world(tmp_path, clock)

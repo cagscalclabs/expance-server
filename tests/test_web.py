@@ -184,8 +184,9 @@ def test_help_tables_come_from_the_game_data():
     assert "{{" not in page and "}}" not in page
     for p in SH.PARTS.values():
         assert p.name in page
+    from expance_server.helptables import SECRET
     for it in (i for i in SH.ITEMS.values() if i.price):
-        assert it.name in page
+        assert (it.name in page) == (it.id not in SECRET)
     pulse = SH.EMITTERS[SH.PartId.LASER]
     assert f"{pulse.damage:g} → {pulse.damage_far:g}" in page
     assert "Moon" in page and "Pluto" in page                  # the Vex posts

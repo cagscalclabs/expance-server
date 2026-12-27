@@ -70,7 +70,7 @@
       const li = el('li', x.yours ? 'yours' : x.kind === 'invasion' ? 'invasion-item' : '', box);
       el('time', '', li, `${day(x.t)} ${clock(x.t)}`);
       el('b', '', li, x.yours ? 'Your station' : KIND[x.kind] || 'News');
-      li.append(x.text);
+      el('span', '', li, x.text);
     }
     $('news-none').hidden = news.length > 0;
   }
@@ -151,7 +151,7 @@
       $('inv-title').textContent = `Invasion in ${left(e.opens)}`;
       $('inv-text').textContent = 'Something is coming from beyond the map. Prepare!';
     } else if (e.phase === 'open') {
-      $('inv-title').textContent = 'The invasion is on';
+      $('inv-title').textContent = e.supply ? `The invasion is on. Their next supply: ${left(e.supply)}` : 'The invasion is on';
       $('inv-text').textContent = 'You may find that former enemies may now share a common goal.';
     } else {
       $('inv-title').textContent = e.resets ? `New reality in ${left(e.resets)}` : 'Victory!';
@@ -159,7 +159,7 @@
         + (e.resets ? ' A white hole is forming at the center of the map. It will overwrite this reality with a new one.' : '');
     }
   }
-  setInterval(() => { if (!document.hidden && ['countdown', 'won'].includes(endgame.phase)) drawInvasion(); }, 1000);
+  setInterval(() => { if (!document.hidden && ['countdown', 'open', 'won'].includes(endgame.phase)) drawInvasion(); }, 1000);
 
   // ---- the feed
   function reset() {

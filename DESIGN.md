@@ -1059,10 +1059,13 @@ conventional boss. Its first defeat starts a countdown of 7 days, which every pi
 is told of (and again 3 days, 1 day and 1 hour before the end); then **ring 10**
 opens, under the running game, and with it the invasion of the **Time-shifters**:
 five sectors with a base in each, and raids on pilots' stations that grow with every
-station they take (SHIPS.md, "The Time-shifters"; `endgame.py`). When the five bases
+station they take (SHIPS.md, "The Time-shifters"; `endgame.py`). They fight with what
+they can pay for: a day's credits from each base buy the ships for the next raids
+and for the defense of their space (`fleet.py`), so every ship destroyed counts. When the five bases
 are destroyed the invasion is over. The state is in `endgame.json`. Pilots are not
-told how to win: announcements, the PDA and the website only hint, and the World Map
-leaves the bases out.
+told how to win: announcements, two tactical summaries and a daily report on the PDA, and
+the Missions screen's "The invasion" only hint. The World Map leaves the bases out, and
+the website says nothing of the invasion at all: it is to be found out in the game.
 
 **Treaties** (`treaty.py`) are how diplomacy points count here. While the invasion is
 on, whoever holds a sector (the Vex near their posts and the Sun, Shades in void space, Magnars at a magnetar,

@@ -34,6 +34,7 @@ main{flex:1;min-height:0;display:flex}.pane,#thread{flex:1;min-width:0;min-heigh
 .thread-head{display:flex;align-items:center;gap:16px;padding:10px 16px;border-bottom:1px solid var(--line)}.thread-head h2{margin:0;font-size:16px}
 .none{padding:18px 16px;margin:0;color:var(--muted)}
 .news li:not(.day){padding:11px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}.news b{display:block;font-size:13.5px;color:var(--ice)}.news time{font:11px var(--mono);color:var(--muted);float:right;margin-left:12px}
+.news span{white-space:pre-line}
 .news .invasion-item b,.news .yours b{color:#ffb3b3}
 .toast{position:fixed;left:50%;bottom:calc(76px + env(safe-area-inset-bottom));transform:translateX(-50%);margin:0;padding:9px 16px;background:#3a1218;border:1px solid #ff6b6b;max-width:min(90vw,480px);font-size:14px}.toast:empty{display:none}
 .tabs{display:flex;border-top:1px solid var(--line)}.tabs button{flex:1;background:none;border:0;border-top:2px solid transparent;padding:13px 4px;font-size:14px;color:var(--muted);cursor:pointer}.tabs [aria-selected=true]{color:#fff;border-color:var(--cyan)}

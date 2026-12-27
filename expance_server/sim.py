@@ -598,6 +598,9 @@ class Ship:
     #                         (tick its next check is due, this ship's sensors have it)
     rewinds: bool = False   # a base that turns back time (temporal.py)
     raid: int = 0           # HOSTILE: the station it is out to destroy (endgame.py)
+    craft: int = 0          # HOSTILE: which of the Time-shifters' fleet it is (fleet.Craft.id)
+    flee_at: int = 0        # ... and the tick it broke off, hurt
+    pace: float = 1.0       # HOSTILE: x how fast it flies in a fight
     drill: int = 0          # ... only to test it (drill.py)
     watch: int = 0          # a pilot's: the station's ship they watch being tested
     # treaties (treaty.py)
@@ -4055,7 +4058,7 @@ class Sim:
                 self.errands.fly(s)
             elif s.drill:
                 self.drills.fly(s)
-            elif s.raid:
+            elif s.raid or s.craft:
                 self.endgame.fly(s)          # whether a pilot is there or not
             elif s.ally:
                 self.treaties.fly(s)
@@ -4875,7 +4878,7 @@ class Sim:
         else:                                            # EXTEND
             want = v.ai_dir
             speed = VEX_EXTEND_SPEED
-        v.set_speed = speed * (TRAINING_SPEED if v.training else 1.0)
+        v.set_speed = speed * v.pace * (TRAINING_SPEED if v.training else 1.0)
         self._steer(v, want)
         if v.ai_t % ticks(1) == 0 and log.isEnabledFor(logging.DEBUG):
             log.debug("vex %d %s t=%d dist=%.0f speed=%.0f set=%.0f off=%.0f "

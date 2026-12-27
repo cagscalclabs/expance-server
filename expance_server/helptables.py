@@ -15,6 +15,7 @@ from .ships import ALLOYS, FRAMES, ITEMS, MUNITIONS, PARTS, SECTION_NAMES, TEMPL
 from .tech import (AIM_MAX, SHIELD_PARTS, Amplifier, EFFICIENCY_RANGE, STATS, ArmorPlate, AutoRepair, Bridge, Capacitor, Collector, Drive, Emitter, Fabricator, Family, Generator, Hold,
                    Launcher, Radiator, Rcs, Sensor, Shield, StatId, upgrade_cost)
 
+SECRET = {SH.ItemId.TEMPORAL}        # the end of the map is for pilots to find out in the game
 DAMAGE_KIND = {Family.LASER: "Thermal", Family.PLASMA: "Thermal 70 % + explosive 30 %, heats the section",
                Family.DISRUPTOR: "Kinetic, half passes shields, jolts modules",
                Family.SOLAR: "Heat 75 % + thermal 25 %, × the starlight",
@@ -141,7 +142,8 @@ def launchers() -> str:
         t = p.tech
         if not isinstance(t, Launcher):
             continue
-        rounds = ", ".join(ITEMS[m.item].name for m in MUNITIONS.values() if m.family == t.family)
+        rounds = ", ".join(ITEMS[m.item].name for m in MUNITIONS.values()
+                           if m.family == t.family and m.item not in SECRET)
         rows.append([f"<strong>{escape(p.name)}</strong>", escape(rounds), f"{t.mag} ({t.most} at most)" if t.most else str(t.mag),
                      f"{num(round(seconds(t.reload), 2))} s", f"{num(round(seconds(t.cooldown), 2))} s", _arc(t.arc)])
     return _table(["Launcher", "Fires", "Magazine", "Reload a round (from the hold)",
@@ -151,6 +153,8 @@ def launchers() -> str:
 def rounds() -> str:
     rows = []
     for m in MUNITIONS.values():
+        if m.item in SECRET:
+            continue
         it = ITEMS[m.item]
         guide = (f"homing, {num(m.turn)}°/s, locks at {km(m.lock_range)}" if m.guided
                  else "unguided")
@@ -224,7 +228,7 @@ CAT_NAMES = {ItemCat.MATERIALS: "Ship materials", ItemCat.MODULES: "Ship modules
 
 def items() -> str:
     rows = []
-    for it in sorted((i for i in ITEMS.values() if i.price), key=lambda i: (i.cat, i.price)):
+    for it in sorted((i for i in ITEMS.values() if i.price and i.id not in SECRET), key=lambda i: (i.cat, i.price)):
         price = cr(it.price) + ("" if it.stocked else f" (ring {SH.OUTER_ITEMS[it.id]})") \
             if it.stocked or it.id in SH.OUTER_ITEMS else "not sold"
         rows.append([f"<strong>{escape(it.name)}</strong>", CAT_NAMES[it.cat], price,

@@ -43,10 +43,12 @@ them acts on the row now at that index, which is the same kind of thing).
 """
 from __future__ import annotations
 
+import math
 import textwrap
 from dataclasses import dataclass, field
 
 from . import advanced as AD
+from . import endgame as EG
 from . import errands as ER
 from . import fabricator as FB
 from . import gas as GA
@@ -459,11 +461,43 @@ def _wrap(text: str) -> str:
     return "|".join(textwrap.wrap(text, 39)[:2])
 
 
+def _rows_invasion(sim) -> list[Row]:
+    """What Command knows of the invasion: enough to see how to fight it, not how to
+    end it (endgame.py)."""
+    end = sim.endgame
+    f, r, now = end.fleet, end.raid, end.clock()
+    head = [Row(HEAD, "The invasion")]
+    if end.phase == EG.COUNTDOWN_ON:
+        return head + [Row(WARN, f"Something is coming||in {end._left(end.at)}", ("intel",),
+                           "The outer rings will feel it first. Arm|your stations there, and fly together.")]
+    if end.phase == EG.WON:
+        return head + [Row(GOOD, f"Beaten. White hole||in {end._left(end.until)}" if end.until else "Beaten||",
+                           ("intel",))]
+    if end.phase != EG.OPEN:
+        return []
+    rows = head
+    if r is not None:
+        sx, sy = r["where"][:2]
+        when = f"in {max(1, math.ceil((r['at'] - now) / 60))} min" if r["state"] == "coming" else \
+            "under attack" if r["state"] == "fight" else "fallen"
+        rows.append(Row(WARN, f"Raid: {r['name'][:18]}||{when}", ("raid", sx, sy),
+                        f"Sector {sx},{sy}. [enter] sets a course.|" + (
+                            "Destroy its guard, or it is theirs." if r["state"] == "hold" else
+                            "Fight close to it: its guns help you.")))
+    rows += [Row(0, f"Their fleet||{f.strength()}", ("intel",),
+                 "It has an end. What you destroy is gone|until they are supplied again."),
+             Row(0, f"Destroyed since their last supply||{f.lost}", ("intel",),
+                 "Badly hurt ones slip away to be mended.|Finish them before they are gone."),
+             Row(0, f"Next supply||in {end._left(f.next_supply)}", ("intel",),
+                 "Once a day. Where does it come from?|Former enemies may know, and may help.")]
+    return rows
+
+
 def _rows_missions(sim, pid: int, s) -> list[Row]:
     from .sim import body_name, patrol_pay
     st = sim.players[pid]
     er = sim.errands
-    rows = [Row(HEAD, "Patrol, from the Waypoint")]
+    rows = [*_rows_invasion(sim), Row(HEAD, "Patrol, from the Waypoint")]
     m = st.mission
     if m is None:
         rows.append(Row(DIM, "New orders soon.", ()))
@@ -524,6 +558,8 @@ def _act_missions(sim, pid: int, ui: UiState, row: Row, key: int) -> str:
         return note
     if what == "errand":
         return sim.errands.course(pid) if st.errand is not None else ""
+    if what == "raid":
+        return "Course set." if sim.set_course(pid, row.act[1], row.act[2], 0xFF) else "!Course refused."
     if what == "goto":
         return "Course set." if sim.set_course(pid, s.sx, s.sy, row.act[1]) else "!Course refused."
     if what == "patrol" and st.mission is not None:

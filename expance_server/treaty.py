@@ -60,6 +60,8 @@ OFFER = "Make peace"
 # what they say: the hail, then page by page once the point is spent
 COMMON = ("The outermost reaches are occupied by time shifters. They came when the Relic fell.",
           "Their weapons can reverse time, and their bases heal damage. Strike hard, and do not let go.",
+          "Their bases build their fleet, once a day. What you destroy is gone until then. The fewer bases, the "
+          "fewer ships.",
           "To win, destroy their bases. There are five. What they have taken falls with the last of them.")
 HAILS = {
     "champion": "Hold your fire, pilot. We have fought over these worlds for years. What comes now wants all "

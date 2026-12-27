@@ -120,7 +120,7 @@ def test_shooting_at_those_who_left_starts_it_again():
 def test_time_shifters_and_drones_do_not_care():
     sim, pid, s, v = make_arena()
     sim.players[pid].points["diplomacy"] = 1000
-    shifter = sim.spawn_vex(s.sx, s.sy, v.pos, name=EG.SHIFTER, design=SH.SHIFTER_DESIGN)
+    shifter = sim.spawn_vex(s.sx, s.sy, v.pos, name=EG.SHIFTER, design=SH.FLICKER_DESIGN)
     drone = sim.spawn_vex(s.sx, s.sy, v.pos, training=True)
     assert sim.tempers.mood(shifter, pid) is None and sim.tempers.mood(drone, pid) is None
     assert sim.tempers.aimed(shifter, s, FRONT, 0) == (0, frozenset(), False)
