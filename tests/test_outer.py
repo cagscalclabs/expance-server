@@ -84,7 +84,7 @@ def test_what_a_ring_holds(seed):
         assert all(max(abs(x - HOME[0]), abs(y - HOME[1])) == r for x, y in cells)
         infos = [g.sector(*c) for c in cells]
         assert [(i.sx, i.sy) for i in infos if i.env == VOID] == [void_sector(seed, r)]
-        assert all(not i.garrisons for i in infos)
+        assert all(not i.garrisons for i in infos if i.env)      # (Vex are in ordinary systems only)
         void = g.sector(*void_sector(seed, r))
         assert not void.stations() and not void.count(BodyKind.STAR) and len(void.bodies) >= 3
         # a Waypoint in every four sectors in a row, and nowhere else

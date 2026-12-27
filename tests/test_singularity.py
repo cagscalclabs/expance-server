@@ -86,7 +86,10 @@ def test_holes_of_every_size_and_every_look_leave_room_in_the_sector():
             if b.kind == P.BodyKind.PLANET:
                 assert V.length(b.pos) > info.safe[0]            # and can hide behind a planet at warp speed's edge
         assert (hole.lum > 0) == (hole.look[-1] != "0")
-        assert sum(b.kind == P.BodyKind.NEBULA for b in info.bodies) == int(hole.look[-2])
+        clouds = sum(b.kind == P.BodyKind.NEBULA for b in info.bodies)
+        # (what falls in comes from a cloud, or off a star close by)
+        assert int(hole.look[-2]) in (clouds, clouds + 1)
+        assert int(hole.look[-2]) == clouds or info.count(P.BodyKind.STAR)
     assert size == {"small", "middling", "super"} and len(looks) >= 8
 
 
@@ -238,6 +241,9 @@ def test_the_maw_goes_for_drives_and_reactors(sim):
 
 
 def test_a_crippled_ship_is_left_to_fall_in(sim):
+    info = sim.galaxy.sector(*AT)                                 # (a cold one: a hot disc has it sooner)
+    sim.galaxy.sectors[AT] = dataclasses.replace(info, bodies=(dataclasses.replace(
+        info.bodies[0], look="hole 10", lum=0.0), *info.bodies[1:]))
     s = near_hole(sim)
     v = meet_maw(sim, s)
     sim.singulars._leave_to_it(v)

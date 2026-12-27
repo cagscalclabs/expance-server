@@ -250,6 +250,13 @@ class SectorInfo:
         return tuple(i for i, b in enumerate(self.bodies) if b.lum > 0)
 
     @functools.cached_property
+    def suns(self) -> tuple[int, ...]:
+        """For each body, the star that lights it most (-1: there is none)."""
+        stars = [(i, b) for i, b in enumerate(self.bodies) if b.kind == BodyKind.STAR]
+        return tuple(max(stars, key=lambda s: s[1].lum / max(1.0, _dist(s[1].pos, b.pos)) ** 2)[0]
+                     if stars else -1 for b in self.bodies)
+
+    @functools.cached_property
     def wells(self) -> tuple[float, ...]:
         """Each body's warp cut-off radius: its gravity well, and never less
         than twice its own radius (a warp bubble never meets a surface)."""
@@ -300,7 +307,7 @@ STAR_TEMPS = ((3_700.0, "red"), (5_200.0, "orange"), (6_100.0, "yellow"), (7_500
               (math.inf, "blue"))
 STAR_NAMES = {"red": "Red dwarf", "orange": "Orange star", "yellow": "Yellow star", "white": "White star",
               "blue": "Blue star", "white dwarf": "White dwarf", "red giant": "Red giant",
-              "blue giant": "Blue giant", "magnetar": "Magnetar"}
+              "blue giant": "Blue giant", "magnetar": "Magnetar", "pulsar": "Pulsar"}
 
 
 @dataclass(frozen=True)
@@ -316,7 +323,9 @@ ODD_STARS = {"white dwarf": OddStar(12, (6_000, 11_000), 14_000.0, 0.6),
              "red giant": OddStar(8, (10_000_000, 24_000_000), 3_500.0, 1.3),
              "blue giant": OddStar(6, (1_700_000, 2_700_000), 15_000.0, 6.0),
              # (never rolled for: generate_magnetar's. Its light is X-rays, mostly)
-             "magnetar": OddStar(0, (11, 13), 1_300_000.0, 1.5)}
+             "magnetar": OddStar(0, (11, 13), 1_300_000.0, 1.5),
+             # (systems.py's)
+             "pulsar": OddStar(0, (10, 13), 600_000.0, 1.4)}
 
 
 def _odd_star(seed: int, sx: int, sy: int) -> SBody | None:
@@ -823,14 +832,18 @@ def void_sector(seed: int, ring: int) -> tuple[int, int]:
 
 
 def generate_outer(seed: int, sx: int, sy: int, dt: float = 0.0, odd: bool = True,
-                   magnetar: bool = True, singular: bool = True) -> SectorInfo:
+                   magnetar: bool = True, singular: bool = True, systems: bool = True) -> SectorInfo:
     """A sector beyond the solar system, of a ring with this seed: as
-    ring_plan has it, and the Vex stay home. `odd`: generate_sector; `magnetar`, `singular`: ring_plan."""
+    ring_plan has it. `odd`: generate_sector; `magnetar`, `singular`: ring_plan. `systems`:
+    star systems as nature has them (systems.py), else generate_sector's, without its Vex."""
     kind = ring_plan(seed, ring_of(sx, sy), magnetar, singular)[(sx, sy)]
     if kind == VOID:
         return generate_void(seed, sx, sy)
     if kind == RELIC:
         return generate_relic(seed, sx, sy, dt)
+    if kind in (MAGNETAR, SINGULAR) and systems:
+        from .systems import generate_core
+        return generate_core(seed, sx, sy, dt, kind)
     if kind == MAGNETAR:
         return generate_magnetar(seed, sx, sy, dt)
     if kind == SINGULAR:
@@ -838,6 +851,9 @@ def generate_outer(seed: int, sx: int, sy: int, dt: float = 0.0, odd: bool = Tru
     if kind in (EMPTY, CLOUD):
         return SectorInfo(sx, sy, mix32(seed, sx, sy, 0x5EED) & 0xFFFF,
                           (_cloud(Rng(mix32(seed, sx, sy, 0xC10D))),) if kind == CLOUD else (), ())
+    if systems and kind != SHIFTED:
+        from .systems import generate_system
+        return generate_system(seed, sx, sy, dt, kind == WAYPOINT)
     return dataclasses.replace(generate_sector(seed, sx, sy, dt, kind == WAYPOINT, odd), garrisons=(),
                                env=SHIFTED if kind == SHIFTED else "")
 
@@ -909,12 +925,8 @@ def hole_look(gas: int, heat: int) -> str:
     return f"hole {gas}{heat if gas else 0}"
 
 
-def generate_singular(seed: int, sx: int, sy: int, dt: float = 0.0) -> SectorInfo:
-    """A black hole of any size, up to a supermassive one, in whatever lies
-    round it: bare, or feeding on a cloud, its disc dull or hot enough for its
-    radiation to reach half way out of its gravity well, or nearly all the
-    way. A few worlds it has not had yet (they keep its bursts off)."""
-    rng = Rng(mix32(seed, sx, sy, 0x51A6))
+def singularity(rng: Rng) -> tuple[SBody, int]:
+    """A SINGULAR sector's hole, and how much gas it has to feed on (0..3)."""
     roll, suns = rng.randint(1, 100), SINGULAR_MASS[-1][1]
     for percent, span in SINGULAR_MASS:
         roll -= percent
@@ -924,9 +936,23 @@ def generate_singular(seed: int, sx: int, sy: int, dt: float = 0.0) -> SectorInf
     m = PH.M_SUN * rng.randint(*suns)
     gas = rng.randint(0, 3)
     heat = rng.randint(0, 2) if gas else 0
-    lum = 4.0 * math.pi * (RADIATION[heat] * PH.well_radius(m)) ** 2 * PH.HEAT_SAFE_FLUX
-    hole = SBody(BodyKind.BLACK_HOLE, (0.0, 0.0, 0.0), PH.schwarzschild(m), None, "Singularity",
-                 hole_look(gas, heat), mass=m, lum=lum)
+    return feeding(SBody(BodyKind.BLACK_HOLE, (0.0, 0.0, 0.0), PH.schwarzschild(m), None, "Singularity", mass=m),
+                   gas, heat), gas
+
+
+def feeding(hole: SBody, gas: int, heat: int) -> SBody:
+    """The hole with that much falling in, and its light."""
+    lum = 4.0 * math.pi * (RADIATION[heat] * PH.well_radius(hole.mass)) ** 2 * PH.HEAT_SAFE_FLUX
+    return dataclasses.replace(hole, look=hole_look(gas, heat), lum=lum)
+
+
+def generate_singular(seed: int, sx: int, sy: int, dt: float = 0.0) -> SectorInfo:
+    """A black hole of any size, up to a supermassive one, in whatever lies
+    round it: bare, or feeding on a cloud, its disc dull or hot enough for its
+    radiation to reach half way out of its gravity well, or nearly all the
+    way. A few worlds it has not had yet (they keep its bursts off)."""
+    rng = Rng(mix32(seed, sx, sy, 0x51A6))
+    hole, gas = singularity(rng)
     a = rng.unit() * math.tau
     bodies = [SBody(BodyKind.STAR, (0.0, 0.0, 0.0), hole.radius)]       # (_animate puts the hole there)
     for k, (lo, hi) in enumerate(((150, 300), (500, 900), (1400, 2600))):
@@ -984,20 +1010,22 @@ class Galaxy:
     def __init__(self, seed: int, world: str = "galaxy",
                  start: float = ALPHA_EPOCH_UNIX, rings: int = 0,
                  seeds: tuple[int, ...] = (), final: int | None = None, hole: bool = False,
-                 odd_from: int = 1, magnetar_from: int = 1, singular_from: int = 1) -> None:
+                 odd_from: int = 1, magnetar_from: int = 1, singular_from: int = 1,
+                 systems_from: int = 1) -> None:
         """`start`: the unix time the server starts (where the bodies are
         then); by default the alpha release. `seeds`: each ring's own
         (growth.py), `seed` for those without. `final`: FINAL_RING is open
         too (open_final), with this seed. `hole`: a white hole is forming at the
         centre (endgame.py). `odd_from`: the first ring with ODD_STARS (growth.py),
-        `magnetar_from`: ... with a MAGNETAR, `singular_from`: ... a SINGULAR one."""
+        `magnetar_from`: ... with a MAGNETAR, `singular_from`: ... a SINGULAR one,
+        `systems_from`: ... with the star systems of systems.py."""
         if world not in WORLDS:
             raise ValueError(f"unknown world {world!r}")
         self.seed = seed & MASK32
         self.world = world
         self.rings = max(0, min(MAX_RINGS, rings))      # (the alpha world's)
         self.seeds, self.odd_from, self.magnetar_from = tuple(seeds), odd_from, magnetar_from
-        self.singular_from = singular_from
+        self.singular_from, self.systems_from = singular_from, systems_from
         self.final: int | None = None
         self.start, self.hole = float(start), hole
         self.sectors: dict[tuple[int, int], SectorInfo] = {}
@@ -1038,7 +1066,8 @@ class Galaxy:
                 else generate_outer(self.ring_seed(sx, sy), sx, sy, self.start - ALPHA_EPOCH_UNIX,
                                     ring_of(sx, sy) >= self.odd_from,
                                     ring_of(sx, sy) >= self.magnetar_from,
-                                    ring_of(sx, sy) >= self.singular_from) if self.single
+                                    ring_of(sx, sy) >= self.singular_from,
+                                    ring_of(sx, sy) >= self.systems_from) if self.single
                 else generate_sector(self.seed, sx, sy, self.start - ALPHA_EPOCH_UNIX))
             if self.hole and self.single and key == HOME and len(info.bodies) < MAX_BODIES:
                 info = self.sectors[key] = dataclasses.replace(info, bodies=(*info.bodies, WHITE_HOLE))

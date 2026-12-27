@@ -66,13 +66,13 @@ def dynamo(sx: int, sy: int, pos=(0.0, 0.0, 0.0)):
 
 def way_to(sim: Sim, s: Ship) -> V.Vec | None:
     """The way from s to the first body of its sector (what bursts there); None: a
-    planet or a moon is in between."""
+    planet, a moon or another star is in between."""
     info, where = sim.galaxy.sector(s.sx, s.sy), sim.where(s.sx, s.sy)
     to = V.sub(where[0], s.pos)
     far = V.length(to)
     way = V.mul(to, 1.0 / max(1.0, far))
     for i, b in enumerate(info.bodies):
-        if b.kind == BodyKind.PLANET:
+        if b.kind == BodyKind.PLANET or i and b.kind == BodyKind.STAR:
             rel = V.sub(where[i], s.pos)
             along = V.dot(rel, way)
             if 0.0 < along < far and V.length(V.sub(rel, V.mul(way, along))) < b.radius:

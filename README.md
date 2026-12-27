@@ -20,6 +20,7 @@ Python 3.12+ with numpy and Pillow (the sprite renderer, `expance_server/raster.
 expance_server/
   protocol.py   framing + encode/decode for every message
   galaxy.py     lazy, deterministic 256x256 galaxy of continuous sectors; bodies on orbits
+  systems.py    the star systems beyond Home: kinds of star, and what each has round it
   physics.py    G, masses, orbits, gravity wells, starlight and tides
   vec.py        3-D vectors and ship orientation frames
   ships.py      sections, parts, frames, templates, design validation, derived stats

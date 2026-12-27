@@ -45,6 +45,23 @@ Ship design, power, damage and balance: see **SHIPS.md**. Wire format:
   and **blue giants** (6 %; their heat reaches up to 4,500 ls). The chart
   names them. A map from before there were odd ones has them only in the rings
   that open later (world.json `odd_from`): no star changes under a station.
+- **Beyond Home** the alpha world's ordinary and Waypoint sectors are dealt by
+  `systems.py` instead, as nature has them (rings from world.json `systems_from` on; the ones
+  open before it stay as they were). The core is a star (86 %), a planet with no sun (12 %),
+  a black hole (1 %) or a pulsar (1 %). Star kinds follow a census of the Sun's neighbours: 72 % red
+  dwarfs, 12.5 % orange, 6.5 % yellow, 5.7 % white dwarfs, 2 % white, 0.8 % blue, giants 0.5 %.
+  `systems.KINDS` has what each brings: 0 to 4 planets for nine in ten, gas giants only from the snow line
+  out (3 % of red dwarfs have one like Jupiter, 14 % of yellow stars), company for 26 % of red
+  dwarfs and 68 % of blue stars, and 2 % in a cluster of 4 to 6 young stars. Planets circle a
+  close pair from 3.5 times its distance, or one star of a wide pair out to a quarter of it.
+  Moons lie well inside their planet's Hill sphere. Two in five systems have a Vex post (`danger()` strong), one in
+  eight of those a second, never within 100 ls of a Waypoint. Bent for the game: nothing circles
+  in a star's well or heat, belts are commoner than known, and cluster stars stand still.
+  The magnetar's and the black hole's sectors follow the same rules (`generate_core`), the core always
+  body 0 at rest in the middle, with at least one planet to hide behind. A magnetar has 1 to 3 burnt
+  worlds, its debris and its cloud, and seldom (12 %) another star. Half the holes up to 50
+  Suns have company, and feed on it if it is close. Round heavier ones circles a swarm of up to five stars,
+  some with planets; round a supermassive one all of it lies just outside the gravity well.
 - About 2 % of sectors that would have a star have a **black hole** instead
   (5–30 solar masses, an event horizon of 15–90 km). Their planets
   are pushed out past the reach of its tides and its gravity well. What falls into a

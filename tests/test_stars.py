@@ -48,8 +48,8 @@ def test_every_look_has_a_name_that_fits_and_a_colour():
 
 
 def test_a_map_has_every_kind_and_all_planets_out_of_the_heat():
-    g = G.Galaxy(7470, "alpha", rings=9)
-    assert {b.look for _, b in stars(g)} == set(D.STARS)
+    g = G.Galaxy(7470, "alpha", rings=9, systems_from=10)
+    assert {b.look for _, b in stars(g)} == set(D.STARS) - {"pulsar"}
     for x in range(-9, 10):
         for y in range(-9, 10):
             bodies = g.sector(HOME[0] + x, HOME[1] + y).bodies
@@ -66,7 +66,7 @@ def test_an_old_map_keeps_its_stars(tmp_path):
         w = World(str(path))
         assert (w.rings, w.odd_from) == (6, 6)
     g = G.Galaxy(7470, "alpha", rings=6, seeds=tuple(w.seeds[:5]) + (6,), odd_from=w.odd_from,
-                 magnetar_from=w.magnetar_from)
+                 magnetar_from=w.magnetar_from, systems_from=w.systems_from + 1)
     odd = {r for r, b in stars(g, 6) if b.look in G.ODD_STARS}
     assert odd == {6}
     assert World(str(tmp_path / "new.json")).odd_from == 1
@@ -74,12 +74,12 @@ def test_an_old_map_keeps_its_stars(tmp_path):
 
 def test_an_old_ring_differs_in_nothing_but_look_and_name():
     """Same size, heat and pull as before: no ship or station there wakes up in a fire."""
-    for r, b in stars(G.Galaxy(7470, "alpha", rings=3, odd_from=4, magnetar_from=4), 3):
+    for r, b in stars(G.Galaxy(7470, "alpha", rings=3, odd_from=4, magnetar_from=4, systems_from=4), 3):
         assert b.mass == PH.star_mass(b.radius) and b.lum == PH.star_luminosity(b.mass)
 
 
 def test_the_light_has_the_stars_colour():
-    sim = S.Sim(G.Galaxy(7470, "alpha", rings=9))
+    sim = S.Sim(G.Galaxy(7470, "alpha", rings=9, systems_from=10))
     s = pilot(sim, "Ace", sector=HOME)
     seen = {}
     for x in range(-9, 10):
@@ -90,7 +90,7 @@ def test_the_light_has_the_stars_colour():
                 d = max(math.sqrt(b.lum / (4 * math.pi * 60 * PH.SOLAR_CONSTANT)), 1.5 * b.radius)
                 s.sx, s.sy, s.pos = info.sx, info.sy, V.add(b.pos, (d, 0.0, 0.0))
                 seen[b.look] = GL.starlight(sim, s)[1:]
-    assert set(seen) == set(D.STARS)
+    assert set(seen) == set(D.STARS) - {"pulsar"}      # (systems.py's)
     for look in ("red", "orange", "red giant"):
         assert seen[look][0][0] > 1.2 * seen[look][0][2], look
     for look in ("blue", "blue giant", "white dwarf"):

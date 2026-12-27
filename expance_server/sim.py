@@ -57,8 +57,8 @@ from .clock import fticks, ticks
 from .fights import FIGHT_QUIET, Fight
 from .combat import DK_SHIELDED, GENERATOR_SCRAM_HEAT, Damage, HitReport, Hull, section_hit
 from . import physics as PH
-from .galaxy import (FINAL_RING, HEAT_CLEAR, HOME, LS, SECTOR_HALF, SECTOR_M, VOID, Galaxy, SBody, SectorInfo,
-                     ring_of)
+from .galaxy import (FINAL_RING, HEAT_CLEAR, HOME, LS, SECTOR_HALF, SECTOR_M, STAR_NAMES, VOID, Galaxy, SBody,
+                     SectorInfo, ring_of)
 from .protocol import (Action, AssetFormat, AssetTag, BodyKind, Channel, Color, ContactKind,
                        Controls, CreditReason, EventKind, StatusFlags, StatusFlags2, System,
                        WarpDrop,
@@ -1655,6 +1655,8 @@ class Sim:
         info = self.galaxy.sector(s.sx, s.sy)
         b = info.bodies[i]
         name = body_name(info, i)
+        if b.kind == BodyKind.STAR and name[-2:-1] == " ":       # (one of two: "Orange B")
+            name = STAR_NAMES[b.look]
         s.hull.cause = f"burned up in the {name if name == 'Sun' else name.lower()}" \
             if b.kind == BodyKind.STAR else (f"fell into {name}" if b.kind == BodyKind.BLACK_HOLE
                                              else f"crashed into {name}")
@@ -4001,7 +4003,7 @@ class Sim:
         elif b.kind == BodyKind.PLANET:
             col = (Color.BLUE, Color.DKGREEN, Color.BROWN)[i % 3]
             if dl.sprites is not None and rad >= 2.0:
-                sun = next((k for k, x in enumerate(info.bodies) if x.kind == BodyKind.STAR), None)
+                sun = info.suns[i] if info.suns[i] >= 0 else None
                 where = self.where(info.sx, info.sy)
                 light = V.norm(V.sub(where[sun], where[i])) if sun is not None else None
                 dl.sphere(D.planet(seed, b.look, info.bodies[sun].look if sun is not None else ""), p[0], p[1], rad, cam, light, obj=obj, fallback=col)
@@ -6002,9 +6004,11 @@ class Sim:
                 for g in self.galaxy.sector(sx, sy).garrisons:
                     if (sx, sy, g.body) not in self.posts and g.count:
                         posts[(sx, sy, g.body)] = 1
+        known = st.charted | {(s.sx, s.sy)}       # (set_course refuses the others)
         posts = {g: n for g, n in posts.items()
                  if self.galaxy.sector(g[0], g[1]).bodies[g[2]].name not in MISSION_EXCLUDE
-                 and TY.land_key(g[0], g[1]) not in s.peace}
+                 and TY.land_key(g[0], g[1]) not in s.peace
+                 and (g[:2] in known or not self.galaxy.single)}
         if not posts:
             st.mission = None
             st.mission_retry = MISSION_RETRY_TICKS
