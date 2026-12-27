@@ -48,6 +48,7 @@ import numpy as np
 from . import defaults as D
 from . import fx as FX
 from . import glow as GL
+from . import physics as PH
 from . import raster as R
 from . import view as VW
 from .galaxy import star_like
@@ -1046,9 +1047,6 @@ void main() {
         outc *= smoothstep(1.0, 0.96, r);
     } else if (kind == 4) {                // the light round a star, from its edge (t) out
         outc = rgb * pow(clamp((1.0 - r) / (1.0 - t), 0.0, 1.0), 1.6) * k;
-    } else if (kind == 5) {                // the hot disc round a black hole
-        float ring = smoothstep(0.0, 0.25, r) * pow(1.0 - r, 0.8);
-        outc = (rgb * 1.6 + vec3(0.5) * exp(-pow((r - 0.2) / 0.12, 2.0))) * ring * k;
     } else {                               // fireball
         float n = fbm(vec3(v_uv * 3.2, v_kind.z * 7.1 + t * 2.0));
         float front = 0.3 + 0.7 * (1.0 - pow(1.0 - t, 2.2));
@@ -1153,7 +1151,8 @@ uniform sampler2D alpha;
 in vec2 v_uv;
 out vec4 color;
 void main() {
-    color = vec4(texture(tex, v_uv).rgb * texture(alpha, v_uv).r * 0.8, 1.0);
+    float a = texture(alpha, v_uv).r;
+    color = vec4(texture(tex, v_uv).rgb * a * 0.8, a);
 }
 """
 
@@ -1475,8 +1474,7 @@ class Renderer:
         ctx, d = self.ctx, float(np.linalg.norm(off))
         disc = b.radius
         if b.kind == BodyKind.BLACK_HOLE:
-            from .sim import ACCRETION_RADII
-            disc *= ACCRETION_RADII                   # the hot matter round it
+            disc = PH.disc_radius(b.radius)           # the hot matter round it
         near = max(1.0, (d - b.radius) * 0.5 if d > b.radius else d * 1e-3)
         proj = perspective(FOV_Y, self.W / self.H, near, (d + disc) * 4.0)
         ctx.enable(self.mgl.BLEND)
@@ -1492,7 +1490,10 @@ class Renderer:
             col = np.subtract(GL.core(level, rgb, ambient), ambient) / 255.0
             self._glows([(off, r, col, 1.0, 4, r0 / r, 0)], proj, fade=False)
         if b.kind == BodyKind.BLACK_HOLE:
-            self._glows([(off, disc, np.array(GL.HOLE_RGB) / 255.0, 1.0, 5, 0, 0)], proj, fade=False)
+            self.p_flat["proj"].write(_f4(proj))
+            ctx.blend_func = self.mgl.ONE, self.mgl.ONE_MINUS_SRC_ALPHA      # (its shadow hides what is behind)
+            self._flat(D.hole(b.look), off, disc)
+            ctx.blend_func = self.mgl.ONE, self.mgl.ONE
             return
         if d < b.radius * 1.001:
             return                                    # (the camera is inside it)
@@ -1586,8 +1587,8 @@ class Renderer:
         key = "flat:" + look.name
         tex = self._spheres.get(key)
         if tex is None:
-            rgb = np.ascontiguousarray(np.clip(look.rgb, 0, 255).astype(np.uint8))
-            a = np.ascontiguousarray((np.clip(look.alpha, 0, 1) * 255).astype(np.uint8))
+            rgb = np.ascontiguousarray(np.clip(look.rgb[::-1], 0, 255).astype(np.uint8))   # (OpenGL: from the bottom up)
+            a = np.ascontiguousarray((np.clip(look.alpha[::-1], 0, 1) * 255).astype(np.uint8))
             tex = (self.ctx.texture((rgb.shape[1], rgb.shape[0]), 3, rgb.tobytes()),
                    self.ctx.texture((a.shape[1], a.shape[0]), 1, a.tobytes()))
             self._spheres[key] = tex

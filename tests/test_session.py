@@ -142,7 +142,7 @@ def test_join_shipyard_launch_sequence():
         assert isinstance(w, P.Welcome) and (w.major, w.minor) == P.PROTO_VERSION
         assert w.tick_rate == P.TICK_RATE == 16 and not w.flags & P.WelcomeFlags.HAS_DESIGN
         assert isinstance(parts, P.Parts) and \
-            len(parts.parts) == len(SH.PARTS) - len(SH.BLUEPRINTS)
+            len(parts.parts) == len(SH.PARTS) - len(SH.BLUEPRINTS & set(SH.PARTS))
         assert isinstance(frames, P.Frames) and frames.credits == SH.START_CREDITS
         assert all(f.id != SH.FrameId.VEX_RAIDER for f in frames.frames)
         assert isinstance(temps, P.Templates) and temps.current is None

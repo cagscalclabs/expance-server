@@ -64,6 +64,22 @@ def dynamo(sx: int, sy: int, pos=(0.0, 0.0, 0.0)):
                                bounty=round(DYNAMO_BOSS.bounty * k)), might
 
 
+def way_to(sim: Sim, s: Ship) -> V.Vec | None:
+    """The way from s to the first body of its sector (what bursts there); None: a
+    planet or a moon is in between."""
+    info, where = sim.galaxy.sector(s.sx, s.sy), sim.where(s.sx, s.sy)
+    to = V.sub(where[0], s.pos)
+    far = V.length(to)
+    way = V.mul(to, 1.0 / max(1.0, far))
+    for i, b in enumerate(info.bodies):
+        if b.kind == BodyKind.PLANET:
+            rel = V.sub(where[i], s.pos)
+            along = V.dot(rel, way)
+            if 0.0 < along < far and V.length(V.sub(rel, V.mul(way, along))) < b.radius:
+                return None
+    return to
+
+
 class Magnetars(Voids):
     ENV, KIND = MAGNETAR, MAGNETAR
     WAVES, ESCORT = ((1, 1), (2, 2), (2, 3)), 1
@@ -104,23 +120,8 @@ class Magnetars(Voids):
         return [s for s in list(sim.ships.values()) if s.in_space and s.docked is None and not s.warp
                 and not s.ally and not s.drill and sim.galaxy.sector(s.sx, s.sy).env == MAGNETAR]
 
-    def _star(self, s: Ship) -> V.Vec | None:
-        """The way from s to the magnetar; None: something is in between."""
-        sim = self.sim
-        info, where = sim.galaxy.sector(s.sx, s.sy), sim.where(s.sx, s.sy)
-        to = V.sub(where[0], s.pos)
-        far = V.length(to)
-        way = V.mul(to, 1.0 / max(1.0, far))
-        for i, b in enumerate(info.bodies):
-            if b.kind == BodyKind.PLANET:
-                rel = V.sub(where[i], s.pos)
-                along = V.dot(rel, way)
-                if 0.0 < along < far and V.length(V.sub(rel, V.mul(way, along))) < b.radius:
-                    return None
-        return to
-
     def _felt(self, s: Ship) -> float:
-        to = self._star(s)
+        to = way_to(self.sim, s)
         return surge(V.length(to)) if to is not None else 0.0
 
     def _flare(self, s: Ship) -> None:
@@ -129,7 +130,7 @@ class Magnetars(Voids):
             for sec, most in s.facet_max().items() if s.boss is not None else ():
                 s.facets[sec] = min(most, s.facets.get(sec, 0.0) + FEED * most)
             return
-        to = self._star(s)
+        to = way_to(sim, s)
         charge = surge(V.length(to)) if to is not None else 0.0
         if charge <= 0:
             return
@@ -154,4 +155,4 @@ class Magnetars(Voids):
         sim._after_damage(s, rep, None)
 
 
-__all__ = ["DYNAMO", "MAGNAR", "Magnetars", "dynamo", "flash", "surge"]
+__all__ = ["DYNAMO", "MAGNAR", "Magnetars", "dynamo", "flash", "surge", "way_to"]

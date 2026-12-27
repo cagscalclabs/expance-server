@@ -160,7 +160,7 @@ def rounds() -> str:
                  else "unguided")
         rows.append([f"<strong>{escape(it.name)}</strong>", escape(Family(m.family).name.title()),
                      num(m.kinetic), num(m.explosive), num(m.kinetic + m.explosive),
-                     f"{num(m.max_speed)} m/s", guide, cr(it.price),
+                     f"{num(m.max_speed)} m/s", guide, cr(it.price) + (" + blueprint" if it.id in SH.ITEM_PRINTS else ""),
                      f"{it.mass_kg:,} kg"])
     return _table(["Round", "Launcher family", "Kinetic", "Explosive", "Total", "Top speed",
                    "Guidance", "Price", "Mass"], rows, wrap=(6,))
@@ -229,8 +229,9 @@ CAT_NAMES = {ItemCat.MATERIALS: "Ship materials", ItemCat.MODULES: "Ship modules
 def items() -> str:
     rows = []
     for it in sorted((i for i in ITEMS.values() if i.price and i.id not in SECRET), key=lambda i: (i.cat, i.price)):
-        price = cr(it.price) + ("" if it.stocked else f" (ring {SH.OUTER_ITEMS[it.id]})") \
-            if it.stocked or it.id in SH.OUTER_ITEMS else "not sold"
+        price = cr(it.price) + ("" if it.stocked else f" (ring {SH.OUTER_ITEMS[it.id]})" if it.id in SH.OUTER_ITEMS
+                                else " + blueprint") \
+            if it.stocked or it.id in SH.OUTER_ITEMS or it.id in SH.ITEM_PRINTS else "not sold"
         rows.append([f"<strong>{escape(it.name)}</strong>", CAT_NAMES[it.cat], price,
                      cr(it.price * SH.SELL_RATE), f"{it.mass_kg:,} kg"])
     return _table(["Item", "Buy tab heading", "Price", "Station pays", "Mass"], rows)

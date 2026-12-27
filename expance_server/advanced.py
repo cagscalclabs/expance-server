@@ -18,7 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 from .galaxy import ring_of
-from .ships import FRAMES, MUNITIONS, OUTER_ITEMS, OUTER_PARTS, PARTS
+from .ships import FRAMES, ITEM_PRINTS, MUNITIONS, OUTER_ITEMS, OUTER_PARTS, PARTS
 from .tech import ADVANCED_RANKS, COMBAT, DEFENSE, LEVELS_PER_RANK, StatId, top_level, upgrade_cost
 
 RINGS = (3, 6)                 # the ring each rank is first sold in
@@ -107,6 +107,8 @@ def item_price(st, item) -> int:
 # starbase there)
 def sold(st, item) -> bool:
     """Do stations sell this item (ships.Item) to this pilot?"""
+    if (k := ITEM_PRINTS.get(item.id)) is not None:
+        return st is not None and (k in st.unlocked or st.shared is not None and k in st.shared.parts)
     return item.stocked or st is not None and st.reach >= OUTER_ITEMS.get(item.id, 1 << 30)
 
 

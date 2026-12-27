@@ -357,6 +357,52 @@ STARS = {
 }
 
 
+@dataclass(frozen=True)
+class HoleKind:
+    """A black hole by what falls into it (galaxy.hole_look)."""
+    gas: float                               # 0: nothing .. 1
+    rgb: tuple[int, int, int]                # the light of its disc
+    core: int                                # as a dot
+
+
+HOLE_GAS = (0.0, 0.35, 0.7, 1.0)
+HOLE_HEAT = (((255, 122, 58), P.Color.ORANGE), ((255, 196, 112), P.Color.YELLOW), ((168, 200, 255), P.Color.LTBLUE))
+HOLE_SHADOW = 0.24                           # of the disc's radius: far more than it is, or it could not be seen
+
+
+def hole_kind(look: str) -> HoleKind:
+    """("": one from before they had looks: a dull disc)"""
+    gas, heat = (int(c) for c in look[-2:]) if look.startswith("hole ") else (2, 0)
+    return HoleKind(HOLE_GAS[gas], *HOLE_HEAT[heat])
+
+
+@lru_cache(maxsize=16)
+def hole(look: str = "") -> FlatLook:
+    """A black hole and its disc, seen a little from above. The pull bends the
+    light of the disc's far side up over the shadow and down under it. With
+    nothing falling in, only a thin ring of bent starlight gives it away."""
+    kind = hole_kind(look)
+    n = 160
+    y, x = (np.mgrid[0:n, 0:n].astype(np.float32) + 0.5) / n * 2 - 1
+    r = np.hypot(x, y)
+    s = HOLE_SHADOW
+    ring = np.exp(-((r - s * 1.08) / 0.018) ** 2)        # light that went round it
+    shadow = r < s
+    flat = np.hypot(x, y / 0.17)                         # the disc itself, almost edge on
+    streak = 0.75 + 0.5 * fbm(np.stack([flat * 14, np.full_like(x, 3.0), np.full_like(x, 1.0)], -1), 77, 3)
+    near = np.clip((flat - s * 1.25) / 0.06, 0, 1) * np.clip(1 - flat, 0, 1) ** 0.9 * 1.5 * streak
+    near = np.where(shadow & (y < 0), 0.0, near)         # (the far half goes behind it)
+    up = np.clip(-y / np.maximum(r, 1e-6) * 1.6, 0, 1)
+    arc = np.exp(-((r - s * 1.32) / 0.055) ** 2) * up + 0.35 * np.exp(-((r - s * 1.18) / 0.03) ** 2) * (1 - up)
+    side = 1.0 - 0.45 * x                                # the side that comes toward us is brighter
+    light = (near + 0.9 * arc * ~shadow) * side * kind.gas
+    bright = np.clip(light + ring * (0.25 + 0.75 * kind.gas), 0, 1.6)
+    white = np.clip(bright - 0.75, 0, 1)[..., None]
+    col = np.array(kind.rgb, np.float32) * np.clip(bright, 0, 1)[..., None] + 255 * white * 0.8
+    alpha = np.where(shadow, 1.0, np.clip(bright * 1.5, 0, 1))
+    return FlatLook(f"hole:{look}", np.clip(col / np.maximum(np.where(shadow, 1.0, alpha), 0.05)[..., None], 0, 255), alpha)
+
+
 def star_kind(look: str) -> StarKind:
     return STARS.get(look) or STARS["yellow"]
 

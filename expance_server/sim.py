@@ -77,6 +77,7 @@ from . import harvest as HV
 from . import glow as GL
 from . import qi as QI
 from . import magnetar as MG
+from . import singularity as SG
 from . import relic as RE
 from . import repair as RP
 from . import temporal as TM
@@ -88,11 +89,11 @@ from . import wake as WK
 from .news import News, lines
 from .tech import AIM_MAX, SHIELD_PARTS, WARP_TOP, Collector, Emitter, Launcher, Munition, ship_warp
 from .store import POINTS, SharedBook
-from .ships import (ALLOYS, AMMO, BLUEPRINT_PAY, PERSONAL, EMITTERS, LASERS, LAUNCHERS, MUNITIONS, SHIELDS, WEAPON_PARTS,
+from .ships import (ALLOYS, AMMO, BLUEPRINT_PAY, ITEM_PRINTS, PERSONAL, print_name, EMITTERS, LASERS, LAUNCHERS, MUNITIONS, SHIELDS, WEAPON_PARTS,
                     C, ENGINES, FRAMES, GENERATORS, ITEMS, PARTS, POD_RELOAD_TICKS,
                     POD_ROCKETS, REFUND_RATE, SECTION_NAMES, SELL_RATE, SENSOR_BASE,
                     SENSOR_PER_ARRAY, START_CREDITS, DAILY_CREDITS, DAILY_PER_STATION, VEX_DESIGN, WARP_DRAW_FACTOR, Design,
-                    CUSTODIAN_DESIGN, DYNAMO_DESIGN, GHOST_DESIGN, SHADE_DESIGN, UMBRA_DESIGN, VEX_CHAMPION_DESIGN, VEX_CORONA_DESIGN, ItemId,
+                    CUSTODIAN_DESIGN, DYNAMO_DESIGN, GENERATORS, GHOST_DESIGN, MAW_DESIGN, SHADE_DESIGN, UMBRA_DESIGN, VEX_CHAMPION_DESIGN, VEX_CORONA_DESIGN, ItemId,
                     BASE_PARTS, MODULE_ITEM, OUTER_ITEMS, PRACTICE_ITEM, STATION_MODULES, DesignError, ItemCat, PartId, amount,
                     Section, cargo_kg,
                     Alloy, build_plates, fit_module, refit_design, remove_module,
@@ -169,6 +170,7 @@ AP_DONE = 200.0                   # m from the stop point
 AP_STOP_POINT = 5000.0            # m from a point target
 AP_STATION_STOP = 300.0           # m beyond a station's radius (inside dock range)
 AP_STAR_STOP = 3.0                # star radii, at least
+AP_WELL_LS, AP_WELL_SUNS = 100.0, 100      # by a hole of that many suns or more: only so far into its well
 STAR_STOP_G = 10.0                # m/s^2: ... and no closer than where the pull is this
 AP_BODY_CLEAR = 2.0               # radii: the autopilot keeps this far from a body it passes
 AP_GOAL_CLEAR = 2.4               # ... and from the one it is going to (it arrives 3 out)
@@ -344,7 +346,6 @@ TARGET_RANGE = 30000.0
 DRAW_SHIP_RANGE = 200_000.0       # m: farther ships are not drawn
 ROUND_BODIES = (BodyKind.STAR, BodyKind.PLANET, BodyKind.NEBULA, BodyKind.BLACK_HOLE)
 HALO_ROOM = (1, 6)                 # primitives, bytes: the light's halo (glow.halo) goes in last
-ACCRETION_RADII = 3000.0          # a black hole's glowing disc, in horizon radii
 # (primitives, bytes) held per round body: a disc + its ring, or a texture
 BODY_RESERVE = (2, 2 * (1 + max(P.OP_SIZES[VW.Op.DISC], P.OP_SIZES[VW.Op.SPRITE])))
 MAX_RESERVED_BODIES = 8
@@ -782,6 +783,9 @@ class Boss:
     wake: float = 0.0          # m/s: it draws a fight toward its body (the Sun) this fast
     might: float = 1.0         # x the damage it does
     surge: float = 1.0         # x the electric charge its arc cannons carry
+    aim: frozenset = frozenset()     # the parts it goes for (temper.py), not the bridge ...
+    bite: float = 0.0          # ... and what a shot does to one of them besides, past everything: x its damage
+    round: int = ItemId.ROCKET # what its spare rounds are (`rockets`)
 
 
 BOSSES = (
@@ -813,6 +817,12 @@ SHADE_BOSS = Boss("void", VD.UMBRA, "", UMBRA_DESIGN, 4.0, 0, ticks(6), 12000,
 DYNAMO_BOSS = Boss("magnetar", MG.DYNAMO, "", DYNAMO_DESIGN, 3.5, 0, ticks(8), 14000,
                    ((Alloy.TITANIUM, 10), (Alloy.DURASTEEL, 4)), heatproof=True, gun_cd=2.5,
                    drops=(PartId.ARC_CANNON, PartId.FABRICATOR), surge=4.0)
+# a black hole's (singularity.py sends it, after its Baryx): it shoots out drives and
+# reactors, then leaves the ship to fall in
+MAW_BOSS = Boss(SG.SINGULAR, SG.MAW, "", MAW_DESIGN, 7.0, 3, ticks(12), 15000,
+                ((Alloy.TITANIUM, 8), (Alloy.DURASTEEL, 6)), heatproof=True, gun_cd=2.5,
+                drops=(ITEM_PRINTS[ItemId.GRAV_TORPEDO],), aim=frozenset({*ENGINES, *GENERATORS}), bite=0.7,
+                might=0.7, round=ItemId.GRAV_TORPEDO)
 BOSS_RESPAWN_TICKS = ticks(1800)  # 30 min after it is destroyed (and only out of sight)
 BOSS_SPAWN_OFF = 30_000.0         # m from the pilot it wakes for (the Sun), out of sight
 WAKE_START = 8_000.0              # m: a boss's wake runs while a pilot it fights is this close
@@ -883,6 +893,7 @@ class PlayerState:
     last_patrol: tuple[int, int, int] | None = None   # its post, not sent there twice running
     record_dirty: bool = False           # missions_done or the vault to save
     vault: dict[int, int] = field(default_factory=dict)   # item -> count: at every Waypoint and base of theirs
+    shared: object = None       # the server's SharedBook (advanced.sold)
     unlocked: set[int] = field(default_factory=set)      # blueprints redeemed for them alone
     blueprints: set[int] = field(default_factory=set)    # aboard, lost with the ship
     catalog_dirty: bool = False          # Sim.builds has grown: send PARTS again
@@ -894,6 +905,8 @@ class PlayerState:
     errand: ER.Errand | None = None      # the planet mission under way, and today's taken so far
     errands_day: str = ""
     errands_had: set[str] = field(default_factory=set)
+    clues: list[int] = field(default_factory=list)   # intel they have, by number, the oldest first (clues.py)
+    clue_day: str = ""                   # the last day they took a mission that pays in it
     reach: int = 0                       # the furthest ring they have docked in (advanced.py)
     known: set[int] = field(default_factory=set)     # goods not sold that they have had (fabricator.py)
     daily: str = ""                      # the last day they had the daily pay (YYYY-MM-DD)
@@ -1004,6 +1017,7 @@ class Sim:
         self.training_timers: dict[int, int] = {}      # player id -> ticks
         self.duels = DU.Duels(self)               # fights between pilots, and their points
         self.voids = VD.Voids(self)               # void space's hunters
+        self.singulars = SG.Singularities(self)   # ... and a black hole's, its bursts and who falls in
         self.magnetars = MG.Magnetars(self)       # ... and a magnetar's, and its flares
         self.treaties = TY.Treaties(self)         # who has been won over
         self.errands = ER.Errands(self)           # planet missions
@@ -1415,6 +1429,8 @@ class Sim:
     # -------------------------------------------------------------- hazards
     def _hazards(self, s: Ship) -> None:
         info = self.galaxy.sector(s.sx, s.sy)
+        if info.holes and self.singulars.immune(s):
+            return
         if info.hot and not (s.boss is not None and s.boss.heatproof):
             self._starlight(s, info)
         if info.holes:
@@ -1607,7 +1623,10 @@ class Sim:
         hot = PH.hot_radius(b.lum) * HEAT_CLEAR if b.lum > 0 else 0.0
         tide = (2.0 * PH.G * b.mass * TIDAL_LENGTH / PH.TIDAL_SAFE) ** (1 / 3) * AP_TIDE_CLEAR \
             if b.kind == BodyKind.BLACK_HOLE else 0.0
-        return max(b.radius * AP_STAR_STOP, PH.hold_radius(b.mass, STAR_STOP_G), hot, tide)
+        # (a well can be thousands of ls deep: no further into it than a ship gets out of again)
+        deep = PH.well_radius(b.mass) - AP_WELL_LS * LS if b.kind == BodyKind.BLACK_HOLE \
+            and b.mass >= AP_WELL_SUNS * PH.M_SUN else 0.0
+        return max(b.radius * AP_STAR_STOP, PH.hold_radius(b.mass, STAR_STOP_G), hot, tide, deep)
 
     def _crash(self, s: Ship, i: int) -> None:
         """s has flown (or fallen) into body i."""
@@ -1721,7 +1740,9 @@ class Sim:
                 m.tech = dataclasses.replace(m.tech, full=e.full, range=e.range)
         self.rearm(v)
         v.hull.heat_soak = boss.toughness     # as much more heat to cook it as hits to break it
-        v.cargo = {ItemId.ROCKET: boss.rockets} if boss.rockets else {}
+        v.cargo = {boss.round: boss.rockets} if boss.rockets else {}
+        if boss.round == ItemId.GRAV_TORPEDO:
+            SG.load(v)
         v.post = (sx, sy, pos)
         v.frame = V.Frame((self.rng.uniform(-1, 1), self.rng.uniform(-1, 1), 0.0))
         return v
@@ -1972,7 +1993,7 @@ class Sim:
                    blueprints=(), points: dict[str, int] | None = None, feats=(),
                    kept=(), advanced: dict[str, int] | None = None, charted=(),
                    treaties: dict[str, dict] | None = None, daily: str = "",
-                   errands: dict | None = None, reach: int = 0, known=()) -> int:
+                   errands: dict | None = None, reach: int = 0, known=(), clues=()) -> int:
         """Register a player (in the shipyard, no ship in space yet)."""
         pid = self._alloc_id()
         self.players[pid] = PlayerState(name, credits)
@@ -1981,15 +2002,18 @@ class Sim:
         self.players[pid].missions_done = max(0, missions)
         self.players[pid].vault = dict(vault or {})
         self.players[pid].unlocked = set(unlocked)
+        self.players[pid].shared = self.shared
         self.players[pid].blueprints = set(blueprints) - set(self.shared.parts)
         self.players[pid].points.update(points or {})
         self.players[pid].feats = set(feats)
         self.players[pid].daily = daily
         self.players[pid].reach, self.players[pid].known = reach, set(known)
+        self.players[pid].clues = list(clues)
         if errands:
             st, had = self.players[pid], errands.get("had")
             st.errand = ER.Errand.from_json(errands.get("now"), self)
             st.errands_day = str(errands.get("day", ""))
+            st.clue_day = str(errands.get("intel", ""))
             st.errands_had = {x for x in had if isinstance(x, str)} if isinstance(had, list) else set()
         self.players[pid].kept = tuple(kept)
         self.players[pid].advanced = dict(advanced or {})
@@ -2001,7 +2025,7 @@ class Sim:
         """What to save of a pilot's planet missions."""
         st = self.players[pid]
         return {"now": st.errand.to_json() if st.errand is not None else None,
-                "day": st.errands_day, "had": sorted(st.errands_had)}
+                "day": st.errands_day, "intel": st.clue_day, "had": sorted(st.errands_had)}
 
     def _spawn_point(self, info: SectorInfo, station: SBody) -> tuple[V.Vec, V.Vec]:
         """(position, facing) for a ship leaving a station: on the far side
@@ -2780,7 +2804,7 @@ class Sim:
 
     @staticmethod
     def _part_names(parts) -> str:
-        return " and ".join(PARTS[p].name for p in sorted(parts))
+        return " and ".join(print_name(p) for p in sorted(parts))
 
     def builds(self, pid: int) -> set[int]:
         """The blueprint parts this pilot's shipyard has: their own, and what
@@ -2828,7 +2852,7 @@ class Sim:
         p, s = self.players[pid], self.ships.get(pid)
         if s is None or s.docked is None or part not in p.blueprints:
             return "!That blueprint is not aboard."
-        name, where = PARTS[part].name, self._blueprint_place(s)
+        name, where = print_name(part), self._blueprint_place(s)
         if not where:
             return "!Only at a Waypoint or your own station."
         if where == "own" or part in PERSONAL:
@@ -2838,6 +2862,7 @@ class Sim:
             p.blueprints.discard(part)
             p.record_dirty = p.catalog_dirty = True
             return f"{name}: your starbase can fit it now." if part in BASE_PARTS else \
+                f"{name}: every station sells it to you now." if part in ITEM_PRINTS.values() else \
                 f"{name}: in your shipyard now."
         self.shared.share(part, p.name)
         for q in self.players.values():
@@ -2849,7 +2874,8 @@ class Sim:
                  f"{name} blueprint shared: {BLUEPRINT_PAY:,} cr.")
         self.award(pid, "diplomacy")
         text = f"{p.name} shared the {name} blueprint: every " + (
-            "starbase can fit it now." if part in BASE_PARTS else "shipyard sells it now.")
+            "starbase can fit it now." if part in BASE_PARTS else
+            "station sells it now." if part in ITEM_PRINTS.values() else "shipyard sells it now.")
         for q in self.players:
             if q != pid:
                 self.send(q, P.Msg(Channel.SYSTEM, text))
@@ -3955,11 +3981,17 @@ class Sim:
             else:
                 dl.disc(p[0], p[1], max(4.0, rad), Color.DKPURPLE, ring=True)
         elif b.kind == BodyKind.BLACK_HOLE:
-            # its shadow (2.6 horizon radii), ringed by the hot disc feeding it
-            disc = rad * ACCRETION_RADII
-            dl.disc(p[0], p[1], max(4.0, disc), Color.ORANGE, ring=True)
-            dl.disc(p[0], p[1], max(3.0, disc * 0.6), Color.RED, ring=True)
-            dl.disc(p[0], p[1], max(2.0, rad * 2.6), Color.SPACE)
+            # its shadow and what falls into it, bent round it by its pull
+            kind, disc = D.hole_kind(b.look), VW.FOCAL * PH.disc_radius(b.radius) / c[2]
+            if disc < 3.0:
+                if kind.gas:                     # (bare and this far off: nothing to see)
+                    dl.disc(p[0], p[1], 1, kind.core)
+            elif dl.sprites is not None:
+                dl.texture(D.hole(b.look), p[0], p[1], disc, obj=obj, fallback=kind.core)
+            else:
+                if kind.gas:
+                    dl.disc(p[0], p[1], disc, kind.core, ring=True)
+                dl.disc(p[0], p[1], max(2.0, disc * D.HOLE_SHADOW), Color.SPACE)
 
     def begin_output(self) -> None:
         """Share a position snapshot across contacts or views of a settled tick."""
@@ -4026,6 +4058,7 @@ class Sim:
         self.ticks += self.n
         self._drag()                 # everything moves on with the planet it is near
         self._boss_wakes()
+        self.singulars.pull()
         if self.every(SECTOR_REFRESH):
             for pid, st in self.players.items():
                 s = self.ships.get(pid)
@@ -4093,6 +4126,7 @@ class Sim:
             self.treaties.step()             # (first: it keeps the others off those it talks with)
             self.voids.step()
             self.magnetars.step()
+            self.singulars.step()
             self.wakes.step()
             self.errands.step()
             self.spars.step()
@@ -5177,6 +5211,8 @@ class Sim:
         if count > 0 and not AD.sold(st, it):
             if it.id in OUTER_ITEMS:
                 return self.market_msg(pid, f"Dock in ring {OUTER_ITEMS[it.id]} once first.")
+            if it.id in ITEM_PRINTS:
+                return self.market_msg(pid, "It takes a blueprint first.")
             if it.id == ItemId.ELECTRUM:
                 return self.market_msg(pid, "Not sold: collect it.")
             return self.market_msg(pid, f"No {name} for sale: collect it." if it.cat == ItemCat.GAS
@@ -5683,6 +5719,8 @@ class Sim:
         else:
             rep = target.hull.apply(sec, dmg, aim, spare)
             rep.flags |= shielded
+        if by is not None and by.boss is not None and by.boss.bite and aim & by.boss.aim and not target.hull.dead:
+            target.hull.bite(sec, aim, total * by.boss.bite * by.might, rep)
         if jolt > 0 and not target.hull.dead:
             target.hull.jolt(sec, jolt, rep)
         self._after_damage(target, rep, attacker)

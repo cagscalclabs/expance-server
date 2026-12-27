@@ -48,6 +48,7 @@ RECIPES: dict[int, Recipe] = {
     I.TORPEDO: Recipe({I.TITANIUM: 2, I.STEEL: 4}),
     I.HEAVY_TORPEDO: Recipe({I.TITANIUM: 4, I.STEEL: 10}),
     I.TEMPORAL: Recipe({I.ELECTRUM_PLATE: 4, I.STEEL: 12}),
+    I.GRAV_TORPEDO: Recipe({I.TITANIUM: 4, I.STEEL: 20}),
     I.HARDPOINT_KIT: Recipe({I.TITANIUM: 10, I.STEEL: 20}),
     I.HYDROGEN: Recipe({I.STEEL: 1}, 20),
     I.DEUTERIUM: Recipe({I.STEEL: 1}, 8),

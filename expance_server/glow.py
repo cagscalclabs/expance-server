@@ -10,8 +10,8 @@ second in a turn, where this makes about twice that.) The tint and the
 halo's colours are palette entries of the client's own (protocol.GLOW_COLORS),
 so a change of light costs it nothing to show.
 
-A new phenomenon that shines (a pulsar, a gamma-ray burst) is an entry in
-SOURCES.
+A new phenomenon that shines (a pulsar) is an entry in SOURCES; one that comes and
+goes (a flare, a gamma-ray burst) raises the level of what it comes from (_sector_lights).
 """
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ import numpy as np
 
 from . import defaults as D
 from . import magnetar as MG
+from . import singularity as SG
 from . import physics as PH
 from . import protocol as P
 from . import raster as R
@@ -51,7 +52,7 @@ HULL_STEP, HULL_REST = 24.0, 4.0         # deg the light swings before the pilot
 HULL_WAIT = 8                            # views between two of them at rest
 HALO_CUT = 24                            # a disc this big hides the halo's middle: left out
 MIN_LEVEL = 0.02
-HOLE_RGB = (255, 150, 70)
+BURST_RGB = (190, 215, 255)              # a gamma-ray burst, as the eye has it
 AMBIENT_DEEP, CORE_DEEP = 2.2, 1.5       # the colour's own depth: far from the source, near it
 
 
@@ -73,9 +74,10 @@ def _star(b: SBody, seed: int, d: float) -> tuple[float, tuple, float]:
 
 
 def _hole(b: SBody, seed: int, d: float) -> tuple[float, tuple, float]:
-    from .sim import ACCRETION_RADII
-    disc = b.radius * ACCRETION_RADII
-    return 1.0 - math.log10(max(1.0, d / disc)) / math.log10(HOLE_REACH), HOLE_RGB, disc
+    kind, disc = D.hole_kind(b.look), PH.disc_radius(b.radius)
+    level = 1.0 - math.log10(max(1.0, d / disc)) / math.log10(HOLE_REACH)
+    # (bare: no light at all. The halo starts at the shadow: from the disc's edge there would be a gap round it)
+    return level * kind.gas if level > 0 else level, kind.rgb, disc * D.HOLE_SHADOW
 
 
 def _nebula(b: SBody, seed: int, d: float) -> tuple[float, tuple, float]:
@@ -117,6 +119,10 @@ def _sector_lights(sim: Sim, s: Ship) -> list:
     if burst > 0:                                    # a magnetar's flare: seen all over its sector
         out = [(min(1.0, max(level, 0.0) + 0.6 * burst), *rest) if rest[-1] == BodyKind.STAR
                else (level, *rest) for level, *rest in out]
+    burst = SG.flash(sim, info.env)
+    if burst > 0:                                    # a black hole's gamma-ray burst: likewise
+        out = [(min(1.0, max(level, 0.0) + 0.8 * burst), tuple(c + (w - c) * burst for c, w in zip(rgb, BURST_RGB)),
+                *rest) if rest[-1] == BodyKind.BLACK_HOLE else (level, rgb, *rest) for level, rgb, *rest in out]
     return out
 
 

@@ -885,7 +885,7 @@ class Session:
                                   points=st.points, feats=st.feats, kept=st.kept,
                                   advanced=st.advanced, charted=st.charted, treaties=st.treaties,
                                   daily=st.daily, errands=sim.errands_saved(self.pid),
-                                  reach=st.reach, known=st.known,
+                                  reach=st.reach, known=st.known, clues=st.clues,
                                   # with the workshop's queue: what a job took and the
                                   # job itself must never be saved one without the other
                                   ship=(sim.ship_state(self.pid, leaving=False)
@@ -982,7 +982,7 @@ class GameServer:
         self.galaxy = Galaxy(seed, world, ALPHA_EPOCH_UNIX if start is None else start,
                              self.growth.rings, tuple(self.growth.seeds), self.endgame.final(),
                              self.endgame.phase == EG.WON, self.growth.odd_from,
-                             self.growth.magnetar_from)
+                             self.growth.magnetar_from, self.growth.singular_from)
         self.news = News(f"{data_dir}/news.json" if data_dir else None)
         self.policy = AssetPolicy(f"{data_dir}/asset_policy.json" if data_dir else None)
         self.stations = StationBook(f"{data_dir}/stations.json" if data_dir else None)
@@ -1031,7 +1031,8 @@ class GameServer:
         self.world_cfg = WorldConfig(seed, world, training_drones, stock_only, self.sim.pvp,
                                      raster, self.galaxy.start, self.galaxy.rings,
                                      self.galaxy.seeds, self.galaxy.final, self.galaxy.hole,
-                                     self.galaxy.odd_from, self.galaxy.magnetar_from)
+                                     self.galaxy.odd_from, self.galaxy.magnetar_from,
+                                     self.galaxy.singular_from)
         R.use(raster, warm=render_workers == 0)   # for views rendered here (no workers)
         self.pool: RenderPool | None = None
         # battle films (battles.py): set up in start()
@@ -1141,7 +1142,8 @@ class GameServer:
                                    self.store.daily(session.key),
                                    self.store.errands(session.key),
                                    self.store.reach(session.key),
-                                   self.store.known(session.key))
+                                   self.store.known(session.key),
+                                   self.store.clues(session.key))
 
     def leave(self, session: Session) -> None:
         if session.pid is not None:

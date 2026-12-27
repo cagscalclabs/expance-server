@@ -225,6 +225,7 @@ saved with the ship). A new launcher loads its family's first round.
 | Salvo rocket | rocket | 14 + 22 | 900 m/s | — | — | unguided, fast and cheap: for fire at will at close range |
 | Torpedo | torpedo | 30 + 140 | 378 m/s | 25 °/s | 12 km | the tube's default |
 | Heavy torpedo | torpedo | 45 + 260 | 270 m/s | 15 °/s | 14 km | slower still, breaks a corvette |
+| Grav torpedo | torpedo | 45 + 260 | 270 m/s | 15 °/s | 14 km | as the heavy one, but 35 % of it passes shields and armor and strains every section alike (`actions.hit_grav`) |
 | Dart | dart | 3 + 9 | 900 m/s | 180 °/s | 5 km | |
 
 **Fire at will** (ACTION 10, 5 PU from the capacitor, a hostile lock):
@@ -271,6 +272,7 @@ every part, frame and item has one.
 | Dart | 15 kg | 15 cr | 7 cr | Dart rack | a laser-guided 70 mm rocket (about 15 kg) |
 | Salvo rocket | 30 kg | 20 cr | 10 cr | Rocket pod | between a 15 kg unguided 70 mm rocket and a 48 kg unguided 127 mm rocket; no seeker |
 | Heavy torpedo | 1,200 kg | 950 cr | 475 cr | Torpedo tube | between a 690 kg anti-ship missile and a 1.7 t heavyweight torpedo |
+| Grav torpedo | 1,300 kg | 1,600 cr + blueprint | 800 cr | Torpedo tube | a heavy torpedo (1,200 kg) and 100 kg of tungsten: the pair of dense masses that make its wave |
 | Temporal charge | 1,400 kg | not sold | — | Torpedo tube | a heavy torpedo (1,200 kg) and the device that does the rest; below a 1.7 t heavyweight torpedo |
 | Hydrogen | 1 kg | 2 cr | 1 cr | Fusion reactor | gas by weight: a unit is a kilogram |
 | Deuterium | 1 kg | not sold | 3 cr | Fusion reactor | likewise |
@@ -664,6 +666,7 @@ price in time, at 0.5 cr a second:
 | Homing rocket | 1 steel | 1.7 min |
 | Torpedo | 2 titanium, 4 steel | 13 min |
 | Heavy torpedo | 4 titanium, 10 steel | 32 min |
+| Grav torpedo | 4 titanium, 20 steel | 53 min |
 | Temporal charge | 4 electrum plates, 12 steel | 80 min |
 | Hardpoint kit | 10 titanium, 20 steel | 83 min |
 | 20 kg hydrogen, 8 deuterium, 4 helium-3 or 1 exotic gas | 1 steel | 1.2 to 1.6 min |
@@ -834,6 +837,30 @@ to any of them, and give the Dynamo 35 % of its shields back. It pays 14,000 cr 
 with strength, and 25 % more per ring), plates and the **Arc cannon** and **Fabricator** blueprints; then the
 sector is quiet for 30 min. In simulated fights a lone Warden with level-3 guns loses, in 25 s
 in steel and nearly 90 s in titanium; three win or hold out.
+
+**Black holes** (`singularity.py`): one sector in each ring (not in rings that were
+open before there were any: world.json `singular_from`), without a Waypoint, round a
+black hole ("Singularity"): 55 % of them 5–50 suns, 25 % 100–5,000, 20 % supermassive, 100,000–110,000 suns
+(more, and its gravity well would fill the sector). Of a supermassive one there is
+one warning, when a pilot comes in: "Command indicates that the event horizon of this
+singularity is closer than we think. Proceed with caution." What it feeds on is random
+(`galaxy.hole_look`): 0–3 gas clouds, which make its disc brighter, and how hot that is. The
+radiation of a hot one heats ships as starlight does, as far as 0.5 or 0.9 radii of its gravity
+well. **Gamma-ray bursts** come 30 to 110 s apart, with 10 s of warning: 60 thermal within
+half a well's radius, then less with the square root of the distance; the shield facing
+the hole takes it first, and behind a planet, in warp or docked there is none. A pilot who stays out of
+warp there is hunted by **Baryx** (a raider's hull with a beam laser, a shield and one grav torpedo;
+damage × 0.6), in waves of 1, 2 and 2–3, then by the **Baryx Maw** with one more: the
+Corona's hull in titanium with 3 disruptors, a plasma cannon, 2 burst lasers, a torpedo tube
+(4 grav torpedoes in all), 3 shields and a level-3 auto-repair; hull and heat × 7, damage × 0.7.
+It aims for drives and reactors (`Boss.aim`), and each shot does 0.7 of its damage to one of them
+besides, whatever is in the way (`Boss.bite`). A pilot without a drive or without
+anything that makes power it leaves alone: it and its Baryx turn away, and the ship falls into the hole within
+75 s, unless a drive and power come back or the Maw is destroyed. Radiation, bursts and tides do nothing to any of them.
+It pays 15,000 cr (more with strength, and 25 % more per ring), plates and the **Grav torpedo** blueprint;
+then the sector is quiet for 30 min. In simulated fights in ring 1 a lone Corvette with every
+upgrade at level 3 beats the Maw one time in three, two of them nearly always; three Wardens with level-3 guns
+mostly end up in the hole.
 
 **The Relic** (`relic.py`): one sector of ring 9 has a machine the size of a moon,
 and the last conventional boss. The **Relic Custodian** (the Corona's hull in

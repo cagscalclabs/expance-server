@@ -121,7 +121,7 @@ def test_each_ring_has_one_and_it_keeps_the_rest_as_it_was(tmp_path):
     for r in range(1, G.MAX_RINGS + 1):
         cells = G.ring_cells(r)
         assert [c for c in cells if g.sector(*c).env == MAGNETAR] == [magnetar_sector(SEED, r)]
-        old, new = G.ring_plan(SEED, r, False), G.ring_plan(SEED, r)
+        old, new = G.ring_plan(SEED, r, False, False), G.ring_plan(SEED, r, True, False)
         assert [c for c in cells if old[c] != new[c]] == [magnetar_sector(SEED, r)]
         assert old[magnetar_sector(SEED, r)] not in (G.VOID, G.WAYPOINT, G.RELIC)
         star = g.sector(*magnetar_sector(SEED, r)).bodies[0]

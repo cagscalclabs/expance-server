@@ -93,7 +93,7 @@ def test_what_a_ring_holds(seed):
         bare, other = bare + sum(not i.bodies for i in rest), other + len(rest)
         for c in cells:
             assert g.nearest_station(*c)
-    assert 0.18 < bare / other < 0.4
+    assert 0.16 < bare / other < 0.4
 
 
 def test_each_ring_is_dealt_its_own_hand():
@@ -137,7 +137,8 @@ def test_the_growth_setting():
 
 
 def test_an_empty_sector_is_flown_scanned_and_drawn_like_any_other(sim):
-    where = next(c for c in ring_cells(1) if not sim.galaxy.sector(*c).bodies)
+    sim = S.Sim(Galaxy(SEED, "alpha", rings=3), seed=3)
+    where = next(c for r in (1, 2, 3) for c in ring_cells(r) if not sim.galaxy.sector(*c).bodies)
     a = pilot(sim, "ann", sector=where)
     b = pilot(sim, "bob", at=(2000.0, 0.0, 0.0), sector=where)
     assert not sim.sector_msg(a.id).bodies

@@ -150,6 +150,7 @@ class ItemId(IntEnum):
     FREIGHT = 15         # a planet mission's crates (errands.py)
     ELECTRUM = 16        # the mineral, by the piece (electrum.py)
     ELECTRUM_PLATE = 17  # ... and its alloy with titanium
+    GRAV_TORPEDO = 18    # (torpedo family; from a blueprint: the Baryx Maw's)
 
 
 @dataclass(frozen=True)
@@ -306,10 +307,14 @@ del P_, L, PL, DS, SL, EL
 # parts no shipyard sells until a blueprint is handed in: a boss drops it
 # (sim.BOSSES), the pilot's own station unlocks the part for them, a Waypoint
 # for everyone (Sim.redeem_blueprint)
+# an item's blueprint: its number among the parts' (a part's own is its id). Unlocked,
+# stations sell the item (advanced.sold)
+ITEM_PRINTS = {ItemId.GRAV_TORPEDO: 128 + ItemId.GRAV_TORPEDO}
 BLUEPRINT_PAY = 10_000       # cr for sharing one at a Waypoint (and a diplomacy point)
 BLUEPRINTS = frozenset({PartId.ADVANCED_DRIVE, PartId.CORONA_DRIVE, PartId.SOLAR_PULSE,
                         PartId.CLOAK, PartId.SLIPSTREAM, PartId.QI_DRIVE, PartId.ARC_CANNON,
-                        PartId.FABRICATOR, PartId.ADVANCED_SHIELDS, PartId.ADVANCED_EMITTER})
+                        PartId.FABRICATOR, PartId.ADVANCED_SHIELDS, PartId.ADVANCED_EMITTER,
+                        *ITEM_PRINTS.values()})
 # these come with a ship the pilot bought (HullFrame.blueprint): theirs alone wherever they are
 # handed in, never shared, and no pay for it
 PERSONAL = frozenset({PartId.ADVANCED_SHIELDS, PartId.ADVANCED_EMITTER})
@@ -330,6 +335,11 @@ def sold_further_out(old: Design | None, new: Design, ring: int) -> int | None:
         if ring < least and new.count(part) > (old.count(part) if old is not None else 0):
             return part
     return None
+
+
+def print_name(k: int) -> str:
+    """What a blueprint (one of BLUEPRINTS) is of."""
+    return PARTS[k].name if k in PARTS else ITEMS[k - 128].name
 
 
 def buildable(part: int, unlocked=()) -> bool:
@@ -354,6 +364,9 @@ MUNITIONS: dict[int, Munition] = {m.item: m for m in (
              ticks(45), 50.0, 14000.0, 110.0, 1, A.hit_warhead),
     Munition(ItemId.TEMPORAL, Family.TORPEDO, 40.0, 320.0, 40.0, 55.0, 330.0, 20.0, ticks(34),
              ticks(42), 50.0, 14000.0, 130.0, 1, A.hit_temporal),
+    # a heavy torpedo's yield, but part of it goes straight to the ship (A.hit_grav)
+    Munition(ItemId.GRAV_TORPEDO, Family.TORPEDO, 45.0, 260.0, 32.0, 43.0, 270.0, 15.0, ticks(36),
+             ticks(45), 50.0, 14000.0, 110.0, 1, A.hit_grav),
     Munition(ItemId.DART, Family.DART, 3.0, 9.0, 120.0, 300.0, 900.0, 180.0, ticks(5), ticks(7),
              15.0, 5000.0, 14.0, 2, A.hit_warhead),
 )}
@@ -466,6 +479,9 @@ ITEMS: dict[int, Item] = {i.id: i for i in (
     # a heavy torpedo's motor and guidance round a warhead nobody can explain,
     # lead-dense: a little more than the heavy torpedo
     Item(ItemId.TEMPORAL, "Temporal charge", 1400, 2400, explosive=True, stocked=False),
+    # a heavy torpedo (1,200 kg) with a pair of dense masses that spin up and collide as it
+    # goes off: 100 kg of tungsten more. Sold to who has its blueprint (ITEM_PRINTS)
+    Item(ItemId.GRAV_TORPEDO, "Grav torpedo", 1300, 1600, explosive=True, stocked=False),
     # a small guided rocket, like a laser-guided 70 mm rocket (about 15 kg)
     Item(ItemId.DART, "Dart", 15, 15, explosive=True),
     # alloy plates, all the same size: 1 m x 0.5 m x 25 mm (12.5 litres).
@@ -1005,6 +1021,16 @@ DYNAMO_DESIGN = _armed(dataclasses.replace(
        (P.FUSION_DRIVE, P.FUSION_DRIVE, P.ARC_CANNON),
        (P.SHIELD, P.BURST_LASER, P.RADIATOR), (P.SHIELD, P.BURST_LASER, P.RADIATOR),
        (P.BRIDGE, P.ARC_CANNON, P.AUTO_REPAIR), (P.FUSION_REACTOR, P.FUSION_REACTOR)),
+    hull_alloy=Alloy.TITANIUM), 2).with_level(Section.DORSAL, 2, StatId.REPAIR, 3)
+# a black hole's (singularity.py): Baryx, with a grav torpedo each, and their Maw, whose guns
+# reach into modules (disruptors) and burn (plasma)
+BARYX_DESIGN = _d(FrameId.VEX_RAIDER, (P.BEAM_LASER, P.TORPEDO_TUBE), (P.FUSION_DRIVE, P.RADIATOR),
+                  (P.SHIELD,), (P.RCS,), (P.BRIDGE,), (P.FUSION_REACTOR,))
+MAW_DESIGN = _armed(dataclasses.replace(
+    _d(FrameId.VEX_CORONA, (P.DISRUPTOR, P.PLASMA_CANNON, P.TORPEDO_TUBE, P.SHIELD),
+       (P.FUSION_DRIVE, P.FUSION_DRIVE, P.DISRUPTOR),
+       (P.HEAVY_SHIELD, P.BURST_LASER, P.RADIATOR), (P.HEAVY_SHIELD, P.BURST_LASER, P.RADIATOR),
+       (P.BRIDGE, P.DISRUPTOR, P.AUTO_REPAIR), (P.FUSION_REACTOR, P.FUSION_REACTOR)),
     hull_alloy=Alloy.TITANIUM), 2).with_level(Section.DORSAL, 2, StatId.REPAIR, 3)
 # the Relic's (relic.py): its Custodian, shielded on both sides with guns all round, and the
 # Sentinels that feed those shields

@@ -14,7 +14,8 @@ AT the place, out of warp and slow (`_there`).
 
 Pay follows the work (`_pay`): the way there and back, what is fought (by the
 strength of the hostiles there), and the risk; and, as all pay does, it grows
-with the ring (sim.ring_pay). Hostiles pay their usual bounty besides.
+with the ring (sim.ring_pay). Hostiles pay their usual bounty besides. A few pay in
+intel instead (clues.py), one a day for each pilot.
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ import random
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING
 
+from . import clues as CU
 from . import cloak as CL
 from . import gas as GA
 from . import protocol as P
@@ -154,6 +156,7 @@ class Errand:
     limit: int = 0             # s from taking it (0: none)
     stops: list[int] = field(default_factory=list)      # tour: still to visit
     reach: float = 0.0         # star: m from it
+    intel: bool = False        # pays a clue instead (an offer: to whom it may, Errands.in_intel)
     # under way
     done: float = 0.0          # of n
     left: float = 0.0          # s of the limit
@@ -176,7 +179,7 @@ class Errand:
                 ("n", 0, 100_000), ("item", 0, 255), ("line", 0, 255), ("limit", 0, 1_000_000), ("stage", 0, 1_000))}
             real = {k: float(num(d[k], 0.0, 1e15)) for k in ("level", "might", "reach", "done", "left", "span")}
             e = cls(kind=d["kind"], goods=str(d["goods"])[:24], who=str(d["who"])[:16],
-                    stops=[int(num(i, 0, 255)) for i in d["stops"]], **whole, **real)
+                    stops=[int(num(i, 0, 255)) for i in d["stops"]], intel=d.get("intel") is True, **whole, **real)
             if e.kind not in KINDS or not sim.galaxy.valid(e.sx, e.sy) or e.item and e.item not in ITEMS:
                 return None
             info = sim.galaxy.sector(e.sx, e.sy)
@@ -284,6 +287,9 @@ class Errands:
                 for kind in kinds:
                     e = self._make(rng, info, i, kind)
                     if e is not None:
+                        # (dice of its own: which jobs there are does not hang on it)
+                        e.intel = mix32(info.seed16, i, sx, sy, datetime.date.fromisoformat(day).toordinal(),
+                                        len(made[sx, sy, i]), 0x1A7E1) / 2 ** 32 < CU.CHANCE
                         made[sx, sy, i].append(e)
                     if len(made[sx, sy, i]) == OFFERS:
                         break
@@ -293,6 +299,14 @@ class Errands:
         """... less those this pilot has had."""
         self._new_day(st)
         return [e for k, e in enumerate(self.offers(sx, sy, i)) if f"{sx},{sy},{i},{k}" not in st.errands_had]
+
+    def in_intel(self, st: PlayerState, e: Errand) -> bool:
+        """Does this offer pay this pilot in intel?"""
+        return e.intel and st.clue_day != self.today() and CU.any_left(self.sim, st, e.sx, e.sy)
+
+    def reward(self, st: PlayerState, e: Errand) -> str:
+        """What an offer pays this pilot, or the mission they are on, in a word."""
+        return "Intel" if (e.intel if e is st.errand else self.in_intel(st, e)) else f"{e.pay:,} cr"
 
     def _new_day(self, st: PlayerState) -> None:
         if st.errands_day != self.today():
@@ -490,7 +504,9 @@ class Errands:
             return "!They are your friends."
         if offer.kind == "freight" and cargo_kg(s.cargo) + offer.n * ITEMS[CRATE].mass_kg > sim.hold_capacity(s):
             return f"!The hold needs room for {offer.n * ITEMS[CRATE].mass_kg:,} kg."
-        e = Errand(**{**asdict(offer), "limit": self.limit(s, offer)})
+        e = Errand(**{**asdict(offer), "limit": self.limit(s, offer), "intel": self.in_intel(st, offer)})
+        if e.intel:
+            st.clue_day = self.today()
         e.left = float(e.limit)
         st.errands_had.add(f"{s.sx},{s.sy},{i},{next(k for k, x in enumerate(self.offers(s.sx, s.sy, i)) if x is offer)}")
         st.errand, st.record_dirty = e, True
@@ -500,8 +516,8 @@ class Errands:
             sim._cargo_changed(s)
         if e.kind == "escort":
             e.span = V.dist(s.pos, sim.where(e.sx, e.sy)[e.place])
-        self._tell(pid, f"{KINDS[e.kind].title.upper()}: {self.says(e)} {e.pay:,} cr.")
-        return f"Taken: {KINDS[e.kind].title.lower()}, {e.pay:,} cr."
+        self._tell(pid, f"{KINDS[e.kind].title.upper()}: {self.says(e)} {self.reward(st, e)}.")
+        return f"Taken: {KINDS[e.kind].title.lower()}, {self.reward(st, e)}."
 
     def give_up(self, pid: int) -> str:
         """Costs nothing, but the planet's other jobs for the day."""
@@ -572,8 +588,21 @@ class Errands:
         st = self.sim.players[pid]
         e = st.errand
         self._drop(pid)
+        if e.intel and (clue := CU.draw(self.sim, st, e.sx, e.sy)) is not None:
+            return self._intel(pid, st, e, clue)
         self.sim.pay(pid, e.pay, CreditReason.MISSION,
                      f"{KINDS[e.kind].title.upper()} COMPLETE: {text}{e.pay:,} cr from {self.name(e, e.giver)}.")
+
+    def _intel(self, pid: int, st: PlayerState, e: Errand, clue: int) -> None:
+        """Paid with a clue: it is on their PDA."""
+        from . import panel as PN
+        st.clues.append(clue)
+        st.record_dirty = True
+        what, of, _ = CU.title(self.sim, clue)
+        self._tell(pid, f"{KINDS[e.kind].title.upper()} COMPLETE. Intel: {of}, {what.lower()}. Map, PDA page.")
+        if st.ui is not None and st.ui.panel == P.PanelId.PDA:
+            st.ui.sel = 0
+            self.sim.send(pid, PN.build(self.sim, pid))
 
     def fail(self, pid: int, why: str) -> None:
         e = self.sim.players[pid].errand

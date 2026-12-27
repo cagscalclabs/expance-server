@@ -343,9 +343,28 @@ def hit_temporal(sim: Sim, target: Ship, from_world: V.Vec, mun, amount: float, 
     return hit(sim, target, from_world, mun, amount, attacker, name)
 
 
+GRAV_SHARE = 0.35         # of a grav torpedo's yield that goes straight to the ship (hit_grav)
+
+
+def hit_grav(sim: Sim, target: Ship, from_world: V.Vec, mun, amount: float, attacker: int,
+             name: str):
+    """A grav torpedo: GRAV_SHARE of its yield is a gravitational wave. Neither
+    shields nor armor stop that: it wrings the whole frame, every section alike."""
+    from .combat import NSECT
+    rep = hit_warhead(sim, target, from_world, mun, amount * (1.0 - GRAV_SHARE), attacker, name)
+    if rep is None or not target.in_space or target.hull.dead:
+        return rep
+    by = sim.ships.get(attacker)
+    wave = (mun.kinetic + mun.explosive) * amount * GRAV_SHARE * (by.might if by is not None else 1.0)
+    more = target.hull.strain(wave / NSECT)
+    if more is not None:
+        sim._after_damage(target, more, attacker)
+    return rep
+
+
 __all__ = ["ASSIST_DEG", "SALVO_TICKS", "SECTION_AXES", "VERTICAL_ARC", "WEAPON_ARC",
            "can_engage", "emit_bolt",
-           "fire_emitter", "fire_launcher", "hit_arc", "hit_disruptor", "hit_laser", "hit_plasma",
+           "fire_emitter", "fire_launcher", "hit_arc", "hit_disruptor", "hit_grav", "hit_laser", "hit_plasma",
            "hit_solar", "hit_temporal", "star_gain", "STAR_GAIN_MAX", "STAR_GAIN_MIN",
            "hit_warhead", "in_arc", "launch_round", "mount_arc", "mount_axis", "off_axis", "round_of",
            "weapon_reach"]

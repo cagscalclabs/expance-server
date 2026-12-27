@@ -14,7 +14,9 @@ redeemed at the pilot's own station), "blueprints": [part id] (aboard, not redee
 point that can be earned once only), "treaties": {"x,y": {"boss": str, "back": unix
 time}} (whom they have won over: treaty.py), "daily": "YYYY-MM-DD" (the last day they
 had the daily pay), "reach": int (the furthest ring they have docked in: advanced.py),
-"known": [item id] (goods not sold that they have had aboard: fabricator.py), "errands": {"now": errands.Errand | null, "day", "had"}, "callsign": str (account records)}.
+"known": [item id] (goods not sold that they have had aboard: fabricator.py),
+"errands": {"now": errands.Errand | null, "day", "had", "intel": the last day they took a mission that pays in intel},
+"clues": [int] (the intel they have, by number: clues.py), "callsign": str (account records)}.
 Pre-1.3 files stored the design itself as the record; those still load
 (with the starting credits).
 """
@@ -178,13 +180,18 @@ class PilotStore:
         raw = self._record(name).get("known")
         return {i for i in raw if type(i) is int and i in ITEMS} if isinstance(raw, list) else set()
 
+    def clues(self, name: str) -> list[int]:
+        """The intel the pilot has, by number, the oldest first (clues.py)."""
+        from .clues import clean
+        return clean(self._record(name).get("clues"))
+
     def treaties(self, name: str) -> dict[str, dict]:
         """Whom the pilot has won over (treaty.py): {sector: {"boss", "back"}}."""
         raw = self._record(name).get("treaties")
         out: dict[str, dict] = {}
         for k, v in raw.items() if isinstance(raw, dict) else ():
             if re.fullmatch(r"\d{1,3},\d{1,3}", k) and isinstance(v, dict) \
-                    and v.get("boss") in ("champion", "corona", "relic", "void", "magnetar"):
+                    and v.get("boss") in ("champion", "corona", "relic", "void", "magnetar", "singularity"):
                 back = v.get("back", 0.0)
                 out[k] = {"boss": v["boss"], "back": float(back) if isinstance(back, (int, float)) else 0.0}
         return out
@@ -195,7 +202,7 @@ class PilotStore:
             blueprints=None, points: dict[str, int] | None = None, feats=None,
             ship: dict | None | bool = False, kept=None, advanced=None, charted=None,
             treaties: dict[str, dict] | None = None, daily: str | None = None,
-            errands: dict | None = None, reach: int | None = None, known=None) -> None:
+            errands: dict | None = None, reach: int | None = None, known=None, clues=None) -> None:
         """Save what is given, in one write. `ship`: as put_ship() (False:
         leave it as it is)."""
         rec = dict(self._record(name))
@@ -209,6 +216,8 @@ class PilotStore:
             rec["reach"] = int(reach)
         if known is not None:
             rec["known"] = sorted(int(i) for i in known)
+        if clues is not None:
+            rec["clues"] = [int(c) for c in clues]
         if errands is not None:
             rec["errands"] = errands
         if points is not None:

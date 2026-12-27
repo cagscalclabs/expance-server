@@ -5,6 +5,7 @@ import dataclasses
 import pytest
 
 from expance_server import actions as A
+from expance_server import advanced as AD
 from expance_server import panel as PN
 from expance_server import physics as PH
 from expance_server import protocol as P
@@ -49,7 +50,7 @@ def corona(sim, pid, s, ls=160.0, off=3000.0):
 
 
 def kill(sim, key, pid, s):
-    b = next(b for b in (*S.BOSSES, S.SHADE_BOSS, S.DYNAMO_BOSS) if b.key == key)
+    b = next(b for b in (*S.BOSSES, S.SHADE_BOSS, S.DYNAMO_BOSS, S.MAW_BOSS) if b.key == key)
     sim._destroy(sim.spawn_boss(b, s.sx, s.sy, V.add(s.pos, (3000.0, 0.0, 0.0))), pid)
 
 
@@ -350,11 +351,13 @@ def test_your_own_station_unlocks_it_for_you_alone(sol, monkeypatch):
 @pytest.mark.parametrize("part", sorted(SH.BLUEPRINTS - SH.PERSONAL))
 def test_every_blueprint_can_be_won_and_handed_in_both_ways(sol, monkeypatch, part):
     sim, pid, s = sol
-    st, name = sim.players[pid], SH.PARTS[part].name
+    st, name = sim.players[pid], SH.print_name(part)
     other = sim.add_player("Bee")
-    boss = next(b.key for b in (*S.BOSSES, S.SHADE_BOSS, S.DYNAMO_BOSS) if part in b.drops)
+    boss = next(b.key for b in (*S.BOSSES, S.SHADE_BOSS, S.DYNAMO_BOSS, S.MAW_BOSS) if part in b.drops)
 
     def sold(p):
+        if part not in SH.PARTS:                           # (an item's: on every station's Buy tab)
+            return AD.sold(sim.players[p], SH.ITEMS[part - 128])
         if part in SH.BASE_PARTS:                          # (starbases only: no shipyard shows it)
             assert part not in {x.id for m in SS.parts_msgs(sim.builds(p)) for x in m.parts}
             return SH.buildable(part, sim.builds(p))
@@ -476,7 +479,7 @@ def test_blueprints_go_down_with_the_ship(sol):
 def test_the_catalog_grows_with_the_blueprints():
     def ids(unlocked):
         return {p.id for m in SS.parts_msgs(unlocked) for p in m.parts}
-    assert not ids(()) & SH.BLUEPRINTS and len(ids(())) == len(SH.PARTS) - len(SH.BLUEPRINTS)
+    assert not ids(()) & SH.BLUEPRINTS and len(ids(())) == len(set(SH.PARTS) - SH.BLUEPRINTS)
     assert ids({Pt.CORONA_DRIVE}) & SH.BLUEPRINTS == {Pt.CORONA_DRIVE}
     assert ids(SH.BLUEPRINTS) == set(SH.PARTS) - SH.BASE_PARTS
 

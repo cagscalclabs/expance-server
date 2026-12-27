@@ -128,6 +128,7 @@ class WorldConfig:
     hole: bool = False                           # the white hole is there
     odd_from: int = 1                            # the first ring with odd stars
     magnetar_from: int = 1                       # ... with a magnetar
+    singular_from: int = 1                       # ... with a black hole's sector
 
 
 @dataclass
@@ -318,7 +319,7 @@ def worker_main(conn, cfg: WorldConfig) -> None:
         return
     shares = _Shares()
     sim = Sim(Galaxy(cfg.seed, cfg.world, cfg.start, cfg.rings, cfg.ring_seeds, cfg.final, cfg.hole,
-                     cfg.odd_from, cfg.magnetar_from),
+                     cfg.odd_from, cfg.magnetar_from, cfg.singular_from),
               training_drones=cfg.training_drones, seed=cfg.seed, policy=shares, stock_only=False, pvp=cfg.pvp)
     stock_only = cfg.stock_only
     epochs: dict[int, tuple[int, int]] = {}      # pid -> (serial, sprites_epoch)

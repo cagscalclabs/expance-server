@@ -663,7 +663,7 @@ def test_what_shines_is_recorded_with_its_light(recording):
 
 LS = 299_792_458.0
 SHINING = [(P.BodyKind.STAR, "yellow", 499, 6.957e8, 3.828e26), (P.BodyKind.STAR, "yellow", 30, 6.957e8, 3.828e26),
-           (P.BodyKind.STAR, "blue giant", 300, 2.2e9, 7e30), (P.BodyKind.BLACK_HOLE, "", 3, 18_000.0, 0.0)]
+           (P.BodyKind.STAR, "blue giant", 300, 2.2e9, 7e30), (P.BodyKind.BLACK_HOLE, "", 100, 18_000.0, 0.0)]
 
 
 @pytest.mark.skipif(not _gl_ok(), reason="needs OpenGL 3.3 (moderngl) and ffmpeg")
@@ -685,6 +685,9 @@ def test_a_film_shows_suns_and_their_light_however_far(recording, kind, look, ls
     mid = to[70:110, 140:180].sum(-1)
     assert mid.max() > 3 * to[2, 2].sum() / 2 and mid.max() > 100         # the sun itself
     ring = to[90, 160 + 6:].sum(-1)
+    if kind == P.BodyKind.BLACK_HOLE:
+        assert to[90, 160].sum() < 10                                    # its shadow, before the light round it
+        ring = ring[ring.argmax():]
     assert ring[0] >= ring[20] >= ring[-1]                               # its halo, fading outward
     assert to[2, 2].sum() >= away[2, 2].sum() >= sum(BF.GL.DARK)         # space is lit too
     assert np.ptp(away.reshape(-1, 3), axis=0).max() == 0

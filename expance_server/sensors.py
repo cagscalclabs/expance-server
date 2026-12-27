@@ -14,8 +14,8 @@ from typing import TYPE_CHECKING
 
 from . import protocol as P
 from .clock import TICK_RATE
-from .galaxy import HOME, MAGNETAR, VOID, SectorInfo, danger
-from .ships import MAGNAR_DESIGN, MUNITIONS, SHADE_DESIGN, VEX_DESIGN
+from .galaxy import HOME, MAGNETAR, SINGULAR, VOID, SectorInfo, danger
+from .ships import BARYX_DESIGN, MAGNAR_DESIGN, MUNITIONS, SHADE_DESIGN, VEX_DESIGN
 from .tech import Emitter
 
 if TYPE_CHECKING:                                   # pragma: no cover
@@ -62,6 +62,9 @@ def threat(sim: Sim, info: SectorInfo) -> float:
     if info.env == MAGNETAR and not sim.magnetars.beaten(info.sx, info.sy):
         level, might = danger(info.sx, info.sy, (0.0, 0.0, 0.0))
         most = max(most, sim.magnetars.WAVES[-1][1] * math.sqrt(level * might) * tech_level(MAGNAR_DESIGN))
+    if info.env == SINGULAR and not sim.singulars.beaten(info.sx, info.sy):
+        level, might = danger(info.sx, info.sy, (0.0, 0.0, 0.0))
+        most = max(most, sim.singulars.WAVES[-1][1] * math.sqrt(level * might) * tech_level(BARYX_DESIGN))
     return FAR_BEYOND if sim.endgame.threat(info.sx, info.sy, info.env) else most
 
 
@@ -75,6 +78,7 @@ def enter(sim: Sim, s: Ship) -> None:
     if at not in st.charted:
         st.charted.add(at)
         st.record_dirty = True
+    sim.singulars.enter(s)
     if at != HOME and threat(sim, sim.galaxy.sector(*at)) > OUTMATCHED * tech_level(s.design):
         sim.send(s.id, P.Msg(P.Channel.ALERT, OUTMATCHED_TEXT))
 

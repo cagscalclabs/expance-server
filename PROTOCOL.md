@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.35
+# ExpanCE wire protocol, version 1.36
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -49,6 +49,7 @@ here and lands in both repos together.
 | 1.33 | ACTIONs 18 and 19 move charge between the shield facets |
 | 1.34 | The heavy ships: a section of a design has up to 5 slots, SYSTEMS up to 30 rows, PARTS up to 40 parts; frames 3 Heavy Cruiser and 4 Heavy Corvette, parts 33 Advanced shields, 34 Advanced emitter and 35 Quantum drive, upgrade stat 26, Boost |
 | 1.35 | Pages behind a panel row: UI_ACK key 10 (STAT) and UI flag 0x08 (a page is open: STAT and CLEAR go back). Station screens: Store is now Vault, one for each pilot; a station's inventory is on its Station tab |
+| 1.36 | The PDA, the chart's fourth page: UI class 2, sub 3. A planet mission may pay in intel (its row says Intel for the credits) |
 
 ## Transport
 
@@ -977,7 +978,7 @@ renderer covers every station screen; the client sends the keys pressed
 as PANEL_OP and the server answers each with a new PANEL.
 
 ```
-u8  panel           // 1 station (docked), 2 cargo hold, 3 space (nothing in range), 4 missions, 5 intel
+u8  panel           // 1 station (docked), 2 cargo hold, 3 space (nothing in range), 4 missions, 5 intel, 6 PDA
 u8  tab             // the tab shown
 u8  ntabs           // <= 6
 ntabs × str tab     // tab names (<= 10 chars)
@@ -1059,7 +1060,7 @@ no PANEL. Once the ship has been read, key 0 is answered with the panel, flag
 the only keys that do anything are 1 and 9). While it is open the server also sends
 it unasked, without the flag, when something on it has changed.
 
-Panel 4 (1.28) is the chart's third page (tabs Sector, Tactical, Missions;
+Panel 4 (1.28) is the chart's third page (tabs Sector, Tactical, Missions, PDA;
 the client draws the first two itself, and sends key 9 when it goes to
 them). It lists the patrol, the pilot's planet mission, and what the planet
 the ship is in orbit of offers, or else the planets of the sector that have
@@ -1067,6 +1068,11 @@ work. ENTER takes an offer; on the patrol, the mission or a planet it sets
 the course. DEL on the mission, twice, gives it up. While it is open the
 server sends it again, unasked and without flag 0x04, when what it says has
 changed (every 2 s at most).
+
+Panel 6 (1.36) is the chart's fourth page, the PDA: the intel the pilot has, one row for
+each clue (what about, of what, the sector), the newest first. `detail` is the selected
+clue (up to three lines), so SELECT turns from one to the next; no other key does
+anything but CLOSE. The client turns the pages: it closes one and opens the next.
 
 Within 20 km of a Waypoint there is no combat: no damage is done to or by
 a ship there (training and practice drones excepted), and the Vex leave

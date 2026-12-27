@@ -7,7 +7,7 @@ Panels and their tabs ([left]/[right] on the calculator):
 * STATION ([y=] docked). At a Waypoint: Buy | Sell | Vault | Refit. At a
   player station (only its owner and members dock): Vault (its owner's) |
   Refit | Station, and Buy before that once there is something to buy there
-  (ships.OUTER_ITEMS, for who has docked far enough out).
+  (ships.OUTER_ITEMS, for who has docked far enough out, and ITEM_PRINTS).
   - Buy and Sell are carts: +/- put things in and take them out, nothing
     changes hands until [enter] (so a torpedo too many costs nothing).
   - Vault moves items between the hold and the pilot's vault (+ into it, -
@@ -27,10 +27,12 @@ Panels and their tabs ([left]/[right] on the calculator):
     (stations.py has the rules.)
 * CARGO (Systems [left]/[right]): Systems | Cargo; the hold,
   the blueprints aboard and the pilot's points.
-* MISSIONS (sensors [left]/[right]): Sector | Tactical | Missions; the patrol,
+* MISSIONS (sensors [left]/[right]): Sector | Tactical | Missions | PDA; the patrol,
   the planet mission under way, and in orbit what the planet offers (else which
   planets have work). [enter] sets a course or takes a job, [del] twice gives
   the mission up (errands.py).
+* PDA (the page after Missions): the intel planet missions have paid, the newest
+  first; up / down turns from one clue to the next (clues.py).
 * INTEL ([math], PANEL_SHOW): the locked ship, once a scan has read it: its
   shields, and the state of its modules, section by section (intel.py).
 * SPACE ([y=] in space with nothing in range, PANEL_SHOW): found a
@@ -48,6 +50,7 @@ import textwrap
 from dataclasses import dataclass, field
 
 from . import advanced as AD
+from . import clues as CU
 from . import endgame as EG
 from . import errands as ER
 from . import fabricator as FB
@@ -58,7 +61,7 @@ from . import protocol as P
 from . import stations as SN
 from . import treaty as TY
 from .protocol import PanelId, PanelKey, UiClass, UiSub, UiKey, UiMask, UI_F_BACK, UI_F_SEL, UI_F_REFIT
-from .ships import (ALLOYS, BASE_PARTS, BLUEPRINT_PAY, GENERATORS, ITEMS, MODULE_ITEM, OUTER_ITEMS, OUTER_PARTS, PARTS, PERSONAL, PartId,
+from .ships import (ALLOYS, BASE_PARTS, BLUEPRINT_PAY, GENERATORS, ITEMS, MODULE_ITEM, OUTER_PARTS, PARTS, PERSONAL, PartId, print_name,
                     PRACTICE_ITEM, STATION_MODULES, ItemCat, ItemId, build_plates, buildable,
                     cargo_kg, fit_module)
 from .store import POINTS
@@ -74,6 +77,7 @@ _UI_TO_PANEL = {
     (UiClass.DOCK, UiSub.SPACE):    PanelId.SPACE,
     (UiClass.CARGO, UiSub.HOLD):    PanelId.CARGO,
     (UiClass.CARGO, UiSub.MISSIONS):PanelId.MISSIONS,
+    (UiClass.CARGO, UiSub.PDA):     PanelId.PDA,
     (UiClass.SENSORS, UiSub.SCAN):  PanelId.INTEL,
 }
 
@@ -95,6 +99,7 @@ def _dock_sub(sim, s) -> int:
 def _ui_class_sub(sim, s, ui) -> tuple[int, int]:
     if ui.panel == PanelId.INTEL:     return UiClass.SENSORS, UiSub.SCAN
     if ui.panel == PanelId.MISSIONS:  return UiClass.CARGO,   UiSub.MISSIONS
+    if ui.panel == PanelId.PDA:       return UiClass.CARGO,   UiSub.PDA
     if ui.panel == PanelId.CARGO:     return UiClass.CARGO,   UiSub.HOLD
     if ui.panel == PanelId.SPACE:     return UiClass.DOCK,    UiSub.SPACE
     return UiClass.DOCK, _dock_sub(sim, s)
@@ -187,7 +192,7 @@ def _tabs(sim, s) -> list[tuple[str, str]]:
     if b[0] == "w":
         return [("buy", "Buy"), ("sell", "Sell"), ("vault", "Vault"), ("refit", "Refit")]
     st = sim.players.get(s.id)
-    buy = [("buy", "Buy")] if any(AD.sold(st, ITEMS[i]) for i in OUTER_ITEMS) else []
+    buy = [("buy", "Buy")] if any(AD.sold(st, i) for i in ITEMS.values() if not i.stocked) else []
     vault = [("vault", "Vault")] if st is not None and b[1].owned_by(st.name) else []
     return [*vault, ("refit", "Refit"), *buy, ("station", "Station")]
 
@@ -230,7 +235,7 @@ def op(sim, pid: int, msg: P.PanelOp | P.UiAck) -> P.Ui | None:
     if key == PanelKey.OPEN and panel_id == PanelId.INTEL:
         return sim.intel.press(pid)
     if key == PanelKey.OPEN:
-        if panel_id not in (PanelId.STATION, PanelId.CARGO, PanelId.SPACE, PanelId.MISSIONS):
+        if panel_id not in (PanelId.STATION, PanelId.CARGO, PanelId.SPACE, PanelId.MISSIONS, PanelId.PDA):
             return None
         if ui.panel != panel_id:
             ui.sel = 0
@@ -242,6 +247,8 @@ def op(sim, pid: int, msg: P.PanelOp | P.UiAck) -> P.Ui | None:
             ui.tab = 1
         elif panel_id == PanelId.MISSIONS:
             ui.tab = 2
+        elif panel_id == PanelId.PDA:
+            ui.tab = 3
         elif panel_id == PanelId.STATION and (ui.tab >= len(_tabs(sim, s)) or msg.tab == 0xFF):
             ui.tab = 0
         if panel_id == PanelId.SPACE:
@@ -257,7 +264,8 @@ def op(sim, pid: int, msg: P.PanelOp | P.UiAck) -> P.Ui | None:
     if key != PanelKey.DEL:
         ui.sure = False
     if key == PanelKey.TAB:
-        n = 3 if ui.panel == PanelId.MISSIONS else len(_tabs(sim, s)) if ui.panel == PanelId.STATION else \
+        # (the map's pages are the client's to turn: it opens Missions or the PDA)
+        n = 0 if ui.panel in (PanelId.MISSIONS, PanelId.PDA) else len(_tabs(sim, s)) if ui.panel == PanelId.STATION else \
             2 if ui.panel == PanelId.CARGO else 1
         if 0 <= msg.tab < n:
             ui.tab, ui.sel, ui.page = msg.tab, 0, ()
@@ -327,9 +335,13 @@ def build(sim, pid: int, note: str = "", flags: int = 0) -> P.Ui:
     rows = _rows(sim, pid)
     ui.sel = _selectable(rows, ui.sel, 1) if rows else 0
     if ui.panel == PanelId.MISSIONS:
-        tabs = ["Sector", "Tactical", "Missions"]
+        tabs = MAP_TABS
         title, cols, heads = "Missions", [92, 0], "Mission|How hard|Pay"
         keys = "[enter] take / course  [del] give up|[<][>] tabs  [graph] or [clear] back"
+    elif ui.panel == PanelId.PDA:
+        tabs = MAP_TABS
+        title, cols, heads = "PDA", [52, 0], "Intel|About|Sector"
+        keys = "[^][v] read  [<][>] tabs|[graph] or [clear] back"
     elif ui.panel == PanelId.INTEL:
         tabs, cols, heads = [], [72, 0], "Module|State|Built of"
         keys = "[math] or [clear] back"
@@ -345,6 +357,9 @@ def build(sim, pid: int, note: str = "", flags: int = 0) -> P.Ui:
             keys = "[enter] choose  [<][>] tabs"
     if ui.panel == PanelId.INTEL:
         title, corner, info = sim.intel.header(pid)
+    elif ui.panel == PanelId.PDA:
+        n = len(st.clues)
+        corner, info = f"{n} clue{'' if n == 1 else 's'}", "From planet missions that pay in intel"
     else:
         corner, info = _header(sim, pid, ui)
     total = len(rows)
@@ -424,6 +439,8 @@ def _rows(sim, pid: int) -> list[Row]:
         return _rows_cargo(sim, s)
     if ui.panel == PanelId.MISSIONS:
         return _rows_missions(sim, pid, s)
+    if ui.panel == PanelId.PDA:
+        return _rows_pda(sim, st)
     if ui.panel == PanelId.INTEL:
         return [Row(SCAN_FLAGS[k], cells, (), more) for k, cells, more in IN.rows(sim.intel.read(pid))]
     if ui.panel != PanelId.STATION or _berth(sim, s) is None:
@@ -447,12 +464,15 @@ def _item_detail(it) -> str:
         return f"A fusion reactor runs {GA.KINDS[it.id].minutes:.0f} min on 1 kg.|10 kg a press; the tank fills first."
     if it.id == ItemId.ELECTRUM:
         return "10 kg each. Four and 2 titanium plates|make an electrum plate (fabricator)."
+    if it.id == ItemId.GRAV_TORPEDO:
+        return f"{it.mass_kg:,} kg, explosive. A third of its|yield passes shields and armor."
     if it.id == ItemId.FREIGHT:
         return f"{it.mass_kg} kg each. A planet mission's:|not yours to sell."
     what = "explosive" if it.explosive else "not explosive"
     return f"{it.mass_kg} kg each, {what}.|Sells back at half price."
 
 
+MAP_TABS = ["Sector", "Tactical", "Missions", "PDA"]
 SURE = "!Give it up? Press [del] again."
 
 
@@ -493,6 +513,12 @@ def _rows_invasion(sim) -> list[Row]:
     return rows
 
 
+def _rows_pda(sim, st) -> list[Row]:
+    """The pilot's intel, the newest first; what it says is below the list."""
+    rows = [Row(0, "|".join(CU.title(sim, c)), (), CU.read(sim, c)) for c in reversed(st.clues[-CU.MOST:])]
+    return rows or [Row(DIM, "Nothing yet.", (), "Some planet missions pay in intel. Look|for Intel instead of the credits.")]
+
+
 def _rows_missions(sim, pid: int, s) -> list[Row]:
     from .sim import body_name, patrol_pay
     st = sim.players[pid]
@@ -513,14 +539,14 @@ def _rows_missions(sim, pid: int, s) -> list[Row]:
         rows.append(Row(DIM, "None. Take one below.", ()))
     else:
         left = f"{int(e.left) // 60}:{int(e.left) % 60:02d}" if e.limit else er.rating(e)
-        rows.append(Row(GOOD, f"{ER.KINDS[e.kind].title}|{left}|{e.pay:,} cr", ("errand",), _wrap(er.says(e))))
+        rows.append(Row(GOOD, f"{ER.KINDS[e.kind].title}|{left}|{er.reward(st, e)}", ("errand",), _wrap(er.says(e))))
         rows.append(Row(DIM, er.progress(e, pid)[:P.PANEL_CELL], ("errand",), _wrap(er.says(e))))
     i = er.orbiting(s)
     if i is not None:
         info = sim.galaxy.sector(s.sx, s.sy)
         rows.append(Row(HEAD, f"{body_name(info, i)} has today"))
         jobs = er.open_offers(st, s.sx, s.sy, i)
-        rows += [Row(0, f"{ER.KINDS[o.kind].title}|{er.rating(o)}|{o.pay:,} cr", ("take", o), _wrap(er.says(o, s)))
+        rows += [Row(0, f"{ER.KINDS[o.kind].title}|{er.rating(o)}|{er.reward(st, o)}", ("take", o), _wrap(er.says(o, s)))
                  for o in jobs]
         if not jobs:
             rows.append(Row(DIM, "Nothing more. Ask again tomorrow.", ()))
@@ -578,7 +604,7 @@ def _rows_cargo(sim, s) -> list[Row]:
     p = sim.players[s.id]
     if p.blueprints:
         rows.append(Row(HEAD, "Blueprints aboard"))
-        rows += [Row(0, PARTS[k].name, (), "Yours alone: unlock it at a Waypoint or|"
+        rows += [Row(0, print_name(k), (), "Yours alone: unlock it at a Waypoint or|"
                                            "your own station. Lost if the ship is."
                      if k in PERSONAL else "Hand it in at a Waypoint or your own|"
                                            "station. Lost if the ship is.")
@@ -614,7 +640,7 @@ def _rows_buy(sim, pid, s, ui) -> list[Row]:
     cat = None
     base = _berth(sim, s)[0] == "p"              # (a starbase sells only what is new out there)
     for it in ORDERED_ITEMS:
-        if not AD.sold(st, it) or base and it.id not in OUTER_ITEMS:
+        if not AD.sold(st, it) or base and it.stocked:
             continue
         if it.cat != cat:
             cat = it.cat
@@ -758,7 +784,7 @@ def _rows_refit(sim, pid, s, ui) -> list[Row]:
     where = sim._blueprint_place(s)
     rows.append(Row(HEAD, "Blueprints aboard"))
     for k in sorted(p.blueprints):
-        name = PARTS[k].name
+        name = print_name(k)
         if where and k in PERSONAL and k not in p.unlocked:
             rows.append(Row(GOOD, f"{name}|unlock", ("blueprint", k),
                             "[enter]: you alone can buy it then.|It came with your ship: never shared."))
@@ -954,7 +980,7 @@ def _rows_add(sim, pid, stn) -> list[Row]:
 def _act(sim, pid: int, ui: UiState, row: Row, key: int, text: str) -> str:
     s = sim.ships.get(pid)
     st = sim.players[pid]
-    if ui.panel in (PanelId.CARGO, PanelId.INTEL):
+    if ui.panel in (PanelId.CARGO, PanelId.INTEL, PanelId.PDA):
         return ""
     if ui.panel == PanelId.MISSIONS:
         return _act_missions(sim, pid, ui, row, key) if row.act else ""

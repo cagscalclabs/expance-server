@@ -46,8 +46,11 @@ Ship design, power, damage and balance: see **SHIPS.md**. Wire format:
   names them. A map from before there were odd ones has them only in the rings
   that open later (world.json `odd_from`): no star changes under a station.
 - About 2 % of sectors that would have a star have a **black hole** instead
-  (5–30 solar masses, an event horizon of 15–90 km, no light). Their planets
-  are pushed out past the reach of its tides and its gravity well.
+  (5–30 solar masses, an event horizon of 15–90 km). Their planets
+  are pushed out past the reach of its tides and its gravity well. What falls into a
+  hole decides its look (`galaxy.hole_look`, `defaults.hole`): from a thin ring to a bright,
+  bent disc, a tenth of its well across. Each ring outward has one sector built round one, of any size
+  (`singularity.py`; SHIPS.md, "Black holes").
 - Sector (128,128) is **Home**: a station on Planet 1 (200 ls out), a Vex
   post of up to two at Planet 2 (~190 ls from the station), a gas giant at
   900 ls, and a small asteroid field 0.45 ls from the station.
@@ -545,9 +548,10 @@ it. The server renders the halo, a sprite the calculator keeps and blits; the
 colours are palette entries, so a change of light repaints nothing. (The
 calculator used to paint rings over the whole view: that halved its frame rate
 in a turn.) A star's glow starts at 0.3 × Earth's sunlight and is full at 150 × (about
-41 ls from the Sun); a black hole's starts 30 of its discs away; a nebula tints
+41 ls from the Sun); a black hole's starts 30 of its discs away (a bare one has none); a nebula tints
 the space in and round it. Faint stars are lost in the light. A new kind of
-source (a pulsar, a gamma-ray burst) is one entry in `glow.SOURCES`.
+source (a pulsar) is one entry in `glow.SOURCES`; a flare or a gamma-ray burst raises
+the level of the one it comes from.
 
 Close to a star or a black hole (from level 0.6 on: about 100 ls from the Sun)
 space itself lights up: the ambient colour and the halo both grow faster.
@@ -642,6 +646,16 @@ of it are saved with the pilot (`Errand.to_json`).
   patrols pay. 6,000 cr more where a boss lives, and 25 % more for each ring.
   In the home sector that is about 1,200 cr for a short freight run and up to
   43,000 cr for the hardest raid.
+- **Intel** (`clues.py`): 8 % of the offers pay a clue and no credits; the list says
+  Intel where the pay would be. One such mission a day for each pilot, counted when it
+  is taken: after that, or with nothing left to learn about any open sector, the same
+  offers pay credits. The clue is drawn when the mission is done, never one the pilot
+  has: 65 % about the sector it was flown in, 28 % about another open one (those with a
+  boss eight times as likely, those with nothing in them never), 7 % about the Time-shifters. It may tell what the sector is, its
+  environment, its hostiles, its boss, the technology there or what helps. A pilot's
+  file has the clue's number only; the words are made when the PDA (PANEL 6, the chart's fourth page)
+  shows them. Those about the Time-shifters only hint. A raid cut short pays credits
+  for the waves beaten, as always.
 - Time limits are reckoned from the warp the pilot's ship can hold when they
   take the mission, so a slow ship gets longer.
 - **Where to go** (`guide.py`): a line in the HUD says what the mission needs
@@ -690,6 +704,7 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
   | An asteroid field's core | a rock every 30 s or so, 10-40 kinetic (a dust cloud: 60 s, 2-8) | 3 armor plates (dust: 1) |
   | Void space | its guns can't aim: with one array half the time, with none never | 2 sensor arrays |
   | A magnetar's sector | its flares knock every module offline for seconds | 2 capacitor banks |
+  | A black hole's own sector | its gamma-ray bursts burn the side facing it | 2 radiators |
 
   By the Sun: 1 radiator from 76 ls in, 2 from 39, a drive too from 27, and
   nothing stands closer than about 15 ls. Over Earth: 1 drive at 2 radii, 4 just
@@ -1068,7 +1083,7 @@ the Missions screen's "The invasion" only hint. The World Map leaves the bases o
 the website says nothing of the invasion at all: it is to be found out in the game.
 
 **Treaties** (`treaty.py`) are how diplomacy points count here. While the invasion is
-on, whoever holds a sector (the Vex near their posts and the Sun, Shades in void space, Magnars at a magnetar,
+on, whoever holds a sector (the Vex near their posts and the Sun, Shades in void space, Magnars at a magnetar, Baryx at a black hole,
 the Relic's machines) swarms a pilot who comes, and locks weapons. Without a diplomacy
 point they open fire after 5 s, and pay nothing. With one they wait: 30 s without a shot
 and the sector's boss hails. [y=] answers, a point buys the treaty, and the boss tells

@@ -10,7 +10,7 @@ in a ring is dealt out at random as it opens, and stays (its seed is kept).
 The file (world.json in the data dir): {"v": 1, "born": unix time the map
 began, "rings": n, "seeds": one a ring, "asked": rings an admin wants, "odd_from": the first ring
 with odd stars (a map from before there were any keeps the ones it has), "magnetar_from":
-... with a magnetar (likewise)}.
+... with a magnetar, "singular_from": ... with a black hole's sector (likewise)}.
 """
 from __future__ import annotations
 
@@ -57,6 +57,7 @@ class World:
         self.seeds: list[int] = []
         self.odd_from = 1              # the first ring that has odd stars (galaxy.ODD_STARS)
         self.magnetar_from = 1         # ... and a magnetar
+        self.singular_from = 1         # ... and a black hole of its own (galaxy.SINGULAR)
         self._load()
         had = self.rings
         while self.rings < MAX_RINGS and (self._due() or self.asked > self.rings):
@@ -80,12 +81,14 @@ class World:
         self.seeds = [int(x) for x in d.get("seeds", ())][:self.rings]
         self.odd_from = int(d.get("odd_from", self.rings + 1))
         self.magnetar_from = int(d.get("magnetar_from", self.rings + 1))
+        self.singular_from = int(d.get("singular_from", self.rings + 1))
 
     def _save(self) -> None:
         if self.path is not None:
             _write(self.path, json.dumps({"v": 1, "born": self.born, "rings": self.rings,
                                           "seeds": self.seeds, "asked": self.asked,
-                                          "odd_from": self.odd_from, "magnetar_from": self.magnetar_from}), ".world-")
+                                          "odd_from": self.odd_from, "magnetar_from": self.magnetar_from,
+                                          "singular_from": self.singular_from}), ".world-")
 
     def age_at(self, ring: int) -> float:
         """The map's age in days when the schedule opens this ring."""

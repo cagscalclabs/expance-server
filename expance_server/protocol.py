@@ -18,7 +18,7 @@ from . import clock
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 35
+PROTO_MINOR = 36
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = clock.TICK_RATE   # ticks (and VIEWs) a second
@@ -1757,6 +1757,7 @@ class PanelId(IntEnum):
     SPACE = 3         # [y=] in space with nothing to dock with: build a station
     MISSIONS = 4      # sensors, the third tab: the patrol and the planets' missions
     INTEL = 5         # [math]: scan the locked ship; once read, its shields and modules (intel.py)
+    PDA = 6           # sensors, the fourth tab: the intel the pilot has (clues.py, 1.36)
 
 
 class PanelKey(IntEnum):
@@ -1916,7 +1917,8 @@ class UiSub(IntEnum):
     SPACE    = 3   # [y=] in space: found station / build site
     # UiClass.CARGO
     HOLD     = 1   # Systems + Cargo tabs
-    MISSIONS = 2   # Sector + Tactical + Missions tabs
+    MISSIONS = 2   # the map's third page: Sector | Tactical | Missions | PDA
+    PDA      = 3   # ... and its fourth (1.36)
     # UiClass.SENSORS
     SCAN     = 1   # locked ship, once read: shields and modules
     # UiClass.POWER / SYSTEMS / MAP

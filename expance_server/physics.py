@@ -34,6 +34,7 @@ GAS_GIANT_R = 15_000e3            # m: planets bigger than this are gas giants
 WARP_G_MAX = 0.3                  # m/s^2: no warp inside a pull this strong (Earth: 36 000 km, the Sun: 70 ls)
 HEAT_SAFE_FLUX = 10.0 * SOLAR_CONSTANT   # W/m^2: ten times Earth's sunlight (Mercury gets 6.7)
 TIDAL_SAFE = 50.0                 # m/s^2 of stretch end to end of a hull
+DISC_WELL = 0.1                   # a black hole's glowing disc, in radii of its gravity well
 STATION_G_MAX = 2.0               # m/s^2: the most a station holds position against
 
 
@@ -66,6 +67,18 @@ def radiance(radius: float, temp: float) -> float:
 def schwarzschild(mass: float) -> float:
     """Event-horizon radius (m) of a black hole."""
     return 2.0 * G * mass / (C * C)
+
+
+def horizon_mass(radius: float) -> float:
+    """The mass (kg) of the black hole whose event horizon has this radius."""
+    return radius * C * C / (2.0 * G)
+
+
+def disc_radius(horizon: float) -> float:
+    """How far out the hot matter round a black hole with this event horizon
+    shines: DISC_WELL of its gravity well (some 20 ls for 10 suns, as in an
+    X-ray binary)."""
+    return DISC_WELL * well_radius(horizon_mass(horizon))
 
 
 def circular_rate(m_parent: float, m: float, a: float) -> float:

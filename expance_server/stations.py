@@ -108,7 +108,8 @@ ROCK_PLATES = {"rock": 3, "dust": 1}
 ROCK_EVERY = {"rock": 30.0, "dust": 60.0}    # s between strikes, on average ...
 ROCK_HITS = {"rock": (10.0, 40.0), "dust": (2.0, 8.0)}    # ... and what one does (kinetic)
 VOID_SENSORS = 2
-# * a magnetar: capacitor banks to take its flares (magnetar.SURGE_BANKS).
+# * a magnetar: capacitor banks to take its flares (magnetar.SURGE_BANKS);
+# * a black hole of its own sector: radiators for its gamma-ray bursts (singularity.BURST_RADIATORS).
 STRAIN_K = 2.0                # structure a second in every section, per m/s^2 its drives lack
 HOLD_SLACK = 1.1              # (the pull varies a little as the bodies move)
 HOLD_DRAW = 1.0               # PU/s a drive uses to hold it
@@ -889,11 +890,14 @@ class _Probe:
 def site_needs(sim, sx: int, sy: int, pos) -> dict[int, int]:
     """What a station at `pos` must have fitted, for good: part -> how many."""
     from . import vec as V
-    from .galaxy import MAGNETAR, VOID
+    from .galaxy import MAGNETAR, SINGULAR, VOID
     from .magnetar import SURGE_BANKS
+    from .singularity import BURST_RADIATORS
     needs = {}
     heat, each = starlight(sim, sx, sy, pos), PARTS[PartId.RADIATOR].tech.cooling
     needs[PartId.RADIATOR] = next(n for n in range(100) if cooled(heat, n * each) or n == 99)
+    if sim.galaxy.sector(sx, sy).env == SINGULAR:
+        needs[PartId.RADIATOR] = max(BURST_RADIATORS, needs[PartId.RADIATOR])
     g = V.length(sim.gravity(_Probe(sx, sy, tuple(pos)))[0])
     needs[PartId.FUSION_DRIVE] = max(0, math.ceil((g - STATION_G_MAX) / hold_per_drive() - 1e-9))
     needs[PartId.ARMOR] = ROCK_PLATES.get(rocks(sim, sx, sy, pos), 0)
@@ -1243,6 +1247,16 @@ def takes_flare(sim, st: Station, ship) -> bool:
         return True
     ok = len(ship.hull.working(PartId.CAPACITOR)) >= SURGE_BANKS
     _warn(sim, st, "flare", not ok, f"is knocked out by flares: it needs {SURGE_BANKS} capacitor banks.")
+    return ok
+
+
+def takes_burst(sim, st: Station, ship) -> bool:
+    """A gamma-ray burst, at a station: radiators enough carry the heat off."""
+    from .singularity import BURST_RADIATORS
+    if not st.opened or st.faction:
+        return True
+    ok = len(ship.hull.working(PartId.RADIATOR)) >= BURST_RADIATORS
+    _warn(sim, st, "burst", not ok, f"is burned by gamma-ray bursts: it needs {BURST_RADIATORS} radiators.")
     return ok
 
 

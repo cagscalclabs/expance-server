@@ -8,7 +8,8 @@ likelier (chance), a fight is one of these from its first shot:
   bridge. Once the ship cannot fight, or would not take much more (beaten), they
   break off, move away and leave it alone for SPARED_TICKS.
 * KILL (combat): shots go for the bridge and the reactors, or where the hull is weakest.
-* else as ever: whatever they happen to hit, to the end.
+* else as ever: whatever they happen to hit, to the end. (A boss with an aim of its own,
+  Boss.aim, goes for that unless it is out to spare.)
 
 One roll holds for all the hostiles of a sector (group), so that no ship finishes
 what the others leave. It is made anew once the fight is MEMORY_TICKS over. A
@@ -118,12 +119,13 @@ class Tempers:
         if m is None:
             return sec, frozenset(), False
         m.hurt = True
-        if m.aim == PLAIN:
+        goal = v.boss.aim if v.boss is not None and m.aim != SPARE else frozenset()
+        if m.aim == PLAIN and not goal:
             return sec, frozenset(), False
         from .actions import SECTION_AXES
         h, way = p.hull, V.norm(body)
         open_ = [i for i in range(NSECT) if i == sec or V.dot(SECTION_AXES[i], way) >= EXPOSED]
-        parts = GUNS if m.aim == SPARE else VITALS
+        parts = GUNS if m.aim == SPARE else goal or VITALS
 
         def has(i: int, which) -> bool:
             return any(x.alive and x.part in which for x in h.in_section(i))
@@ -132,9 +134,9 @@ class Tempers:
             order = [i for i in order if not has(i, {PartId.BRIDGE})] or order
             best = sec if sec in order else order[0]
         else:
-            order = [i for i in open_ if has(i, VITALS)]
+            order = [i for i in open_ if has(i, parts)]
             best = min(order or open_, key=lambda i: h.sections[i].structure + h.sections[i].armor)
-        return best, parts, m.aim == SPARE
+        return best, parts, m.aim == SPARE or m.aim == PLAIN
 
     # ---- when they stop
     def relents(self, v: Ship, p: Ship) -> bool:
@@ -142,15 +144,19 @@ class Tempers:
         m = self.mood(v, p.id) if p.is_player else None
         if m is None or m.aim != SPARE or not m.hurt or not beaten(p):
             return False
-        sim, key = self.sim, (p.id, group(v))
-        self.let_go[key] = sim.ticks
-        self.moods.pop(key, None)
-        for o in list(sim.ships.values()):
-            if cares(o) and group(o) == key[1] and (p.id in o.hostile or o.focus == p.id):
-                self._leave(o, p)
-        sim.send(p.id, P.Msg(P.Channel.ALERT, f"{v.name}: enough. Your ship is beaten, not destroyed. "
+        self.abandon(v, p)
+        self.sim.send(p.id, P.Msg(P.Channel.ALERT, f"{v.name}: enough. Your ship is beaten, not destroyed. "
                                               "They break off."))
         return True
+
+    def abandon(self, v: Ship, p: Ship) -> None:
+        """v and its side turn away from p, and leave them alone for SPARED_TICKS."""
+        key = (p.id, group(v))
+        self.let_go[key] = self.sim.ticks
+        self.moods.pop(key, None)
+        for o in list(self.sim.ships.values()):
+            if cares(o) and group(o) == key[1] and (p.id in o.hostile or o.focus == p.id):
+                self._leave(o, p)
 
     def _leave(self, o: Ship, p: Ship) -> None:
         from .sim import AI_WITHDRAW

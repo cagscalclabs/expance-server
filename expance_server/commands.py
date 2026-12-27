@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 from . import protocol as P
-from .ships import BLUEPRINTS, ITEMS, PARTS, ItemCat, ItemId, cargo_kg
+from .ships import BLUEPRINTS, ITEMS, ItemCat, ItemId, cargo_kg, print_name
 from .endgame import COUNTDOWN_ON, NONE, OPEN, WON
 from .galaxy import FINAL_RING, MAX_RINGS
 from .growth import size
@@ -586,21 +586,20 @@ class Commands:
 
     def _tech(self, t: Target, words: list[str]) -> str:
         want = " ".join(words).lower()
-        part = next((PARTS[p] for p in BLUEPRINTS
-                     if want in (str(int(p)), PARTS[p].name.lower())), None)
+        part = next((p for p in BLUEPRINTS if want in (str(int(p)), print_name(p).lower())), None)
         if part is None:
-            known = ", ".join(f"{int(p)} {PARTS[p].name}" for p in sorted(BLUEPRINTS))
+            known = ", ".join(f"{int(p)} {print_name(p)}" for p in sorted(BLUEPRINTS))
             raise CommandError(f"Usage: /grant NAME tech ID. {known}")
         st, store = self._player(t), self.server.store
         unlocked = st.unlocked if st is not None else store.unlocked(t.key)
-        if part.id in unlocked or part.id in self.server.sim.shared.parts:
-            raise CommandError(f"{t.name} can build the {part.name} already.")
-        unlocked.add(int(part.id))
+        if part in unlocked or part in self.server.sim.shared.parts:
+            raise CommandError(f"{t.name} can build the {print_name(part)} already.")
+        unlocked.add(int(part))
         if st is not None:
             st.record_dirty = st.catalog_dirty = True
         else:
             store.put(t.key, unlocked=unlocked)
-        return f"{part.name} unlocked"
+        return f"{print_name(part)} unlocked"
 
     # ---- /expand
     def do_expand(self, s: Session, args: str, usage: str) -> str:

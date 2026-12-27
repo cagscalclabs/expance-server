@@ -260,6 +260,13 @@ class Hull:
                 self._hurt_module(m, amount, rep)
         self._check_dead(rep)
 
+    def bite(self, s: int, parts: frozenset, amount: float, rep: HitReport) -> None:
+        """Damage straight into one module of section s, one of `parts` (a boss that goes for them)."""
+        mods = [m for m in self.in_section(s) if m.alive and m.part in parts]
+        if mods:
+            self._hurt_module(self.rng.choice(mods), amount, rep)
+            self._check_dead(rep)
+
     def surge(self, s: int, amount: float, rep: HitReport, spread: float = CHARGE_SPREAD) -> None:
         """Electric charge into the modules of section s: all of it into one, `spread`
         of it into each of the others."""

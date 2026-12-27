@@ -522,7 +522,7 @@ def test_the_missions_screen():
     st = sim.players[pid]
     st.mission = S.Mission(HOME, body(sim, "Moon"), 2, 1)
     p = key(sim, pid, PanelKey.OPEN)
-    assert list(p.tabs) == ["Sector", "Tactical", "Missions"] and p.tab == 2
+    assert list(p.tabs) == ["Sector", "Tactical", "Missions", "PDA"] and p.tab == 2
     cells = [r.cells for r in p.rows]
     assert "Destroy 2 at Moon|1/2|1,200 cr" in cells
     k = row(p, "Planets with work") + 1
