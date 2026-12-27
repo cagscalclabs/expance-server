@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import urllib.parse
 
 import pytest
@@ -190,6 +191,19 @@ def test_help_tables_come_from_the_game_data():
     pulse = SH.EMITTERS[SH.PartId.LASER]
     assert f"{pulse.damage:g} → {pulse.damage_far:g}" in page
     assert "Moon" in page and "Pluto" in page                  # the Vex posts
+
+
+def test_help_pictures_are_there_and_all_used():
+    s = site()
+    page = get(s, "/help").body.decode()
+    tags = re.findall(r'<img src="/assets/help/([^"]+)" width="(\d+)" height="(\d+)" loading="lazy" alt="([^"]+)">', page)
+    assert len(tags) == page.count("<img ") >= 40
+    for name, w, h, _ in tags:
+        r = get(s, "/assets/help/" + name)
+        assert r.status == 200 and r.body[:8] == b"\x89PNG\r\n\x1a\n"
+        pw, ph = (int.from_bytes(r.body[i:i + 4], "big") for i in (16, 20))
+        assert int(w) * ph == int(h) * pw and int(w) % pw == 0, name      # whole pixels
+    assert {t[0] for t in tags} == {p.name for p in (W.SITE_DIR / "assets/help").iterdir()}
 
 
 def test_help_text_numbers_match_the_code():

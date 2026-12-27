@@ -96,6 +96,8 @@ FILES = {"/index.css": "index.css", "/map.css": "map.css", "/doc.css": "doc.css"
          "/pda.css": "pda.css", "/pda.js": "pda.js", "/pda-sw.js": "pda-sw.js",
          "/pda.webmanifest": "pda.webmanifest", "/assets/pda-180.png": "assets/pda-180.png",
          "/assets/pda-192.png": "assets/pda-192.png", "/assets/pda-512.png": "assets/pda-512.png"}
+# the guide's pictures: screens of the calculator
+FILES |= {f"/assets/help/{p.name}": f"assets/help/{p.name}" for p in sorted((SITE_DIR / "assets/help").glob("*.png"))}
 # old addresses -> where that content lives now
 MOVED = {"/assets": "/legal#content", "/dmca": "/legal#content", "/policy": "/legal#content",
          "/privacy": "/legal#privacy", "/terms": "/legal#terms"}

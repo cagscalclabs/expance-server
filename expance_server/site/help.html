@@ -132,6 +132,7 @@
         <div class="callout"><p>Server and client must speak the same protocol version. If the game says <em>VERSION MISMATCH</em>, download the latest client build.</p></div>
 
         <h3 id="start-connect">Connecting</h3>
+        <figure class="side"><img src="/assets/help/connect.png" width="320" height="240" loading="lazy" alt="The Connect screen: server address, port and callsign"><figcaption>The Connect screen, with the public server filled in.</figcaption></figure>
         <p>On the title screen choose <strong>Connect to server</strong>, then <strong>+ New server</strong>. Fill in the three fields and press <kbd>enter</kbd>:</p>
         <ul>
           <li><strong>Host:</strong> <code>{{game_host}}</code></li>
@@ -190,6 +191,9 @@
           <tr><td>Connecting, signing in</td><td><kbd>clear</kbd> cancels.</td></tr>
           <tr><td>Notices</td><td>A disconnect or refusal: <kbd>enter</kbd> back to the connect screen, <kbd>clear</kbd> to the title. A message from the server: <kbd>enter</kbd> or <kbd>clear</kbd> closes it.</td></tr>
         </tbody></table></div>
+        <div class="shots">
+          <figure><img src="/assets/help/title.png" width="320" height="240" loading="lazy" alt="The title screen, with Connect to server picked"><figcaption>The title screen. The protocol version is at the bottom left.</figcaption></figure>
+        </div>
 
         <h3 id="controls-shipyard">Shipyard</h3>
         <div class="tablewrap"><table class="keys"><thead><tr><th>Key</th><th>What it does</th></tr></thead><tbody>
@@ -201,6 +205,9 @@
           <tr><td><kbd>enter</kbd></td><td>Commission and launch. The header shows your credits and what launching costs or refunds.</td></tr>
           <tr><td><kbd>clear</kbd></td><td>Sign off (or, in a refit at a station, go back).</td></tr>
         </tbody></table></div>
+        <div class="shots">
+          <figure><img src="/assets/help/shipyard.png" width="320" height="240" loading="lazy" alt="The shipyard: the ship’s six sections on the left, the chosen section’s slots on the right"><figcaption>The shipyard. Left: the six sections and what is in them. Right: the slots of the chosen section, and what the whole ship can do.</figcaption></figure>
+        </div>
         <p>The stats and the server's verdict update as you edit.</p>
 
         <h3 id="controls-map">Map</h3>
@@ -213,6 +220,7 @@
         </tbody></table></div>
 
         <h3 id="controls-chat">Chat (<kbd>ln</kbd>)</h3>
+        <figure class="side"><img src="/assets/help/chat.png" width="320" height="240" loading="lazy" alt="The chat window over the instruments, the view still showing above it"><figcaption>Typing a line. The view stays, and so does your course.</figcaption></figure>
         <p>The chat window opens over the instruments while your ship flies on: it keeps its course and speed, and the steering keys type instead. Letters are the keys' green labels and <kbd>0</kbd> is a space. <kbd>alpha</kbd> switches between capitals, small letters and 123 (digits and punctuation: <kbd>sto→</kbd> !, <kbd>x²</kbd> ?, <kbd>x⁻¹</kbd> ', <kbd>,</kbd> <kbd>(</kbd> <kbd>)</kbd> <kbd>.</kbd> and the operators). <kbd>del</kbd> erases, <kbd>enter</kbd> sends the line and closes the window, <kbd>clear</kbd> empties it (or closes the window, keeping a line you did not send). A line holds 64 characters, and you can send one every 2 seconds.</p>
         <p>Lines from other pilots appear at the top of the screen in pink, after their callsign in cyan; lines from visitors to the World Map page come as <strong>WEB</strong>, or the handle they chose, in green. Your own lines go to the World Map page too, shown in a bubble by your ship on the system chart (which, like the ships, is two minutes behind). Be kind: everything said in chat is public and logged by the server.</p>
         <p>A line that starts with <strong>/</strong> (the <kbd>÷</kbd> key, in 123) is a command, and only you see the answer: <strong>/who</strong> lists the pilots online, <strong>/msg</strong> <em>callsign text</em> sends a private message to a pilot (one who is away gets it later), <strong>/spar</strong> <em>callsign</em> asks for a dogfight that costs nothing (<strong>/spar accept</strong> or <strong>/spar reject</strong> answers), <strong>/id</strong> tells your account id, and <strong>/help</strong> lists the commands.</p>
@@ -229,6 +237,10 @@
           <tr><td>Refit</td><td><kbd>enter</kbd> opens the shipyard (<kbd>clear</kbd> there comes back).</td></tr>
           <tr><td>Station</td><td>Your own station's name, inventory, modules, pool and members: see <a href="#stations">Your own station</a>.</td></tr>
         </tbody></table></div>
+        <div class="shots">
+          <figure><img src="/assets/help/buy.png" width="320" height="240" loading="lazy" alt="The Buy tab with two titanium plates in the cart"><figcaption><strong>Buy</strong>: two plates in the cart, not paid for yet.</figcaption></figure>
+          <figure><img src="/assets/help/vault.png" width="320" height="240" loading="lazy" alt="The Vault tab: what is on the ship and what is in the vault"><figcaption><strong>Vault</strong>: what is aboard, and what is stored.</figcaption></figure>
+        </div>
         <p>A row that asks for a name (a member's callsign, a new station's name) types like the chat: <kbd>alpha</kbd> switches letters and digits, <kbd>del</kbd> erases, <kbd>enter</kbd> sends, <kbd>clear</kbd> cancels.</p>
 
         <h3 id="controls-systems">Systems and parts (<kbd>window</kbd>)</h3>
@@ -237,6 +249,10 @@
           <tr><td>Cargo</td><td>What the hold carries, docked or in space: each item's count and mass, and how full the hold is (rounds already in a launcher are not counted). <kbd>▲</kbd> <kbd>▼</kbd> scroll, <kbd>◀</kbd> <kbd>▶</kbd> or <kbd>clear</kbd> back to Systems, <kbd>window</kbd> back to flight.</td></tr>
           <tr><td>Part (<kbd>stat</kbd>)</td><td><kbd>▲</kbd> <kbd>▼</kbd> pick an upgrade or, on a launcher, a round it can fire. <kbd>enter</kbd> orders the upgrade (docked) or loads the round. <kbd>stat</kbd> or <kbd>clear</kbd> back.</td></tr>
         </tbody></table></div>
+        <div class="shots">
+          <figure><img src="/assets/help/systems.png" width="320" height="240" loading="lazy" alt="The Systems screen after a fight, with a damaged hull and modules"><figcaption><strong>Systems</strong> after a fight: the shield emitter is out and the sensor array nearly so.</figcaption></figure>
+          <figure><img src="/assets/help/cargo.png" width="320" height="240" loading="lazy" alt="The Cargo tab: items with their count and mass, and the pilot’s points"><figcaption><strong>Cargo</strong>: the hold, and your points.</figcaption></figure>
+        </div>
         <p>Jobs queue on the server and keep running when you close the screen; the console tells you when each one finishes. Sign off while docked and they carry on without you.</p>
 
         <h3 id="controls-text">Typing text</h3>
@@ -249,22 +265,31 @@
         <header><h2 id="flying-h">Flying</h2><span>03</span></header>
 
         <h3 id="flying-hud">The HUD</h3>
+        <div class="shots">
+          <figure><img src="/assets/help/hud.png" width="320" height="240" loading="lazy" alt="A fight near Mars: the target in red brackets, the HUD along the bottom"><figcaption>A fight near Mars, from the chase camera. The HUD is the strip along the bottom.</figcaption></figure>
+          <figure><img src="/assets/help/cockpit.png" width="320" height="240" loading="lazy" alt="The same target seen from the cockpit"><figcaption>The same place from the cockpit (<kbd>zoom</kbd>).</figcaption></figure>
+        </div>
         <div class="tablewrap"><table class="keys"><thead><tr><th>Where</th><th>Shows</th></tr></thead><tbody>
-          <tr><td>Left</td><td>Damage diagram: fore at the top, then port, dorsal, ventral and starboard, aft at the bottom. The fill colour is structure, the border is heat, and an orange bar means that section's armor is gone. The ring around it is your <strong>shield</strong>: electric blue when healthy, then yellow, orange and red as it drains, a dim line when it is down, and no ring without an emitter. Each piece of the ring is the facet covering that section (the upper corners are dorsal, the lower ones ventral), so with one emitter the whole ring changes together.</td></tr>
-          <tr><td>Row 1</td><td>Your weapon groups. The selected one is boxed, with a ready bar under it.</td></tr>
-          <tr><td>Row 2</td><td><strong>Speed</strong> now (in warp, the warp factor and speed in c) and the <strong>Set</strong> speed you are heading for.</td></tr>
-          <tr><td>Row 3</td><td><strong>Energy</strong> (the capacitor) and <strong>Shields</strong>.</td></tr>
-          <tr><td>Row 4</td><td><strong>Ammo</strong> ready in the selected launcher type, "+N" rounds in the hold, and the most urgent status: Collision!, NO POWER, Fire at will, Gravity!, Low power, Overheat, Docked, Orbit, Autopilot.</td></tr>
-          <tr><td>Right</td><td>Radar, forward up.</td></tr>
+          <tr><td>Left</td><td><img src="/assets/help/shield-blue.png" width="132" height="94" loading="lazy" alt="The damage diagram inside its shield ring"><br>Damage diagram: fore at the top, then port, dorsal, ventral and starboard, aft at the bottom. The fill colour is structure, the border is heat, and an orange bar means that section's armor is gone. The ring around it is your <strong>shield</strong>: electric blue when healthy, then yellow, orange and red as it drains, a dim line when it is down, and no ring without an emitter. Each piece of the ring is the facet covering that section (the upper corners are dorsal, the lower ones ventral), so with one emitter the whole ring changes together.</td></tr>
+          <tr><td>Row 1</td><td><img src="/assets/help/hud-row1.png" width="384" height="26" loading="lazy" alt="Pulse laser, boxed, and two rocket pods"><br>Your weapon groups. The selected one is boxed, with a ready bar under it.</td></tr>
+          <tr><td>Row 2</td><td><img src="/assets/help/hud-row2.png" width="384" height="22" loading="lazy" alt="Warp 1.4, set 1.4"><br><strong>Speed</strong> now (in warp, the warp factor and speed in c) and the <strong>Set</strong> speed you are heading for.</td></tr>
+          <tr><td>Row 3</td><td><img src="/assets/help/hud-row3.png" width="384" height="22" loading="lazy" alt="Energy and Shields bars"><br><strong>Energy</strong> (the capacitor) and <strong>Shields</strong>.</td></tr>
+          <tr><td>Row 4</td><td><img src="/assets/help/hud-row4.png" width="384" height="24" loading="lazy" alt="Ammo 6, and the status ATK Z80"><br><strong>Ammo</strong> ready in the selected launcher type, "+N" rounds in the hold, and the most urgent status: Collision!, NO POWER, Fire at will, Gravity!, Low power, Overheat, Docked, Orbit, Autopilot.</td></tr>
+          <tr><td>Right</td><td><img src="/assets/help/hud-radar.png" width="100" height="94" loading="lazy" alt="The radar, a target boxed"><br>Radar, forward up.</td></tr>
         </tbody></table></div>
         <p>Hits on you scroll in red ("Laser hit, fore"), hits you land in light blue, alerts in orange. The crosshair turns red while the selected weapon has a firing solution. When a fight goes quiet for 10 seconds, with no enemy left in your sensor range, you get a summary: time, shots, hits, accuracy, damage each way and kills.</p>
 
         <h3 id="flying-speed">Speed and warp</h3>
+        <figure class="side"><img src="/assets/help/warp.png" width="320" height="240" loading="lazy" alt="At warp: stars drawn out into streaks"><figcaption>Warp 1.4, which is 2.6 times the speed of light.</figcaption></figure>
         <p><kbd>+</kbd> and <kbd>−</kbd> step the set speed up a ladder (10, 25, 50, 100 m/s … 1, 10, 100, 1000 km/s …) up to your engine's rating. The ship accelerates toward it along its nose.</p>
         <p><kbd>×</kbd> engages <strong>warp</strong>. Warp factor N moves you at 2<sup>N</sup> times the speed of light through the same space; it is not a jump. You need a warp-capable engine. More than one adds up, but not fully: your best engine's factor plus 0.6 times each other one's (two warp-2 engines give warp 3.2). Upgrading an engine's <strong>Max warp</strong> adds +0.35 per level (+1.05 at max). Warp is refused while docked, for 1 second after you fire, and inside a <a href="#flying-space">gravity well</a>; no weapon fires while you are in warp. When you leave warp you slow straight down to your engine's sublight top speed.</p>
         <p>The <strong>autopilot</strong> flies you to a body or sector you pick on the map. It turns, accelerates, warps on long legs if it can, goes around gravity wells and planets in the way, slows down near surfaces and in asteroid fields, and brakes to stop short of the target. Next to a star it stops where a ship can idle safely: out of the star's heat and tides, where the drive holds against the pull (about 166 light-seconds from the Sun). Steering, the speed keys or <kbd>÷</kbd> give you back control.</p>
 
         <h3 id="flying-dock">Docking and orbit</h3>
+        <div class="shots">
+          <figure><img src="/assets/help/dock.png" width="320" height="240" loading="lazy" alt="A Waypoint station in front of Earth"><figcaption>The Waypoint over Earth. Close enough, <kbd>y=</kbd> docks.</figcaption></figure>
+          <figure><img src="/assets/help/orbit.png" width="320" height="240" loading="lazy" alt="Orbiting Earth"><figcaption>In orbit of Earth: the console gives your height and speed.</figcaption></figure>
+        </div>
         <ul>
           <li><strong>Dock:</strong> press <kbd>y=</kbd> within 600 m of a Waypoint station's ring (or of your own station). The ship slows to 30 m/s and docks. Docked ships are repaired quickly and get their energy and shields back. Press <kbd>y=</kbd> again for the <a href="#controls-station">station screens</a>. Waypoints are unaligned: everyone may dock, and there is no fighting within 20 km of one.</li>
           <li><strong>Orbit:</strong> press <kbd>y=</kbd> within 6 radii of a planet. The ship coasts in a circular orbit at the speed the planet's gravity gives, using no power, and you can still turn and fire. <kbd>y=</kbd>, the speed keys, warp or a course leave orbit.</li>
@@ -273,9 +298,14 @@
         <h3 id="flying-power">Power</h3>
         <p>Generators make power (PU per second); every system draws some. Engines draw more the faster you go, and much more in warp. Energy weapons also take a charge from the <strong>capacitor</strong> for every shot. The capacitor covers short gaps between supply and demand.</p>
         <p>The power screen (<kbd>trace</kbd>) sets each system from 0 to 10. A lower level saves power and weakens the system: engines go slower, shields recharge slower, sensors see less far, weapons fire slower, radiators cool less, and RCS turns slower.</p>
+        <div class="shots">
+          <figure><img src="/assets/help/power.png" width="320" height="240" loading="lazy" alt="The power screen with supply above demand"><figcaption>Enough power: the generators make 20, and the ship uses 6.8.</figcaption></figure>
+          <figure><img src="/assets/help/power-short.png" width="320" height="240" loading="lazy" alt="The power screen with demand above supply, running on stored energy"><figcaption>Too little: the ship lives off its capacitor, and it is draining.</figcaption></figure>
+        </div>
         <div class="callout"><p><strong>Power failure.</strong> If demand outruns the generators and the capacitor runs dry, everything but life support goes down. Shields collapse, weapons stop, the ship can't turn or thrust and drops out of warp. The systems come back once the capacitor recharges to 25 %. Shed load before that happens. A damaged generator makes less power, and one in a section at 150 heat or more shuts down.</p></div>
 
         <h3 id="flying-gas">Reactor gas</h3>
+        <figure class="side"><img src="/assets/help/reactor.png" width="320" height="240" loading="lazy" alt="The fusion reactor’s own page: 20 PU/s, 7 out of gas"><figcaption>A fusion reactor’s page (<kbd>stat</kbd>): what it makes with gas, and out of gas.</figcaption></figure>
         <p>A <strong>fusion reactor</strong> burns gas from its 100 kg tank. A fission reactor is weaker but needs none. New ships start with a full tank, which lasts 8 hours or more. The power screen (<kbd>trace</kbd>) shows how much is aboard and how long it lasts.</p>
         <ul>
           <li><strong>Collecting is automatic.</strong> Fly into a cloud or orbit a gas giant, out of warp. Gas fills the tank first, then the cargo hold. The HUD says <em>Collecting</em>.</li>
@@ -297,6 +327,10 @@
         <p>The shipyard counts only what they make in open space, so it may call your ship short of power. The reactor's own page (<kbd>stat</kbd>) shows what it makes where you are. Docked, it makes its rated power at least. They run beside other reactors: what they make, a fusion reactor need not, which saves gas. For long trips, carry a fission or fusion reactor too.</p>
         <h3 id="flying-space">Gravity, heat and rocks</h3>
         <p>The planets go round the Sun and the moons round their planets, at their real speeds. When the server restarts each night they are a day further on. A ship near a planet travels with it, so a ship parked by Earth stays by Earth and speeds there are measured against Earth. Stations stay put beside their planet.</p>
+        <div class="shots">
+          <figure><img src="/assets/help/heat.png" width="320" height="240" loading="lazy" alt="Near the Sun, its light filling space and the shields down"><figcaption>25 light-seconds from the Sun. Its light fills space and has overloaded the shields.</figcaption></figure>
+          <figure><img src="/assets/help/gravity.png" width="320" height="240" loading="lazy" alt="The sector chart near the Sun, a green line running from the ship"><figcaption>The same spot on the chart. The green line is the pull on your ship.</figcaption></figure>
+        </div>
         <ul>
           <li><strong>Gravity.</strong> Every body pulls, harder the heavier it is and the closer you are. Your drive holds the ship against the pull, which leaves less thrust to manoeuvre with. If the pull is stronger than your drive, or the power fails, you fall. Hitting a planet or a star destroys the ship.</li>
           <li><strong>Gravity wells.</strong> Warp needs nearly flat space. Close to a heavy body (36,000 km around Earth, 70 light-seconds around the Sun) warp won't engage, and a ship that warps into a well drops out at its edge, slowed down. Fly out of the well before you warp, and plan warp legs around planets and stars. The map's <a href="#map-chart">gravity line</a> shows the pull and how close it is to beating your drive. Warping to a star drops you out further out, clear of its heat (158 light-seconds from the Sun), so you can wait there safely.</li>
@@ -314,12 +348,19 @@
         <p><kbd>graph</kbd> opens the map. Your ship keeps flying while it is open. Distances are in light-seconds ("lt-sec"): one is about 300,000 km.</p>
 
         <h3 id="map-chart">Sector chart</h3>
+        <figure class="side"><img src="/assets/help/chart.png" width="320" height="240" loading="lazy" alt="The sector chart, the Sun picked in the list"><figcaption>The chart. The Sun is picked: its distance is under the list.</figcaption></figure>
         <p>Space is divided into sectors, each 65,536 light-seconds across. The chart shows the bodies in your sector (stars, planets, moons, stations, asteroid fields, nebulae), your position and heading, and the other ships your sensors see. Zoom runs from 60 km to 40,000 light-seconds. Pick a body with <kbd>▲</kbd> <kbd>▼</kbd> and press <kbd>enter</kbd> to set the autopilot on it.</p>
         <p><strong>Collision warning.</strong> Flying by hand (or engaged on a ship) toward a planet, moon or star too fast, the HUD reads <strong>Collision!</strong> and the console says so ("Collision: Earth ahead! Slow down.") about 5 seconds before braking could no longer stop you in time. Brake or turn away. Without power to brake it comes 30 seconds before impact. The autopilot slows down near surfaces by itself, so it never sets this off. A planet's pull rarely matters: near Earth a ship's drive uses only about a third of its strength against it, so the gravity line stays green. What hits the ground is speed.</p>
         <p>Your <strong>patrol</strong> shows under the sensor bar in yellow: "Vex 0/2 Mars" is two Vex to destroy at Mars, none yet (the sector instead when the post is in another one). That body is yellow in the list too, until the patrol is done.</p>
         <p>A <strong>gravity line</strong> runs from your ship toward the pull on it, on the chart and in Tactical. Its colour is how hard the pull is against what your drive can hold: <span class="tag green">green</span> is comfortable, <span class="tag yellow">yellow</span> is from 66 %, and <span class="tag red">red</span> from 90 %. At red the HUD says <strong>Gravity!</strong> and you are warned to check the map: climb away or give the engines more power, because past 100 % you fall. There is no line where gravity is too weak to matter, nor in warp, docked or in orbit. A short line means the pull is mostly above or below you.</p>
+        <div class="shots small">
+          <figure><img src="/assets/help/pull-green.png" width="140" height="106" loading="lazy" alt="A green gravity line"><figcaption>Comfortable</figcaption></figure>
+          <figure><img src="/assets/help/pull-yellow.png" width="140" height="106" loading="lazy" alt="A yellow gravity line"><figcaption>From 66 %</figcaption></figure>
+          <figure><img src="/assets/help/pull-red.png" width="140" height="106" loading="lazy" alt="A red gravity line"><figcaption>From 90 %</figcaption></figure>
+        </div>
 
         <h3 id="map-tactical">Tactical</h3>
+        <figure class="side"><img src="/assets/help/tactical.png" width="320" height="240" loading="lazy" alt="Tactical: three enemies in red, a neutral ship, and the pilot’s own ship"><figcaption>Three enemies within 30 km. The brackets mark the one picked in the list.</figcaption></figure>
         <p><kbd>▶</kbd> on the chart turns to Tactical: every ship in sensor range, with its range and hull. They are marked <span class="tag red">Enemy</span> (a hostile Vex, or a player who shot at you in the last minute), <span class="tag">Neutral</span> or <span class="tag green">Ally</span>.</p>
         <ul>
           <li><kbd>alpha</kbd> turns your <a href="#cloak">cloaking device</a> on or off, if you have one.</li>
@@ -329,6 +370,7 @@
         <p>Your contact range is 50 km, plus 1 light-second for each sensor array, scaled by the sensor power level. A sensor array also helps your aim: weapons reach 5 % further, and 2 % more for each of its range upgrades (15 % at most). Stations in your sector are always shown.</p>
 
         <h3 id="map-missions">Missions</h3>
+        <figure class="side"><img src="/assets/help/missions.png" width="320" height="240" loading="lazy" alt="The Missions page: a patrol, and planets with jobs"><figcaption>A patrol under way, no planet mission yet, and who has work.</figcaption></figure>
         <p><kbd>◀</kbd> on the chart, or <kbd>▶</kbd> on Tactical, turns to Missions: your patrol, your planet mission, and which planets here have work. You can have one of each at a time.</p>
         <p>Every planet and larger moon (not Pluto) has <strong>three missions a day</strong>. Go into orbit there to see them, and press <kbd>enter</kbd> to take one. There are 16 kinds: gas runs, supplies, freight, urgent deliveries, surveys, relay tours, time trials, hunts, bounties, convoy strikes, raids to hold off, escorts, rescues, salvage, reconnaissance and star readings. The harder and the farther, the better the pay.</p>
         <ul>
@@ -341,9 +383,11 @@
         </ul>
 
         <h3 id="map-pda">PDA</h3>
+        <figure class="side"><img src="/assets/help/pda.png" width="320" height="240" loading="lazy" alt="The PDA page: three clues, one of them open"><figcaption>Three clues. The open one is written out below the list.</figcaption></figure>
         <p><kbd>▶</kbd> on Missions turns to the PDA (on your calculator, not <a href="#pda">the one on this site</a>), which keeps your <strong>intel</strong>, the newest first. Turn from one clue to the next with <kbd>▲</kbd> <kbd>▼</kbd>. Most tell you about the sector you flew the mission in: its dangers, who lives there, what their boss is like, what technology there is to gain, or what would help you. Some tell of other sectors, so they can show you where to go next. A few are about something else.</p>
 
         <h3 id="map-galaxy">Galaxy grid and scans</h3>
+        <figure class="side"><img src="/assets/help/galaxy.png" width="320" height="240" loading="lazy" alt="The galaxy grid, the cursor on the pilot’s sector"><figcaption>The grid. Brighter squares are sectors you know.</figcaption></figure>
         <p><kbd>mode</kbd> switches to the galaxy grid of sectors. Move the cursor and press <kbd>enter</kbd> to fly to the centre of a sector. <kbd>2nd</kbd> runs a <strong>long-range scan</strong> of the sectors around you: what is in them, including Vex posts. It reaches 1 sector, 2 with sensors at 50 % power or more, and 3 with a sensor array fitted.</p>
 
         <h3 id="map-web">The world map on this site</h3>
@@ -398,6 +442,7 @@
         <p>Turning: a ship with no working RCS turns 25°/s; RCS clusters add speed in proportion to the ship's mass, up to 120°/s. Cargo slows acceleration and turning in proportion to its mass.</p>
 
         <h3 id="modules-upgrades">Upgrades</h3>
+        <figure class="side"><img src="/assets/help/part.png" width="320" height="240" loading="lazy" alt="A pulse laser’s page: its stats on the left, its upgrades on the right"><figcaption>A pulse laser’s stats, and the upgrades it can take.</figcaption></figure>
         <p>Docked at a station, the part screen (<kbd>window</kbd>, then <kbd>stat</kbd>) upgrades a module's stats, each up to level 3. A level costs 35 % of the part's price times the level (a pulse laser: {{table:upgrade_example}} for levels 1 to 3) plus some station time. Upgrades are never lost in a refit: if you take a module off, its upgrades and alloy are kept for you, and go back in the next time you fit that kind of part. You still sell and buy the part itself.</p>
         {{table:upgrades}}
         <a class="top" href="#top">↑ Back to top</a>
@@ -482,6 +527,13 @@
       <!-- ============================================================ 9 -->
       <section class="part" id="shields" aria-labelledby="shields-h">
         <header><h2 id="shields-h">Shields</h2><span>09</span></header>
+        <div class="shots small">
+          <figure><img src="/assets/help/shield-blue.png" width="132" height="94" loading="lazy" alt="A blue shield ring"><figcaption>Over 66 %</figcaption></figure>
+          <figure><img src="/assets/help/shield-yellow.png" width="132" height="94" loading="lazy" alt="A yellow shield ring"><figcaption>Over 40 %</figcaption></figure>
+          <figure><img src="/assets/help/shield-orange.png" width="132" height="94" loading="lazy" alt="An orange shield ring"><figcaption>Over 20 %</figcaption></figure>
+          <figure><img src="/assets/help/shield-red.png" width="132" height="94" loading="lazy" alt="A red shield ring, a crossed-out part in the fore section"><figcaption>Nearly gone</figcaption></figure>
+          <figure><img src="/assets/help/shield-none.png" width="132" height="94" loading="lazy" alt="No bright ring"><figcaption>Down</figcaption></figure>
+        </div>
         <p>A shield is a pool of points in front of the hull. While it has points, it soaks <strong>every kind</strong> of damage before armor, heat or structure come into it. When the pool runs out, the rest of that hit goes through.</p>
         <p>Each section with an emitter is a <strong>facet</strong> of the shield, and emitters in the same section pool into one. A hit is taken by the facet whose section faces nearest the direction it came from. One emitter covers the whole ship; two split it in half (fore and aft: the front half and the back half); and so on, up to six, one per section. Each facet charges from its own emitters, and a hit drains only the facet it struck, so turn a fresh facet toward the enemy (DEFENSE mode does it for you). The HUD shows all the facets together.</p>
         <p>With emitters in two or more sections you can move charge between them. <kbd>(</kbd> shares what is left equally. <kbd>)</kbd> takes it from the sides nobody is shooting at and fills those hit in the last 5 seconds. Neither adds any charge, so after <kbd>)</kbd> your other sides are weak until their own emitters recharge them.</p>
@@ -574,15 +626,22 @@
         <p>Hostile ships know who you are. The more <strong>diplomacy</strong> points you hold, the likelier they are to aim for your weapons and shields only, break off once you can no longer fight, and leave you alone for 5 minutes, unless you fire at them. The more <strong>combat</strong> points you hold, the likelier they are to aim for your bridge and reactors. If you hold both, diplomacy counts a little more. Points you have spent do not count.</p>
 
         <h3 id="scan">Scanning a ship</h3>
+        <figure class="side"><img src="/assets/help/scan.png" width="320" height="240" loading="lazy" alt="A scan report on a Vex raider, section by section"><figcaption>A Vex raider, read: every module, its state and what it is built of.</figcaption></figure>
         <p>Lock a ship within 100 km and press <kbd>math</kbd>, in flight or on the Tactical page. Your sensors are rolled against its sensors: more arrays and their <strong>Intel</strong> upgrades help you, its own arrays and their <strong>Intel resist</strong> protect it. If the scan works, press <kbd>math</kbd> again to see its hull, its shields, and where every module sits and what state it is in, for as long as it is in your sector. If the scan fails, the ship turns hostile at once. Even one that works is noticed one time in four. Upgrade Intel resist on your own sensor arrays to keep others from reading your ship.</p>
 
         <h3 id="void">Void space</h3>
         <p>The map grows outward as it ages, ring by ring: the first after a week, the second after a month, then one more every month. What a ring holds is random. Some sectors are empty, about one in four has a Waypoint, and one is <strong>void space</strong>: no star, no Waypoint, and sensors that keep failing (<strong>ERR</strong>). Stay, and cloaked <strong>Shades</strong> come for you, in growing swarms. They appear, fire, and are gone again. After four swarms comes the Umbra, with five more.</p>
 
         <h3 id="magnetar">Magnetars</h3>
+        <figure class="side"><img src="/assets/help/magnetar.png" width="320" height="240" loading="lazy" alt="A tiny white star in a violet glow"><figcaption>A magnetar: a small point in a violet glow.</figcaption></figure>
         <p>One sector in each ring has a <strong>magnetar</strong>: a dead star with a magnetic field that knocks out electronics. Every 45 seconds it <strong>flares</strong>, and parts of your ship go offline for a few seconds: more of them the closer you are. You are warned 8 seconds ahead. Turn your strongest shield toward the star, or get a planet between you and it: behind one you feel nothing. Titanium parts hold out best. At warp you are safe. <strong>Magnars</strong> live there, with arc cannons that do the same, and after three waves comes their boss, the Magnar Dynamo.</p>
 
         <h3 id="singularity">Black holes</h3>
+        <div class="shots">
+          <figure><img src="/assets/help/hole.png" width="320" height="240" loading="lazy" alt="A black hole with a hot white and blue disc"><figcaption>A black hole swallowing gas. Its disc is hot and blue-white.</figcaption></figure>
+          <figure><img src="/assets/help/hole-cool.png" width="320" height="240" loading="lazy" alt="A black hole with a cooler, amber disc"><figcaption>A cooler disc glows amber.</figcaption></figure>
+          <figure><img src="/assets/help/hole-bare.png" width="320" height="240" loading="lazy" alt="A bare black hole: a dark circle with a faint ring"><figcaption>A bare one. Look for the dark circle with a faint edge.</figcaption></figure>
+        </div>
         <p>One sector in each ring lies round a <strong>black hole</strong>, called Singularity on the chart. No two are alike. It can weigh a few Suns or a hundred thousand, and what surrounds it decides how it looks: with gas to feed on it wears a bright disc, its far side bent up over the shadow; with none there is only a thin ring of light. If Command tells you the event horizon is closer than you think, believe it.</p>
         <ul>
           <li><strong>Gravity.</strong> No warp inside its gravity well: 70 light-seconds out for a hole as heavy as the Sun, over 22,000 for the largest. The autopilot stops where you can still climb out.</li>
@@ -594,6 +653,10 @@
         <p>The <strong>grav torpedo</strong> has a heavy torpedo's yield, but about a third of it is a gravitational wave: neither shields nor armor stop that part, and it wrings every section of the ship at once. Once its blueprint is handed in, stations sell it, and a <a href="#fabricator">Fabricator</a> can make it.</p>
 
         <h3 id="beyond">Beyond Home</h3>
+        <div class="shots">
+          <figure><img src="/assets/help/star-red.png" width="320" height="240" loading="lazy" alt="A red giant filling much of the view"><figcaption>A red giant.</figcaption></figure>
+          <figure><img src="/assets/help/star-blue.png" width="320" height="240" loading="lazy" alt="A blue star"><figcaption>A blue star.</figcaption></figure>
+        </div>
         <p>Every ring outward is harder. Home gets harder as you leave its centre; everywhere else it is the other way round, and the centre is the worst of it. Your sensors know nothing of a sector until you enter it. From then on it stays on your charts. If what they find there is well beyond your ship, they say so: <em>Sensors indicate hostiles that outmatch you.</em></p>
         <p>Some things are first sold further out: Auto-repair in ring 1, the induction core in ring 2, the quantum drive in ring 3, the gravity reactor in ring 4, Advanced training in rings 3 and 6, electrum plates in ring 6. Dock there once, or finish a starbase there, and from then on every station anywhere sells them to you.</p>
         <p>In the dark between two sectors you may pass a stray planet, a comet, an asteroid or even a black hole.</p>
@@ -613,6 +676,10 @@
       <!-- ============================================================ 13 -->
       <section class="part" id="stations" aria-labelledby="stations-h">
         <header><h2 id="stations-h">Your own station</h2><span>13</span></header>
+        <div class="shots">
+          <figure><img src="/assets/help/station.png" width="320" height="240" loading="lazy" alt="A player’s station with Earth behind it"><figcaption>A pilot’s own station in Earth orbit.</figcaption></figure>
+          <figure><img src="/assets/help/station-tab.png" width="320" height="240" loading="lazy" alt="The Station tab: name, inventory and modules"><figcaption>Its <strong>Station</strong> tab: name, inventory and modules.</figcaption></figure>
+        </div>
         <ul>
           <li><strong>Found it:</strong> in open space, press <kbd>y=</kbd> with nothing in range and pick "Found a station here". It costs 50,000 credits, plus 25,000 for each station you already have (the second is 75,000, the fifth 150,000), and needs a spot 100 km from any other station. You can have up to five stations, one in each sector.</li>
           <li><strong>Harsh places:</strong> a station can stand in a few places that would wreck a bare one. It comes with the modules it needs there, and the price shown includes them and any extra slots:

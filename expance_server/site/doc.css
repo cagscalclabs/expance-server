@@ -87,3 +87,9 @@ kbd{display:inline-block;min-width:1.6em;padding:1px 6px;font:12px var(--mono);l
 @media(max-width:900px){.kp-body{grid-template-columns:minmax(0,1fr)}.kp-list{position:static;max-height:60vh}}
 @media(max-width:480px){.kp-pad{gap:6px;padding:10px;grid-auto-rows:42px}.kp-key{font-size:12px;padding:0 1px}.kp-list dl{grid-template-columns:104px minmax(0,1fr)}}
 @media(prefers-reduced-motion:reduce){.kp-key{transition:none}}
+/* the guide's pictures: the calculator's own 320 x 240 screens, by the text they belong to */
+.part figure{margin:0;min-width:0}.part figure img,.part td img{display:block;max-width:100%;height:auto;image-rendering:pixelated;outline:1px solid var(--line);background:#000}
+.part figcaption{margin-top:6px;font-size:13px;line-height:1.5;color:var(--muted)}.part td img{margin-bottom:6px;display:inline-block}
+.part .side{float:right;width:320px;margin:4px 0 14px 26px}.part h3{clear:both}.part .tablewrap,.part .callout,.part .shots,.part .top{clear:both}
+.shots{display:flex;flex-wrap:wrap;gap:18px 22px;margin:14px 0 20px}.shots figure{width:320px;max-width:100%}.shots.small figure{width:140px}
+@media(max-width:1100px){.part .side{float:none;width:auto;max-width:320px;margin:12px 0 16px}}
