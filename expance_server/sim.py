@@ -78,6 +78,7 @@ from . import harvest as HV
 from . import glow as GL
 from . import qi as QI
 from . import magnetar as MG
+from . import pulsar as PU
 from . import singularity as SG
 from . import relic as RE
 from . import repair as RP
@@ -1041,6 +1042,7 @@ class Sim:
         self.voids = VD.Voids(self)               # void space's hunters
         self.singulars = SG.Singularities(self)   # ... and a black hole's, its bursts and who falls in
         self.magnetars = MG.Magnetars(self)       # ... and a magnetar's, and its flares
+        self.pulsars = PU.Pulsars(self)           # ... and a pulsar's sweeping beam
         self.treaties = TY.Treaties(self)         # who has been won over
         self.errands = ER.Errands(self)           # planet missions
         self.spars = SQ.Spars(self)               # dogfights agreed to
@@ -4162,6 +4164,7 @@ class Sim:
             self.treaties.step()             # (first: it keeps the others off those it talks with)
             self.voids.step()
             self.magnetars.step()
+            self.pulsars.step()
             self.singulars.step()
             self.wakes.step()
             self.errands.step()

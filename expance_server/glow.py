@@ -23,6 +23,7 @@ import numpy as np
 
 from . import defaults as D
 from . import magnetar as MG
+from . import pulsar as PU
 from . import singularity as SG
 from . import physics as PH
 from . import protocol as P
@@ -123,6 +124,10 @@ def _sector_lights(sim: Sim, s: Ship) -> list:
     if burst > 0:                                    # a black hole's gamma-ray burst: likewise
         out = [(min(1.0, max(level, 0.0) + 0.8 * burst), tuple(c + (w - c) * burst for c, w in zip(rgb, BURST_RGB)),
                 *rest) if rest[-1] == BodyKind.BLACK_HOLE else (level, rgb, *rest) for level, rgb, *rest in out]
+    burst = PU.flash(sim, s)
+    if burst > 0:                                    # a pulsar's beam sweeping past this ship
+        out = [(min(1.0, max(level, 0.0) + 0.7 * burst), *rest) if rest[-1] == BodyKind.STAR
+               else (level, *rest) for level, *rest in out]
     return out
 
 
