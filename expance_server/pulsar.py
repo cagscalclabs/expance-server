@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from .galaxy import SectorInfo
     from .sim import Ship, Sim
 
-SWEEP_PERIOD = ticks(20)         # ticks for one full rotation
+SWEEP_PERIOD = ticks(30)         # ticks for one full rotation
 BEAM_HALF = math.radians(8.0)    # half-angle of the beam arc (~16° total)
 PEAK_HEAT = 55.0                 # heat per pass at PEAK_R or closer
 PEAK_R = 100.0 * LS              # reference distance (closest safe approach)

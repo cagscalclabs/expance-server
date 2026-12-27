@@ -33,7 +33,7 @@ from . import spar as SP
 from . import vec as V
 from .clock import TICK_RATE, ticks
 from .protocol import Channel, PanelId, PanelKey, UiClass, UiSub, UiMask, UI_F_SEL
-from .ships import ATTACK_SHIPS, ITEMS, MUNITIONS, PARTS, Design, PartId
+from .ships import DUEL_SHIPS, ITEMS, MUNITIONS, PARTS, SECTION_NAMES, SIEGE_SHIPS, Design, PartId
 
 if TYPE_CHECKING:                                   # pragma: no cover
     from .sim import Ship, Sim
@@ -59,10 +59,11 @@ class Wave(NamedTuple):
 
     @property
     def text(self) -> str:
-        return f"{self.n} {self.name}s"
+        return f"{self.n} {self.name}" if self.n == 1 else f"{self.n} {self.name}s"
 
 
-WAVES = tuple(Wave(*w) for w in ATTACK_SHIPS)
+DUEL_COUNT = 5          # first DUEL_COUNT waves are 1v1 duels; the rest are siege swarms
+WAVES = tuple(Wave(*w) for w in DUEL_SHIPS + SIEGE_SHIPS)
 
 
 @dataclass
@@ -106,6 +107,7 @@ class Drill:
     head: str = ""
     fallen: bool = False
     start: list[tuple] = field(default_factory=list)     # as the wave began: (what, its field, value, most)
+    assess: list[str] = field(default_factory=list)      # final strength/weakness/recommendation lines
     # the pilot attacks it themselves:
     ship: SP.Snapshot | None = None                  # their ship as it was
     was_hit: tuple[int, int] = (0, 0)                # ... and when it was last hit, and last fired
@@ -301,7 +303,11 @@ class Drills:
         d.sent = set(d.foes)
         sim.ships[d.pid].target = min(d.foes)
         sim.send(d.pid, sim.status_msg(d.pid))   # out of the panel, into the view
-        sim.send(d.pid, P.Msg(Channel.HAIL, f"Test wave {d.wave + 1} of {len(WAVES)}: {w.text}. "
+        if d.wave < DUEL_COUNT:
+            label = f"duel {d.wave + 1} of {DUEL_COUNT}"
+        else:
+            label = f"siege {d.wave - DUEL_COUNT + 1} of {len(WAVES) - DUEL_COUNT}"
+        sim.send(d.pid, P.Msg(Channel.HAIL, f"Test {label}: {w.text}. "
                                             "Arrows turn the view, [y=] ends the test."))
 
     def fly(self, v: Ship) -> None:
@@ -392,16 +398,28 @@ class Drills:
         d.done.append((name, ""))
         if how == "gave up":
             how = f"{len(d.foes)} left"
-        d.done[-1] = (name + "s", f"{how}, {secs} s")
-        d.head = f"Wave {d.wave + 1}: {how}, {secs} s"
+        plural = f"{name}s"
+        d.done[-1] = (plural, f"{how}, {secs} s")
+        if d.wave < DUEL_COUNT:
+            d.head = f"Duel {d.wave + 1}: {how}, {secs} s"
+        else:
+            d.head = f"Siege {d.wave - DUEL_COUNT + 1}: {how}, {secs} s"
         d.rows = self._standing(o)
         self._clear(d)
         if lost or d.wave + 1 == len(WAVES):
-            beat = sum(x.startswith("beaten") for _, x in d.done)
-            d.head = f"It fell to the {name}s." if lost else f"It stands: {beat} of {len(WAVES)} waves beaten."
+            dbeaten = sum(1 for i, (_, hw) in enumerate(d.done) if i < DUEL_COUNT and "beaten" in hw)
+            sbeaten = sum(1 for i, (_, hw) in enumerate(d.done) if i >= DUEL_COUNT and "beaten" in hw)
+            if lost:
+                d.head = f"It fell to the {plural}."
+            else:
+                d.head = f"All 10 waves: {dbeaten} duels, {sbeaten} sieges beaten."
+            d.assess = self._assess(d, o)
             self._put_back(d)
             d.state = DONE
         else:
+            if d.wave == DUEL_COUNT - 1:
+                dbeaten = sum(1 for _, hw in d.done if "beaten" in hw)
+                d.head = f"Duels done: {dbeaten}/{DUEL_COUNT} beaten. Siege next."
             d.state = REPORT
         self._show(d)
 
@@ -463,6 +481,64 @@ class Drills:
             self.sim.send(pid, P.Msg(Channel.ALERT, text))
 
     # ---- how it stands
+    def _assess(self, d: Drill, o: Ship) -> list[str]:
+        """Strength / weakness / recommendation summary for the final panel."""
+        h, bh = o.hull, d.before.hull
+        sim = self.sim
+        out: list[str] = []
+
+        # Phase summary
+        if d.fallen:
+            if d.wave < DUEL_COUNT:
+                out.append(f"Fell in duel {d.wave + 1}: 1v1 defense needs work")
+            else:
+                db = sum(1 for i, (_, hw) in enumerate(d.done[:DUEL_COUNT]) if "beaten" in hw)
+                out.append(f"Duels: {db}/{DUEL_COUNT} beaten; fell to siege {d.wave - DUEL_COUNT + 1}")
+        else:
+            db = sum(1 for i, (_, hw) in enumerate(d.done[:DUEL_COUNT]) if "beaten" in hw)
+            sb = sum(1 for i, (_, hw) in enumerate(d.done[DUEL_COUNT:]) if "beaten" in hw)
+            out.append(f"All 10 waves: {db} duels, {sb} sieges beaten")
+
+        # Section damage — find weakest and strongest
+        damages = []
+        for i in range(min(len(h.sections), len(bh.sections))):
+            ms = bh.sections[i].max_structure
+            if ms > 0:
+                pct = max(0.0, bh.sections[i].structure - h.sections[i].structure) / ms
+                damages.append((pct, SECTION_NAMES[i]))
+        if damages:
+            worst_pct, worst_name = max(damages)
+            best_pct, best_name = min(damages)
+            if worst_pct > 0.3:
+                out.append(f"Weak: {worst_name} took {round(worst_pct * 100)}% damage")
+            if best_pct < worst_pct * 0.4 and worst_pct > 0.2:
+                out.append(f"Strong: {best_name} held up best")
+
+        # Shields
+        smax = sim.shield_max(o)
+        if not bh.stats.shields:
+            out.append("No shields — add a shield emitter")
+        elif smax > 0 and o.shield < smax * 0.25:
+            out.append("Shields often drained — add a capacitor")
+
+        # Ammo
+        for kind in {w.munition for w in o.weapons if w.munition in MUNITIONS}:
+            initial = d.stock.get(kind, 0)
+            in_mags = sum(w.mag for w in o.weapons if w.munition == kind)
+            remaining = o.cargo.get(kind, 0) + in_mags
+            if initial > 0 and remaining < initial * 0.25:
+                out.append(f"{ITEMS[kind].name} low — add cargo holds")
+
+        # First lost module
+        for m in h.modules:
+            if m.max_hp > 0 and m.hp == 0 and m.part in PARTS:
+                out.append(f"{PARTS[m.part].name} lost — rebuild in titanium")
+                break
+
+        if len(out) == 1:
+            out.append("No critical weaknesses found")
+        return out
+
     def _standing(self, o: Ship) -> list[tuple[int, str]]:
         h, sim = o.hull, self.sim
         smax = sim.shield_max(o)
@@ -490,8 +566,14 @@ class Drills:
     def _lines(self, d: Drill) -> list[tuple[int, str, str, str]]:
         """(flags, cells, what ENTER does, about it)"""
         if d.state == REPORT:
-            top = [(P.PANEL_ROW_GOOD, f"Next wave: {WAVES[d.wave + 1].text}", "next",
-                    "[enter] when you are ready.|Half this wave's damage heals first."),
+            next_w = WAVES[d.wave + 1]
+            if d.wave + 1 == DUEL_COUNT:
+                label = f"Begin siege: {next_w.text}"
+                detail = "[enter] when you are ready.|Half this duel's damage heals first."
+            else:
+                label = f"Next wave: {next_w.text}"
+                detail = "[enter] when you are ready.|Half this wave's damage heals first."
+            top = [(P.PANEL_ROW_GOOD, label, "next", detail),
                    (0, "End the test", "end", "The station goes back to how it was|before it.")]
             return top + [(P.PANEL_ROW_HEAD, f"{d.st.name} now", "", "")] + [
                 (f, c, "", "") for f, c in d.rows]
@@ -499,9 +581,13 @@ class Drills:
         if d.ship is not None:
             return top + [(P.PANEL_ROW_HEAD, f"{d.st.name} at the end", "", "")] + [(f, c, "", "") for f, c in d.rows] + [
                 (P.PANEL_ROW_HEAD, "Your ship at the end", "", "")] + [(f, c, "", "") for f, c in d.mine]
+        assess_rows: list[tuple[int, str, str, str]] = []
+        if d.assess:
+            assess_rows = [(P.PANEL_ROW_HEAD, "Assessment", "", "")] + [
+                (P.PANEL_ROW_DIM, line, "", "") for line in d.assess]
         return top + [(P.PANEL_ROW_HEAD, "Waves", "", "")] + [
             (0, f"{name}|{how}", "", "") for name, how in d.done] + [
-            (P.PANEL_ROW_HEAD, f"{d.st.name} at the end", "", "")] + [(f, c, "", "") for f, c in d.rows]
+            (P.PANEL_ROW_HEAD, f"{d.st.name} at the end", "", "")] + [(f, c, "", "") for f, c in d.rows] + assess_rows
 
     def panel(self, d: Drill, note: str = "", show: bool = False) -> P.Ui:
         from .panel import WINDOW, _selectable, Row
@@ -510,8 +596,14 @@ class Drills:
         ui.sel = _selectable([Row(f, c) for f, c, _, _ in lines], ui.sel, 1)
         first = max(0, min(ui.sel - WINDOW // 2, len(lines) - WINDOW))
         km = int(UiMask.SELECT | UiMask.ENTER)
+        if d.ship is not None:
+            subtitle = "You attack"
+        elif d.wave < DUEL_COUNT:
+            subtitle = f"Duel {d.wave + 1} of {DUEL_COUNT}"
+        else:
+            subtitle = f"Siege {d.wave - DUEL_COUNT + 1} of {len(WAVES) - DUEL_COUNT}"
         return P.Ui(UiClass.DOCK, UiSub.STATION, 0, ["Test"], ui.sel, UI_F_SEL, km,
-                    "Defense test", "You attack" if d.ship is not None else f"Wave {d.wave + 1} of {len(WAVES)}", d.head[:52], [0], "",
+                    "Defense test", subtitle, d.head[:52], [0], "",
                     len(lines), first, [P.PanelRow(f, c[:P.PANEL_CELL]) for f, c, _, _ in lines[first:first + WINDOW]],
                     lines[ui.sel][3][:104], note[:52], "[enter] choose  [clear] end the test"
                     if d.state == REPORT else "[enter] choose  [clear] back")

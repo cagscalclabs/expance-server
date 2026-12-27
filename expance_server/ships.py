@@ -1064,6 +1064,42 @@ ATTACK_SHIPS = (
         (P.FUSION_DRIVE, P.FUSION_DRIVE, P.RADIATOR), (P.HEAVY_SHIELD, P.ARMOR), (P.HEAVY_SHIELD, P.ARMOR),
         (P.BRIDGE, P.RCS), (P.FUSION_REACTOR, P.FUSION_REACTOR)), hull_alloy=Alloy.TITANIUM), 3)),
 )
+
+# 5 × 1v1 duels (level 1–5), then 5 siege swarms for the base self-test (drill.py).
+# Levels: 1=stock skiff, 2=armed skiff, 3=armed corvette, 4=heavy guns corvette, 5=fully upgraded heavy corvette.
+_DUEL_L3 = _armed(_d(
+    FrameId.CORVETTE, (P.BEAM_LASER, P.BURST_LASER, P.DART_RACK),
+    (P.FUSION_DRIVE, P.FUSION_DRIVE, P.RADIATOR),
+    (P.SHIELD, P.ARMOR), (P.ARMOR, P.ARMOR), (P.BRIDGE, P.RCS),
+    (P.FUSION_REACTOR, P.CARGO_HOLD)), 1)
+_DUEL_L4 = _armed(_d(
+    FrameId.CORVETTE, (P.BEAM_LASER, P.PLASMA_CANNON, P.TORPEDO_TUBE),
+    (P.FUSION_DRIVE, P.FUSION_DRIVE, P.RADIATOR),
+    (P.HEAVY_SHIELD, P.ARMOR), (P.BURST_LASER, P.ARMOR), (P.BRIDGE, P.RCS),
+    (P.FUSION_REACTOR, P.FUSION_REACTOR)), 2)
+_DUEL_L5 = _armed(dataclasses.replace(_d(
+    FrameId.HEAVY_CORVETTE, (P.BEAM_LASER, P.PLASMA_CANNON, P.TORPEDO_TUBE),
+    (P.FUSION_DRIVE, P.FUSION_DRIVE, P.RADIATOR),
+    (P.HEAVY_SHIELD, P.BURST_LASER, P.ARMOR),
+    (P.HEAVY_SHIELD, P.BURST_LASER, P.ARMOR),
+    (P.BRIDGE, P.RCS, P.SENSOR),
+    (P.FUSION_REACTOR, P.FUSION_REACTOR, P.CAPACITOR)),
+    hull_alloy=Alloy.TITANIUM), 4)
+
+DUEL_SHIPS = (
+    ("Recruit skiff",    1, TEMPLATES[0].design),              # level 1: stock skiff
+    ("Veteran skiff",    1, _armed(TEMPLATES[0].design, 1)),   # level 2: armed skiff
+    ("Patrol corvette",  1, _DUEL_L3),                         # level 3: armed corvette
+    ("Assault corvette", 1, _DUEL_L4),                         # level 4: heavy guns
+    ("Ace corvette",     1, _DUEL_L5),                         # level 5: fully upgraded heavy
+)
+SIEGE_SHIPS = (
+    ("Skiff squad",     3, TEMPLATES[0].design),               # 3 stock skiffs
+    ("Skiff wing",      4, _armed(TEMPLATES[0].design, 1)),    # 4 armed skiffs
+    ("Corvette patrol", 4, _DUEL_L3),                          # 4 armed corvettes
+    ("Siege wing",      5, _DUEL_L4),                          # 5 heavy guns
+    ("Assault force",   6, _DUEL_L5),                          # 6 fully upgraded heavies
+)
 del P
 
 

@@ -25,6 +25,7 @@ from . import defaults as D
 from . import magnetar as MG
 from . import pulsar as PU
 from . import singularity as SG
+from . import stellar as ST
 from . import physics as PH
 from . import protocol as P
 from . import raster as R
@@ -127,6 +128,10 @@ def _sector_lights(sim: Sim, s: Ship) -> list:
     burst = PU.flash(sim, s)
     if burst > 0:                                    # a pulsar's beam sweeping past this ship
         out = [(min(1.0, max(level, 0.0) + 0.7 * burst), *rest) if rest[-1] == BodyKind.STAR
+               else (level, *rest) for level, *rest in out]
+    burst = ST.flash(sim, s)
+    if burst > 0:                                    # a solar flare from an ordinary star
+        out = [(min(1.0, max(level, 0.0) + 0.5 * burst), *rest) if rest[-1] == BodyKind.STAR
                else (level, *rest) for level, *rest in out]
     return out
 

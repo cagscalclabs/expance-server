@@ -177,7 +177,7 @@ def test_warned_before_and_spared_at_warp_or_elsewhere(sim):
     sim.magnetars.at.clear()
     sim.ticks = MG.FLARE_TICKS - (MG.WARN_S - 1) * P.TICK_RATE
     sim.magnetars.step()
-    assert any("flare in 8 seconds" in t for t in texts(sim, s)) and not any("flare" in t for t in texts(sim, far))
+    assert any(f"flare in {MG.WARN_S} seconds" in t for t in texts(sim, s)) and not any("flare" in t for t in texts(sim, far))
     s.warp = True
     flare(sim)
     assert all(m.online for x in (s, far) for m in x.hull.modules)

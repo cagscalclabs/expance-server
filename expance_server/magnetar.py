@@ -32,8 +32,8 @@ if TYPE_CHECKING:                                   # pragma: no cover
     from .sim import Ship, Sim
 
 MAGNAR, DYNAMO = "Magnar", "Magnar Dynamo"
-FLARE_TICKS = ticks(45)
-WARN_S = 8
+FLARE_TICKS = ticks(150)
+WARN_S = 10
 FLASH_TICKS = ticks(1.5)       # space lights up this long (glow.py)
 PEAK, PEAK_R = 90.0, 60.0 * LS  # the charge of a flare this close in, and nearer ...
 LEAST = 5.0                    # ... past which it falls with the square root of the distance, to nothing here

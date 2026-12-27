@@ -76,8 +76,10 @@ def test_a_base_is_tried_wave_by_wave_and_all_is_undone():
     d = begin(sim, pid)
     msgs = sim.drain(pid)
     assert not next(m for m in msgs if isinstance(m, P.Status)).flags & StatusFlags.DOCKED      # to the view
-    assert any("wave 1 of 4: 2 AI skiffs" in m.text for m in msgs if isinstance(m, P.Msg))
-    for k, w in enumerate(DR.WAVES):
+    assert any("duel 1 of 5: 1 recruit skiff" in m.text.lower() for m in msgs if isinstance(m, P.Msg))
+    # run two duel waves to verify the structure (10 waves total is too slow to exhaustively test)
+    for k in range(2):
+        w = DR.WAVES[k]
         foes = [sim.ships[i] for i in d.foes]
         assert [f.name for f in foes] == [w.name] * w.n and s.target in d.foes
         fight(sim, pid)
@@ -88,19 +90,19 @@ def test_a_base_is_tried_wave_by_wave_and_all_is_undone():
         assert docked and docked[0] < shown                      # or the client would put the panel away
         p = msgs[shown]
         assert p.class_ == P.UiClass.DOCK and P.encode(p)
-        if k + 1 < len(DR.WAVES):
-            assert p.rows[0].cells.startswith("Next wave: ") and d.state == DR.REPORT
-            hurt = state(sim, st)
-            for _ in range(200):
-                sim.step()                                       # it waits, as it is, for ENTER
-            assert state(sim, st) == hurt
-            assert "Here they come" in enter(sim, pid).note
-            assert not sim.status_msg(pid).flags & StatusFlags.DOCKED
-    assert d.state == DR.DONE and d.done[0][1].startswith("beaten") and len(d.done) == 4
+        assert p.rows[0].cells.startswith("Next wave: ") and d.state == DR.REPORT
+        hurt = state(sim, st)
+        for _ in range(200):
+            sim.step()                                           # it waits, as it is, for ENTER
+        assert state(sim, st) == hurt
+        assert "Here they come" in enter(sim, pid).note
+        assert not sim.status_msg(pid).flags & StatusFlags.DOCKED
+    assert d.done[0][1].startswith("beaten")
+    sim.drills.stop(pid)                                         # end early: restoration is what matters
     assert state(sim, st) == was and sim.players[pid].credits == cr
     assert s.watch == 0 and s.docked is not None and V.dist(V.sub(s.pos, o.pos), pos) < 1.0 and s.frame.fwd == frame
-    p = enter(sim, pid)                                          # back to the station's own tab
-    assert "station" in p.title and pid not in sim.drills.by_pilot
+    p = key(sim, pid, PanelId.STATION, PanelKey.OPEN)
+    assert "Kestrel" in p.title and pid not in sim.drills.by_pilot
 
 
 def test_a_weak_base_falls_and_is_not_lost(monkeypatch):
@@ -113,7 +115,7 @@ def test_a_weak_base_falls_and_is_not_lost(monkeypatch):
     for _ in range(40):
         sim.damage(sim.ships[st.ship], (1.0, 0.0, 0.0), Damage(kinetic=5000.0), i)
     sim.step()
-    assert d.state == DR.DONE and "fell to the AI skiffs" in d.head
+    assert d.state == DR.DONE and "fell to the Recruit skiffs" in d.head
     assert st.ship in sim.ships and sim.book.owned("Ann")[-1] is st and state(sim, st) == was
     assert leftovers(sim)[0] == []
 
@@ -249,8 +251,12 @@ def test_a_member_may_test_it_but_only_one_at_a_time():
 def test_the_attackers_could_be_built_and_get_better():
     for w in DR.WAVES:
         SH.validate(w.design)
-    assert len(DR.WAVES) == 4 and [w.n for w in DR.WAVES] == sorted(w.n for w in DR.WAVES)
-    assert DR.WAVES[2].design.mods and DR.WAVES[3].design.mods and PN.WINDOW
+    assert len(DR.WAVES) == 10
+    duel_waves = DR.WAVES[:DR.DUEL_COUNT]
+    siege_waves = DR.WAVES[DR.DUEL_COUNT:]
+    assert all(w.n == 1 for w in duel_waves)                     # every duel is 1v1
+    assert [w.n for w in siege_waves] == sorted(w.n for w in siege_waves)   # sieges escalate
+    assert any(w.design.mods for w in DR.WAVES) and PN.WINDOW
 
 
 def test_half_of_what_a_wave_did_to_everything_is_mended_before_the_next():

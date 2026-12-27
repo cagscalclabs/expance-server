@@ -3,7 +3,7 @@ size, what falls into it, and those who hunt at its edge.
 
 Its pull and its tides are any black hole's (Sim._tides), and so is the light of its
 disc, if there is matter to make one: then its radiation burns a ship close in
-as a star's does (SBody.lum). Every minute or two it throws out a gamma-ray burst
+as a star's does (SBody.lum). Every three minutes or so it throws out a gamma-ray burst
 (burst_at: the same for whoever asks, so the views show it too). Pilots are warned
 WARN_S ahead. A burst is heat: it weakens with distance (dose()), the shield facing the
 hole takes it first, and behind a planet or a moon there is none. Ships in warp and docked
@@ -38,7 +38,7 @@ if TYPE_CHECKING:                                   # pragma: no cover
     from .sim import Ship, Sim
 
 BARYX, MAW = "Baryx", "Baryx Maw"
-BURST_EVERY, BURST_SPREAD = ticks(70), ticks(40)   # one in each span of the first, up to the second late
+BURST_EVERY, BURST_SPREAD = ticks(180), ticks(60)  # one in each span of the first, up to the second late
 WARN_S = 10
 FLASH_TICKS = ticks(2)         # space lights up this long (glow.py)
 PEAK, PEAK_WELL = 60.0, 0.5    # a burst this many radii of the hole's gravity well out, and nearer ...

@@ -80,6 +80,7 @@ from . import qi as QI
 from . import magnetar as MG
 from . import pulsar as PU
 from . import singularity as SG
+from . import stellar as ST
 from . import relic as RE
 from . import repair as RP
 from . import temporal as TM
@@ -1043,6 +1044,7 @@ class Sim:
         self.singulars = SG.Singularities(self)   # ... and a black hole's, its bursts and who falls in
         self.magnetars = MG.Magnetars(self)       # ... and a magnetar's, and its flares
         self.pulsars = PU.Pulsars(self)           # ... and a pulsar's sweeping beam
+        self.stellar = ST.StellarFlares(self)     # ... and ordinary stars' flares
         self.treaties = TY.Treaties(self)         # who has been won over
         self.errands = ER.Errands(self)           # planet missions
         self.spars = SQ.Spars(self)               # dogfights agreed to
@@ -4165,6 +4167,7 @@ class Sim:
             self.voids.step()
             self.magnetars.step()
             self.pulsars.step()
+            self.stellar.step()
             self.singulars.step()
             self.wakes.step()
             self.errands.step()
