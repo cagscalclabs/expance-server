@@ -196,8 +196,8 @@ def parse_args(argv=None, environ=None) -> argparse.Namespace:
 
 
 async def amain(args: argparse.Namespace) -> bool:
-    """Serve until told to stop. True if the server is to start again (the
-    nightly restart, or an admin's /restart)."""
+    """Serve until told to stop. True if the server should re-exec immediately
+    (an admin's /restart); False if the deployer handles the restart (nightly)."""
     log = logging.getLogger("expance")
     if getattr(args, "render_auto", False):
         mem, cpus = memory_limit(), cpu_limit()
@@ -214,6 +214,15 @@ async def amain(args: argparse.Namespace) -> bool:
                         web_chat=args.web_chat == "on" and not args.no_http,
                         nightly_films=args.nightly is not None, admins=args.admin_keys, growth=args.growth_days,
                         start=time.time())      # the planets where they are today
+    if server.films is not None:
+        loop = asyncio.get_running_loop()
+        log.info("rendering queued battle films before opening...")
+        try:
+            made, waiting = await loop.run_in_executor(None, server.films.render_queue,
+                                                       N.FILM_WINDOW)
+            log.info("startup films: %d rendered, %d left", made, waiting)
+        except Exception:
+            log.exception("startup film render failed")
     port = await server.start(args.host, args.port)
     log.info("ExpanCE server %s listening on %s:%d (%s world, seed %d, max %d players%s)",
              __version__, args.host, port, args.world, args.seed, args.max_players,
@@ -268,15 +277,18 @@ async def amain(args: argparse.Namespace) -> bool:
     due = asyncio.create_task(N.wait(server, args.nightly)) if args.nightly is not None else None
     await asyncio.wait({stopped, asked} | ({due} if due else set()),
                        return_when=asyncio.FIRST_COMPLETED)
+    nightly_restart = due is not None and due.done()
     if not stop.is_set():
-        if due is not None and due.done():
+        if nightly_restart:
             due.result()
             work = asyncio.create_task(N.work(server))
         else:
-            work = asyncio.create_task(N.work(server, 0, server.restart_text))
+            work = asyncio.create_task(N.work(server, server.restart_text))
         await asyncio.wait({stopped, work}, return_when=asyncio.FIRST_COMPLETED)
-        again = not stop.is_set()
-        if not again and server.films is not None:       # told to stop meanwhile
+        # nightly: exit cleanly so the deployer can back up then restart the container
+        # /restart: re-exec immediately (no backup needed)
+        again = not stop.is_set() and not nightly_restart
+        if not again and server.films is not None:
             await loop.run_in_executor(None, server.films.close)
         await work
     for task in (stopped, asked, due):
@@ -309,8 +321,7 @@ def main(argv=None) -> None:
     logging.basicConfig(level=args.log_level,
                         format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     if asyncio.run(amain(args)):
-        # in place, so that it needs no restart policy around it: the same
-        # command, environment and process id, everything else fresh
+        # /restart only: re-exec in place (nightly exits so the deployer restarts)
         logging.shutdown()
         sys.stdout.flush()
         sys.stderr.flush()

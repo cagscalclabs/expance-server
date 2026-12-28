@@ -452,7 +452,7 @@ def test_the_process_restarts_when_asked(tmp_path):
         assert p.wait(15) == 0
     finally:
         p.kill()
-    assert "restart: done" in "".join(lines)
+    assert "game closed in" in "".join(lines)
 
 
 def test_an_asked_restart_makes_no_films(provider):                # noqa: F811
@@ -466,7 +466,7 @@ def test_an_asked_restart_makes_no_films(provider):                # noqa: F811
     async def t(server, port):
         a = await join(server, port, "Ace", "a")
         server.films = Films()
-        await N.work(server, 0, C.RESTART_TEXT)
+        await N.work(server, C.RESTART_TEXT)
         assert (await rejected(a)).text == C.RESTART_TEXT
     game(provider, t)
 

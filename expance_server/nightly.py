@@ -23,7 +23,7 @@ if TYPE_CHECKING:                                   # pragma: no cover
 log = logging.getLogger("expance.nightly")
 
 WARNINGS = (10, 5, 1)            # minutes before: pilots are told
-FILM_WINDOW = 60 * 60.0          # s of rendering a night; the rest wait for the next one
+FILM_WINDOW = 60 * 60.0          # s of startup film rendering; the rest wait for the next start
 LOOK_EVERY = 20.0                # s between looks at the clock (it may be set, or DST change)
 CLOSED_TEXT = "Nightly restart: back in a few minutes. All is saved."
 
@@ -68,23 +68,13 @@ async def wait(server: GameServer, at: tuple[int, int], clock=time.time,
         await sleep(min(LOOK_EVERY, to_go, *([to_go - left[0] * 60] if left else [])))
 
 
-async def work(server: GameServer, window: float = FILM_WINDOW, text: str = CLOSED_TEXT) -> None:
-    """Close the game (the pilots are told `text`) and render the films
-    waiting, for at most `window` seconds (0: none; an admin's /restart). Never
-    raises (but for its own cancellation): the server must come back whatever
-    happens."""
-    loop = asyncio.get_running_loop()
+async def work(server: GameServer, text: str = CLOSED_TEXT) -> None:
+    """Close the game, telling pilots `text`. Films are rendered on the next
+    startup, before ports open. Never raises (but for its own cancellation)."""
     t0 = time.monotonic()
-    what = "nightly restart" if window else "restart"
-    log.info("%s: closing the game (%d players)", what, server.player_count())
+    log.info("closing the game (%d players)", server.player_count())
     try:
         await server.close_game(text)
     except Exception:
-        log.exception("%s: closing the game failed", what)
-    if window and server.films is not None:
-        try:
-            made, waiting = await loop.run_in_executor(None, server.films.render_queue, window)
-            log.info("nightly films: %d made, %d left for next time", made, waiting)
-        except Exception:
-            log.exception("nightly films failed")
-    log.info("%s: done in %.0f s, starting again", what, time.monotonic() - t0)
+        log.exception("close_game failed")
+    log.info("game closed in %.0f s", time.monotonic() - t0)
