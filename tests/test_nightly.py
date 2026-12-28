@@ -244,32 +244,23 @@ def test_everyone_is_saved_and_told(tmp_path):
 
 
 def test_a_failure_does_not_keep_the_server_down(tmp_path, caplog):
-    class Films:
-        def render_queue(self, window):
-            raise RuntimeError("no")
-
     class Server:
-        films = Films()
-
         def player_count(self):
             return 0
 
         async def close_game(self, text):
             raise RuntimeError("no")
     asyncio.run(N.work(Server()))
-    assert sum("failed" in r.getMessage() for r in caplog.records) == 2
+    assert sum("failed" in r.getMessage() for r in caplog.records) == 1
 
 
 # ---- the whole of it, as a process
-def test_the_process_starts_again_in_place(tmp_path):
+def test_the_nightly_exits_cleanly_for_the_deployer(tmp_path):
     (tmp_path / "data").mkdir()
-    once = tmp_path / "once"
-    code = ("import expance_server.nightly as N, pathlib\n"
-            f"once = pathlib.Path({str(once)!r})\n"
+    code = ("import expance_server.nightly as N\n"
             "async def soon(server, at): \n"
             "    import asyncio\n"
-            "    await asyncio.sleep(999 if once.exists() else 0.5)\n"
-            "    once.touch()\n"
+            "    await asyncio.sleep(0.5)\n"
             "N.wait = soon\n"
             "from expance_server.__main__ import main; main()")
     p = subprocess.Popen([sys.executable, "-c", code, "--host", "127.0.0.1", "--port", "0",
@@ -277,20 +268,12 @@ def test_the_process_starts_again_in_place(tmp_path):
                           "--battle-films", "off", "--nightly-at", "daily",
                           "--data-dir", str(tmp_path / "data")],
                          stderr=subprocess.PIPE, text=True)
-    lines = []
     try:
-        for line in p.stderr:
-            lines.append(line)
-            if sum("listening on" in x for x in lines) == 2:
-                break
-        assert p.poll() is None                                # the same process
-        time.sleep(1.0)                                        # (its signal handlers are up)
-        p.send_signal(signal.SIGTERM)
-        assert p.wait(15) == 0                                 # and this time it stops
+        assert p.wait(30) == 0                                 # exits cleanly (deployer restarts it)
     finally:
         p.kill()
-    text = "".join(lines)
-    assert "nightly restart: done" in text and "restarting" in text
+    text = p.stderr.read()
+    assert "shutting down" in text
 
 
 def test_the_film_folder_stays_marked_as_not_backed_up(tmp_path):

@@ -44,6 +44,7 @@ SPAM_REFUSED = 10             # ... this many tried over the limit
 SPAM_SAME = 6                 # ... the same line this many times in a row
 BLOCKS = (3600.0, 86400.0, 7 * 86400.0)    # the first block, the second, every later one
 HANDLE_AGE = 90 * 86400.0     # s: a handle not used for so long is free again
+HANDLE_RECLAIM = 7 * 86400.0  # s: a binding idle this long may be reclaimed from any IP
 MAX_HANDLES = 4096
 RESERVED = {CH.WEB_NAME, SERVER_NAME, "SYSTEM", "ADMIN", "OFF"}
 
@@ -171,8 +172,12 @@ class WebChat:
             return no("That handle is reserved.")
         if self._pilot(args):
             return no("A pilot has that callsign.", 409)
-        if self.handles.owner(args) not in (None, net):
-            return no("Somebody else has that handle.", 409)
+        old_owner = self.handles.owner(args)
+        if old_owner not in (None, net):
+            old_at = self.handles.data.get(old_owner, {}).get("at", 0)
+            if self.handles.clock() - old_at <= HANDLE_RECLAIM:
+                return no("Somebody else has that handle.", 409)
+            self.handles.bind(old_owner, None)   # stale binding (IP changed); release it
         self.handles.bind(net, args)
         log.info("web %s is now %s", ip, args)
         return 200, {"ok": True, "as": args, "note": f"You are now {args}."}

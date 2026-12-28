@@ -419,6 +419,8 @@ class Station:
         name = name.strip()
         if not name or len(name) > NAME_MAX:
             raise StationError("Name: 1-12 characters.")
+        if not all(0x20 <= ord(c) <= 0x7E for c in name):
+            raise StationError("Name: printable characters only.")
         self.name = name
         return f"Renamed {name}."
 
