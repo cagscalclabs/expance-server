@@ -27,7 +27,7 @@ from . import actions as A
 from .clock import fticks, ticks
 from .tech import (ENERGY_PARTS, FIELD, HEAT, PULL, SHIELD_PARTS, WARP_TOP, Amplifier, ArmorPlate, AutoRepair, Bridge, Capacitor,
                    Cloak, Collector, Drive, Emitter, Fabricator, Family, Fit, Generator, Hold,
-                   Interposer, Launcher, Munition, Radiator, Rcs, Sensor, Shield, StatId, STATS, Tech,
+                   Interposer, Launcher, Munition, Radiator, Rcs, Sensor, Shield, StatId, STATS, Tech, Teleporter,
                    level_limit, ship_warp)
 
 ARC = A.WEAPON_ARC   # every weapon's half-angle (dorsal/ventral mounts see wider: A.mount_arc)
@@ -130,6 +130,7 @@ class PartId(IntEnum):
     THERMAL_REACTOR = 36     # these three live off what is around them (harvest.py)
     INDUCTION_CORE = 37   # sold from ring 2 outward (OUTER_PARTS)
     GRAVITY_REACTOR = 38     # sold from ring 4 outward (OUTER_PARTS)
+    QTEL = 39             # quantum teleporter: beam cargo, run intrusions (transport.py); sold from ring 2
 
 
 class ItemId(IntEnum):
@@ -301,6 +302,11 @@ PARTS: dict[int, Part] = {p.id: p for p in (
     # as a beam laser with its optics and supply (11 t)
     Part(P_.ADVANCED_EMITTER, "Advanced emitter", "AEMT", Cat.UTILITY, 18000, 11, -3.0, ALL, 20,
          "+1 level on energy gun stats.", Amplifier(ENERGY_PARTS)),
+    # coherent phase-locked emitter coils for matter dematerialisation and receiver pads
+    # on every section: near a capacitor bank (8 t). Draw is baseline; intrusion costs
+    # more (see transport.py). Sold from ring 2 outward
+    Part(P_.QTEL, "Quantum teleport", "QTEL", Cat.UTILITY, 8000, 14, -2.0, ALL, 20,
+         "Beam cargo. Run intrusions.", Teleporter()),
 )}
 del P_, L, PL, DS, SL, EL
 
@@ -324,8 +330,8 @@ BASE_PARTS = frozenset({PartId.FABRICATOR})     # only starbases fit them (stati
 
 # parts only sold to pilots who have docked this many rings out (PlayerState.reach); from then
 # on every station sells them (session.handle_design)
-OUTER_PARTS = {PartId.AUTO_REPAIR: 1, PartId.INDUCTION_CORE: 2, PartId.QUANTUM_DRIVE: 3,
-               PartId.GRAVITY_REACTOR: 4}
+OUTER_PARTS = {PartId.AUTO_REPAIR: 1, PartId.INDUCTION_CORE: 2, PartId.QTEL: 2,
+               PartId.QUANTUM_DRIVE: 3, PartId.GRAVITY_REACTOR: 4}
 
 
 def sold_further_out(old: Design | None, new: Design, ring: int) -> int | None:

@@ -18,7 +18,7 @@ from . import clock
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 36
+PROTO_MINOR = 37
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = clock.TICK_RATE   # ticks (and VIEWs) a second
@@ -1758,6 +1758,7 @@ class PanelId(IntEnum):
     MISSIONS = 4      # sensors, the third tab: the patrol and the planets' missions
     INTEL = 5         # [math]: scan the locked ship; once read, its shields and modules (intel.py)
     PDA = 6           # sensors, the fourth tab: the intel the pilot has (clues.py, 1.36)
+    TRANSPORT = 7     # quantum teleporter screen (sensors, fifth tab: requires QTEL, 1.37)
 
 
 class PanelKey(IntEnum):
@@ -1772,6 +1773,7 @@ class PanelKey(IntEnum):
     TEXT = 8          # text typed for the row (a row with PANEL_ROW_TEXT)
     CLOSE = 9         # the pilot left the screen
     STAT = 10         # [stat]: the page behind the row, or back from it (1.35)
+    ALPHA = 11        # [alpha]: secondary action (QTEL trade / pacify, 1.37)
 
 
 PANEL_SEL = 0x01      # PANEL flags: jump to row `sel`
@@ -1908,6 +1910,7 @@ class UiClass(IntEnum):
     POWER   = 4   # power management (nav-only: data via MSG_POWER)
     SYSTEMS = 5   # parts and repair (nav-only: data via MSG_SYSTEMS)
     MAP     = 6   # sector chart / galaxy (nav-only)
+    TRANSPORT = 7 # quantum teleporter ops (nav-only: requires QTEL installed)
 
 
 class UiSub(IntEnum):
@@ -1940,6 +1943,7 @@ class UiKey(IntEnum):
     TEXT   = 8
     CLOSE  = 9
     STAT   = 10
+    ALPHA  = 11
 
 
 class UiMask(IntEnum):
@@ -1952,6 +1956,7 @@ class UiMask(IntEnum):
     DEL    = 0x20
     SECOND = 0x40
     TYPE   = 0x80
+    ALPHA  = 0x100   # UiKey.ALPHA: QTEL pacify / trade request
 
 
 UI_F_SEL   = 0x01   # UI flags: jump to row `sel`

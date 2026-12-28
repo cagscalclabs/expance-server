@@ -79,13 +79,15 @@ _UI_TO_PANEL = {
     (UiClass.CARGO, UiSub.MISSIONS):PanelId.MISSIONS,
     (UiClass.CARGO, UiSub.PDA):     PanelId.PDA,
     (UiClass.SENSORS, UiSub.SCAN):  PanelId.INTEL,
+    (UiClass.TRANSPORT, 1):         PanelId.TRANSPORT,
 }
 
 _KEYMASK = {
-    UiClass.DOCK:    int(UiMask.SELECT | UiMask.TAB | UiMask.ADD | UiMask.SUB |
-                        UiMask.ENTER | UiMask.DEL | UiMask.SECOND | UiMask.TYPE),
-    UiClass.CARGO:   int(UiMask.SELECT | UiMask.TAB | UiMask.ENTER | UiMask.DEL | UiMask.SECOND),
-    UiClass.SENSORS: int(UiMask.SELECT | UiMask.SECOND),
+    UiClass.DOCK:      int(UiMask.SELECT | UiMask.TAB | UiMask.ADD | UiMask.SUB |
+                           UiMask.ENTER | UiMask.DEL | UiMask.SECOND | UiMask.TYPE),
+    UiClass.CARGO:     int(UiMask.SELECT | UiMask.TAB | UiMask.ENTER | UiMask.DEL | UiMask.SECOND),
+    UiClass.SENSORS:   int(UiMask.SELECT | UiMask.SECOND),
+    UiClass.TRANSPORT: int(UiMask.SELECT | UiMask.SECOND | UiMask.ALPHA),
 }
 
 
@@ -97,11 +99,12 @@ def _dock_sub(sim, s) -> int:
 
 
 def _ui_class_sub(sim, s, ui) -> tuple[int, int]:
-    if ui.panel == PanelId.INTEL:     return UiClass.SENSORS, UiSub.SCAN
-    if ui.panel == PanelId.MISSIONS:  return UiClass.CARGO,   UiSub.MISSIONS
-    if ui.panel == PanelId.PDA:       return UiClass.CARGO,   UiSub.PDA
-    if ui.panel == PanelId.CARGO:     return UiClass.CARGO,   UiSub.HOLD
-    if ui.panel == PanelId.SPACE:     return UiClass.DOCK,    UiSub.SPACE
+    if ui.panel == PanelId.INTEL:      return UiClass.SENSORS,   UiSub.SCAN
+    if ui.panel == PanelId.MISSIONS:   return UiClass.CARGO,     UiSub.MISSIONS
+    if ui.panel == PanelId.PDA:        return UiClass.CARGO,     UiSub.PDA
+    if ui.panel == PanelId.CARGO:      return UiClass.CARGO,     UiSub.HOLD
+    if ui.panel == PanelId.SPACE:      return UiClass.DOCK,      UiSub.SPACE
+    if ui.panel == PanelId.TRANSPORT:  return UiClass.TRANSPORT, 1
     return UiClass.DOCK, _dock_sub(sim, s)
 
 
@@ -235,7 +238,14 @@ def op(sim, pid: int, msg: P.PanelOp | P.UiAck) -> P.Ui | None:
     if key == PanelKey.OPEN and panel_id == PanelId.INTEL:
         return sim.intel.press(pid)
     if key == PanelKey.OPEN:
-        if panel_id not in (PanelId.STATION, PanelId.CARGO, PanelId.SPACE, PanelId.MISSIONS, PanelId.PDA):
+        if panel_id == PanelId.TRANSPORT:
+            from .ships import PartId as _PId
+            if not s.hull.working(_PId.QTEL):
+                return build(sim, pid, "!No quantum teleporter installed.")
+            if bool(s.facets):
+                return build(sim, pid, "!Lower your shields to use the transporter.")
+        if panel_id not in (PanelId.STATION, PanelId.CARGO, PanelId.SPACE,
+                            PanelId.MISSIONS, PanelId.PDA, PanelId.TRANSPORT):
             return None
         if ui.panel != panel_id:
             ui.sel = 0
@@ -345,6 +355,10 @@ def build(sim, pid: int, note: str = "", flags: int = 0) -> P.Ui:
     elif ui.panel == PanelId.INTEL:
         tabs, cols, heads = [], [72, 0], "Module|State|Built of"
         keys = "[math] or [clear] back"
+    elif ui.panel == PanelId.TRANSPORT:
+        tabs = []
+        title, cols, heads = "Transporter", [80, 60, 0], "Ship|Dist|State"
+        keys = "[^][v] select  [2nd] beam/intrude  [alpha] trade/pacify"
     elif ui.panel == PanelId.CARGO:
         tabs = ["Systems", "Cargo"]
         title, cols, heads = "Cargo hold", [104, 0], "Item|Qty|kg"
@@ -360,6 +374,14 @@ def build(sim, pid: int, note: str = "", flags: int = 0) -> P.Ui:
     elif ui.panel == PanelId.PDA:
         n = len(st.clues)
         corner, info = f"{n} clue{'' if n == 1 else 's'}", "From planet missions that pay in intel"
+    elif ui.panel == PanelId.TRANSPORT:
+        from . import transport as TR
+        from .ships import PartId as _PId
+        mods = s.hull.working(_PId.QTEL)
+        tech = mods[0].tech if mods else None
+        rng_km = f"{tech.range_m / 1000:.0f} km" if tech else "—"
+        pool_str = f"pool {s.active_intrusion['pool']}" if s.active_intrusion else "ready"
+        corner, info = rng_km, pool_str
     else:
         corner, info = _header(sim, pid, ui)
     total = len(rows)
@@ -443,6 +465,8 @@ def _rows(sim, pid: int) -> list[Row]:
         return _rows_pda(sim, st)
     if ui.panel == PanelId.INTEL:
         return [Row(SCAN_FLAGS[k], cells, (), more) for k, cells, more in IN.rows(sim.intel.read(pid))]
+    if ui.panel == PanelId.TRANSPORT:
+        return _rows_transport(sim, pid, s)
     if ui.panel != PanelId.STATION or _berth(sim, s) is None:
         return []
     tabs = _tabs(sim, s)
@@ -513,6 +537,36 @@ def _rows_invasion(sim) -> list[Row]:
     return rows
 
 
+def _rows_transport(sim, pid: int, s) -> list[Row]:
+    """Ships in QTEL beam range: target list for intrusion / trade / beam."""
+    from . import transport as TR
+    from . import vec as V
+    from .ships import PartId as _PId
+    mods = s.hull.working(_PId.QTEL)
+    if not mods:
+        return [Row(DIM, "No working teleporter.", (), "Install a Quantum Teleporter.")]
+    tech = mods[0].tech
+    rows = []
+    for other_pid, other in sim.ships.items():
+        if other_pid == pid or other.destroyed:
+            continue
+        dist_m = V.dist(s.pos, other.pos)
+        if dist_m > tech.range_m:
+            continue
+        dist_km = dist_m / 1000.0
+        shields_up = bool(other.facets)
+        name = sim.players[other_pid].name if other_pid in sim.players else other.name
+        state = "shielded" if shields_up else ("ACTIVE" if s.active_intrusion
+                                                and s.active_intrusion.get("target") == other_pid
+                                                else "open")
+        flag = P.PANEL_ROW_WARN if shields_up else 0
+        rows.append(Row(flag, f"{name[:20]}|{dist_km:.1f} km|{state}",
+                        ("transport", other_pid), f"Range {dist_km:.1f} km  {'shields up' if shields_up else 'shields down'}"))
+    if not rows:
+        return [Row(DIM, "No ships in range.", (), f"Beam range: {tech.range_m / 1000:.0f} km.")]
+    return rows
+
+
 def _rows_pda(sim, st) -> list[Row]:
     """The pilot's intel, the newest first; what it says is below the list."""
     rows = [Row(0, "|".join(CU.title(sim, c)), (), CU.read(sim, c)) for c in reversed(st.clues[-CU.MOST:])]
@@ -561,6 +615,35 @@ def _rows_missions(sim, pid: int, s) -> list[Row]:
     if not there:
         rows.append(Row(DIM, "None in this sector today.", ()))
     return rows
+
+
+def _act_transport(sim, pid: int, s, st, row: Row, key: int) -> str:
+    """Handle SECOND (beam/intrude) and ALPHA (trade/pacify) on a transport row."""
+    from . import transport as TR
+    if not row.act or row.act[0] != "transport":
+        return ""
+    target_pid: int = row.act[1]
+    if key == PanelKey.SECOND:
+        # beam/intrude: if target has no shields, start intrusion; otherwise beam cargo (qty=1 auto)
+        t = sim.ships.get(target_pid)
+        if t is None:
+            return "!Target gone."
+        if bool(t.facets):
+            return "!Target has shields up."
+        err = TR.begin_intrusion(sim, pid, target_pid)
+        return f"!{err}" if err else "Intrusion started."
+    if key == PanelKey.ALPHA:
+        # request trade if player, or pacify if NPC
+        t = sim.ships.get(target_pid)
+        if t is None:
+            return "!Target gone."
+        if target_pid in sim.players:
+            err = TR.request_trade(sim, pid, target_pid)
+            return f"!{err}" if err else "Trade request sent."
+        else:
+            err = TR.pacify(sim, pid, target_pid)
+            return f"!{err}" if err else "Diplomacy: ceasefire offered."
+    return ""
 
 
 def _act_missions(sim, pid: int, ui: UiState, row: Row, key: int) -> str:
@@ -1003,6 +1086,8 @@ def _act(sim, pid: int, ui: UiState, row: Row, key: int, text: str) -> str:
     st = sim.players[pid]
     if ui.panel in (PanelId.CARGO, PanelId.INTEL, PanelId.PDA):
         return ""
+    if ui.panel == PanelId.TRANSPORT:
+        return _act_transport(sim, pid, s, st, row, key)
     if ui.panel == PanelId.MISSIONS:
         return _act_missions(sim, pid, ui, row, key) if row.act else ""
     kind = _tabs(sim, s)[ui.tab][0]

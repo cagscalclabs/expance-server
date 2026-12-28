@@ -87,6 +87,7 @@ from . import temporal as TM
 from . import void as VD
 from . import sensors as SE
 from . import intel as IN
+from . import transport as TR
 from . import temper as TE
 from . import wake as WK
 from .news import News, lines
@@ -628,6 +629,7 @@ class Ship:
     ore_got: int = 0               # ... pieces so far, and seconds toward the next
     ore_s: int = 0
     ore_full: bool = False
+    active_intrusion: dict | None = None   # transport.py: running intrusion state dict, or None
 
     @property
     def model(self) -> int:
@@ -962,6 +964,10 @@ class PlayerState:
     serial: int = field(default_factory=lambda: next(_PLAYER_SERIAL))
     assets_rev: int = 0
     sprites_epoch: int = 0
+    last_pacify_date: str = ""                              # YYYY-MM-DD of the last hidden pacify (transport.py)
+    # attacker name (lower) -> backtrace stack count (1-3); each successful backtrace
+    # from transport.py raises the counter, making future detection easier (transport.py)
+    cloak_backtrace_stacks: dict[str, int] = field(default_factory=dict)
 
     @property
     def job(self) -> WS.Job | None:
@@ -2022,7 +2028,9 @@ class Sim:
                    kept=(), advanced: dict[str, int] | None = None, charted=(),
                    treaties: dict[str, dict] | None = None, daily: str = "",
                    errands: dict | None = None, reach: int = 0, known=(), clues=(), wins=None,
-                   prey: dict[str, dict] | None = None, peak: tuple[float, float] = (0.0, 0.0)) -> int:
+                   prey: dict[str, dict] | None = None, peak: tuple[float, float] = (0.0, 0.0),
+                   last_pacify_date: str = "",
+                   cloak_backtrace_stacks: dict[str, int] | None = None) -> int:
         """Register a player (in the shipyard, no ship in space yet)."""
         pid = self._alloc_id()
         self.players[pid] = PlayerState(name, credits)
@@ -2049,6 +2057,8 @@ class Sim:
         self.players[pid].advanced = dict(advanced or {})
         self.players[pid].charted = set(charted)
         self.players[pid].treaties = {k: dict(v) for k, v in (treaties or {}).items()}
+        self.players[pid].last_pacify_date = last_pacify_date
+        self.players[pid].cloak_backtrace_stacks = dict(cloak_backtrace_stacks or {})
         return pid
 
     def errands_saved(self, pid: int) -> dict:
@@ -4186,6 +4196,7 @@ class Sim:
             if st.fight is not None and self.ticks - st.fight.last >= FIGHT_QUIET \
                     and not self.engaged(pid):
                 self.end_fight(pid, "quiet")
+            TR.tick_intrusion(self, pid)
         for pid, st in self.players.items():
             if pid in self.ships and st.mission is None:
                 st.mission_retry -= self.n

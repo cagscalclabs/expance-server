@@ -887,6 +887,8 @@ class Session:
                                   daily=st.daily, errands=sim.errands_saved(self.pid),
                                   reach=st.reach, known=st.known, clues=st.clues, wins=st.wins,
                                   prey=st.prey, peak=st.peak,
+                                  last_pacify_date=st.last_pacify_date,
+                                  cloak_backtrace_stacks=st.cloak_backtrace_stacks,
                                   # with the workshop's queue: what a job took and the
                                   # job itself must never be saved one without the other
                                   ship=(sim.ship_state(self.pid, leaving=False)
@@ -1153,7 +1155,9 @@ class GameServer:
                                    self.store.clues(session.key),
                                    self.store.wins(session.key),
                                    self.store.prey(session.key),
-                                   self.store.peak(session.key))
+                                   self.store.peak(session.key),
+                                   self.store.last_pacify_date(session.key),
+                                   self.store.cloak_backtrace_stacks(session.key))
 
     def leave(self, session: Session) -> None:
         if session.pid is not None:

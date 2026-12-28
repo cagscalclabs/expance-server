@@ -91,6 +91,10 @@ class StatId(IntEnum):
     RESIST = 24       # ... and at keeping them from scanning this one
     TARGETING = 25    # ... and ships it can keep locked at once (Sim.lock_max)
     GAIN = 26         # an amplifier: free levels it gives what it feeds (Amplifier)
+    QTEL_SCRAMBLE = 27    # a quantum teleporter: harder for the target to detect the beam
+    QTEL_INTRUSION = 28   # ... more uses before the pool empties
+    QTEL_EFFICIENCY = 29  # ... lower power cost for cargo transport
+    QTEL_RANGE = 30       # ... farther reach
 
 
 @dataclass(frozen=True)
@@ -149,6 +153,10 @@ STATS: dict[int, StatSpec] = {s.id: s for s in (
     StatSpec(StatId.RESIST, "Intel resist", 1, "add"),
     StatSpec(StatId.TARGETING, "Targeting", 0.0, "steps", steps=(1, 1)),   # 2, then 3 at once
     StatSpec(StatId.GAIN, "Boost", 0.0, "steps", steps=(1, 1)),       # +1 as sold, then +2, +3
+    StatSpec(StatId.QTEL_SCRAMBLE, "Scramble", 0.0, "steps", steps=(1, 1, 1)),   # +1 per level (adds 15 to roll)
+    StatSpec(StatId.QTEL_INTRUSION, "Intrusion", 0.0, "steps", steps=(1, 1, 1)), # +1 pool per level
+    StatSpec(StatId.QTEL_EFFICIENCY, "Efficiency", 0.0, "steps", steps=(1, 1, 1)), # 500→750→1000→1500 kg/PU
+    StatSpec(StatId.QTEL_RANGE, "Beam range", 0.0, "steps", steps=(1, 1, 1)),    # 25→30→35→40 km
 )}
 def max_level(stat: int, base: bool = False, extra: int = 0) -> int:
     """How many levels `stat` takes on a ship (or, base, a station), with
@@ -548,6 +556,52 @@ class Amplifier(Tech):
 
     def lines(self):
         return [("Feeds", self.feeds), ("Boost", f"+{self.gain} level{'s' if self.gain > 1 else ''}")]
+
+
+@dataclass(frozen=True)
+class Teleporter(Tech):
+    """Quantum teleporter: beam cargo / run intrusion sessions (transport.py).
+    scramble_level, intrusion_level, efficiency_level, range_level are upgraded
+    via QTEL_SCRAMBLE / QTEL_INTRUSION / QTEL_EFFICIENCY / QTEL_RANGE."""
+    scramble_level: int = 0      # +15 to detection roll per level (0-3)
+    intrusion_level: int = 0     # intrusion pool = 1 + this (0-3, pool 1-4)
+    efficiency_level: int = 0    # cargo power divisor: 500→750→1000→1500 kg/PU
+    range_level: int = 0         # beam range: 25 + 5*level km (25/30/35/40)
+    BOOST: ClassVar = {
+        StatId.QTEL_SCRAMBLE:    (("scramble_level",),   True),
+        StatId.QTEL_INTRUSION:   (("intrusion_level",),  True),
+        StatId.QTEL_EFFICIENCY:  (("efficiency_level",), True),
+        StatId.QTEL_RANGE:       (("range_level",),      True),
+    }
+
+    @property
+    def intrusion_pool(self) -> int:
+        return 1 + self.intrusion_level
+
+    @property
+    def scramble_bonus(self) -> int:
+        return self.scramble_level * 15
+
+    @property
+    def range_m(self) -> float:
+        return (25_000 + self.range_level * 5_000)  # metres
+
+    @property
+    def efficiency_divisor(self) -> int:
+        return (500, 750, 1000, 1500)[self.efficiency_level]
+
+    @property
+    def intrusion_draw(self) -> float:
+        """PU/s drawn from capacitor while an intrusion is active."""
+        return self.intrusion_pool * 2.0
+
+    def lines(self):
+        return [
+            ("Pool", f"{self.intrusion_pool} uses"),
+            ("Scramble", f"+{self.scramble_bonus}"),
+            ("Range", f"{self.range_m / 1000:.0f} km"),
+            ("Beam cost", f"per {self.efficiency_divisor} kg"),
+        ]
 
 
 @dataclass(frozen=True)

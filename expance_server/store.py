@@ -20,7 +20,9 @@ had the daily pay), "reach": int (the furthest ring they have docked in: advance
 (the pilots they have a point for beating, and since when: pvp.py), "prey": {callsign:
 {"at": [unix time], "until": unix time}} (weaker pilots they have hunted: fairplay.py),
 "peak": [tech level, unix time] (their strongest ship of late: fairplay.py),
-"callsign": str (account records)}.
+"callsign": str (account records),
+"last_pacify_date": "YYYY-MM-DD" (the last day the QTEL hidden pacify was used: transport.py),
+"cloak_backtrace_stacks": {attacker_name_lower: stack_count} (QTEL backtrace hits: transport.py)}.
 Pre-1.3 files stored the design itself as the record; those still load
 (with the starting credits).
 """
@@ -94,6 +96,19 @@ class PilotStore:
         """The last day ("YYYY-MM-DD") the pilot had the daily pay, or ""."""
         raw = self._record(name).get("daily")
         return raw if isinstance(raw, str) and re.fullmatch(r"\d{4}-\d\d-\d\d", raw) else ""
+
+    def last_pacify_date(self, name: str) -> str:
+        """The last day this pilot used the hidden QTEL pacify action, or ""."""
+        raw = self._record(name).get("last_pacify_date")
+        return raw if isinstance(raw, str) and re.fullmatch(r"\d{4}-\d\d-\d\d", raw) else ""
+
+    def cloak_backtrace_stacks(self, name: str) -> dict[str, int]:
+        """Backtrace stack counts: {attacker_name_lower: stack_count (1-3)}."""
+        raw = self._record(name).get("cloak_backtrace_stacks")
+        if not isinstance(raw, dict):
+            return {}
+        return {k: min(3, max(1, int(v))) for k, v in raw.items()
+                if isinstance(k, str) and isinstance(v, int)}
 
     def cargo(self, name: str) -> dict[int, int]:
         """Items in the pilot's hold: {item id: count} (unknown items dropped)."""
@@ -231,7 +246,8 @@ class PilotStore:
             ship: dict | None | bool = False, kept=None, advanced=None, charted=None,
             treaties: dict[str, dict] | None = None, daily: str | None = None,
             errands: dict | None = None, reach: int | None = None, known=None, clues=None, wins=None,
-            prey=None, peak=None) -> None:
+            prey=None, peak=None, last_pacify_date: str | None = None,
+            cloak_backtrace_stacks: dict[str, int] | None = None) -> None:
         """Save what is given, in one write. `ship`: as put_ship() (False:
         leave it as it is)."""
         rec = dict(self._record(name))
@@ -241,6 +257,11 @@ class PilotStore:
             rec["ship"] = ship
         if daily is not None:
             rec["daily"] = daily
+        if last_pacify_date is not None:
+            rec["last_pacify_date"] = last_pacify_date
+        if cloak_backtrace_stacks is not None:
+            rec["cloak_backtrace_stacks"] = {k: min(3, max(1, int(v)))
+                                              for k, v in cloak_backtrace_stacks.items() if v > 0}
         if reach is not None:
             rec["reach"] = int(reach)
         if known is not None:
