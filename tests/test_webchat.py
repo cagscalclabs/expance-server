@@ -76,7 +76,7 @@ def test_spam_is_blocked_longer_each_time(chat, step, text):
     for want in ("1 hour", "1 day", "7 days", "7 days"):
         for i in range(60):
             clock.t += step
-            status, body = w.post(text.format(i), IP)
+            status, body, _ = w.post(text.format(i), IP)
             if status == 403:
                 break
         assert status == 403 and want in body["error"]
@@ -90,8 +90,8 @@ def test_spam_is_blocked_longer_each_time(chat, step, text):
 
 def test_an_admin_can_unblock(chat):
     w, server, clock = chat
-    w.post("/handle Zed", IP)
-    while w.post("x", IP)[0] != 403:
+    _, _, token = w.post("/handle Zed", IP)
+    while w.post("x", IP, token)[0] != 403:
         clock.t += 1
     assert server.blocks.listing() == ["Zed web chat block (1 hour left)"]
     assert w.unblock("nobody") is None
@@ -111,19 +111,25 @@ def test_a_shared_proxy_address_is_limited_but_never_blocked(chat):
     got = {w.post("same", "172.18.0.2")[0] for _ in range(100)}
     assert got == {200, 429} and not server.blocks.data["web"]
     clock.t += 2
-    status, body = w.post("/handle Zed", "172.18.0.2")
-    assert status == 409 and "apart" in body["error"]
+    status, body, tok = w.post("/handle Zed", "172.18.0.2")
+    assert status == 200 and body["as"] == "Zed" and tok
 
 
 def test_a_handle_replaces_web(chat):
     w, server, clock = chat
+    token = ""
 
-    def say(text, ip=IP):
+    def say(text, ip=IP, tok=None):
+        nonlocal token
         clock.t += 1
-        return w.post(text, ip)
+        status, body, new_tok = w.post(text, ip, tok if tok is not None else (token if ip == IP else ""))
+        if ip == IP and new_tok is not None:
+            token = new_tok
+        return status, body
     say("one")
-    assert say("/handle Zed") == (200, {"ok": True, "as": "Zed", "note": "You are now Zed."})
-    assert say("two")[1]["as"] == "Zed" and w.name(IP) == "Zed"
+    status, body = say("/handle Zed")
+    assert status == 200 and body == {"ok": True, "as": "Zed", "note": "You are now Zed."}
+    assert say("two")[1]["as"] == "Zed" and w.name(token) == "Zed"
     assert say("/handle zed", OTHER)[0] == 409            # somebody's
     assert say("/handle ACE", OTHER)[0] == 409            # a pilot's
     for bad in ("server", "WEB", "two words", "x" * 17, "<b>"):
@@ -136,20 +142,23 @@ def test_a_handle_replaces_web(chat):
     say("/handle off")
     say("four")
     assert server.said == [("WEB", "one"), ("Zed", "two"), ("WEB", "three"), ("WEB", "four")]
-    assert say("/handle Zed", OTHER)[0] == 200            # free again
+    s, _, new_tok = w.post("/handle Zed", OTHER, "")
+    assert s == 200 and new_tok                           # free again; OTHER gets a token
 
+
+TOKEN = "mytoken_for_testing_123"
 
 def test_handles_outlast_a_restart_and_lapse(tmp_path):
     clock, path = Clock(), str(tmp_path / "web_handles.json")
     h = WC.Handles(path, clock)
-    h.bind(IP, "Zed")
+    h.bind(TOKEN, "Zed")
     h = WC.Handles(path, clock)
     clock.t += 60 * 86400
-    assert h.get(IP) == "Zed"                             # (and used: kept on)
+    assert h.get(TOKEN) == "Zed"                          # (and used: kept on)
     clock.t += 60 * 86400
-    assert h.get(IP) == "Zed"
+    assert h.get(TOKEN) == "Zed"
     clock.t += WC.HANDLE_AGE + 1
-    assert h.get(IP) is None and h.owner("zed") is None
+    assert h.get(TOKEN) is None and h.owner("zed") is None
     (tmp_path / "web_handles.json").write_text("[1]")
     assert WC.Handles(path, clock).data == {}
 
@@ -159,7 +168,7 @@ def test_a_long_line_reaches_calculators_in_pieces():
         a = await Client.connect(port)
         await a.play("ACE")
         text = " ".join(["word%02d" % i for i in range(30)])
-        status, body = server.web_talk.post(text, IP)
+        status, body, _ = server.web_talk.post(text, IP, "")
         assert status == 200 and body["text"] == text[:WC.MAX_LINE].rstrip()
         got = []
         while sum(len(x) + 1 for x in got) <= len(body["text"]):
@@ -170,8 +179,8 @@ def test_a_long_line_reaches_calculators_in_pieces():
         hist = json.loads(server.chat_json(0, history=True))["lines"]
         assert [x["text"] for x in hist] == [body["text"]]          # whole on the page
         assert (await a.until(lambda m: True)) is not None
-        server.web_talk.post("/handle ace", IP)                     # playing now: refused
-        assert server.web_talk.name(IP) == "WEB"
+        server.web_talk.post("/handle ace", IP, "")                 # playing now: refused
+        assert server.web_talk.name("") == "WEB"
     run(t)
 
 
@@ -185,10 +194,11 @@ def test_an_ip_banned_address_and_a_closed_chat():
 
 
 def test_the_page_learns_its_name():
-    site = W.Site(W.SiteInfo(), None, lambda: {}, chat_name=lambda ip, named: f"at {ip}",
+    site = W.Site(W.SiteInfo(), None, lambda: {}, chat_name=lambda token: f"tok:{token}",
                   chat_feed=lambda after, history=False: b"{}")
-    r = site.handle(W.Request("GET", "/chat.json", "me=1", {}, b"", IP))
-    assert json.loads(r.body) == {"as": f"at {IP}"}
+    cookie_hdr = {"cookie": f"{W.CHAT_COOKIE}=mytoken42"}
+    r = site.handle(W.Request("GET", "/chat.json", "me=1", cookie_hdr, b"", IP))
+    assert json.loads(r.body) == {"as": "tok:mytoken42"}
 
 
 def test_an_untrusted_proxy_is_noticed():
@@ -201,19 +211,19 @@ LAN, LAN2, PROXY = "192.168.2.50", "192.168.2.51", "172.18.0.2"
 
 def test_a_visitor_on_the_servers_own_network_has_a_handle(chat):
     w, server, clock = chat
-    assert w.post("/handle Home", LAN, True)[1]["as"] == "Home"
-    assert w.name(LAN, True) == "Home" and w.name(LAN2, True) == "WEB"
-    assert w.post("/handle home", LAN2, True)[0] == 409
-    w.post("hi", LAN, True)
-    assert server.said == [("Home", "hi")]
+    status, body, token = w.post("/handle Home", LAN)
+    assert status == 200 and body["as"] == "Home"
+    assert w.name(token) == "Home" and w.name("") == "WEB"
+    assert w.post("/handle home", LAN2)[0] == 409              # somebody has it
+    w.post("hi", LAN)                                         # no token: shows as WEB
+    assert server.said == [("WEB", "hi")]
     clock.t += 5
-    assert w.post("/handle Home2", LAN, False)[0] == 409       # nobody named it
-    for i in range(100):                                      # may be a gateway: never blocked
-        assert w.post("BUY", LAN, True)[0] in (200, 429)
+    for i in range(100):                                      # private: never blocked
+        assert w.post("BUY", LAN)[0] in (200, 429)
 
 
 @pytest.mark.parametrize("proxies,real,status", [
-    ("private", LAN, 200), ("private", IP, 200), ("private", None, 409), ("", LAN, 409)])
+    ("private", LAN, 200), ("private", IP, 200), ("private", None, 200), ("", LAN, 200)])
 def test_a_handle_through_a_proxy(chat, proxies, real, status):
     """Over HTTP, as the proxy sends it."""
     w, server, clock = chat

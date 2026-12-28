@@ -64,6 +64,7 @@ MAX_NOTICES_BYTES = 8 * 1024 * 1024
 MAX_FIELD = 4000
 MAX_SHORT = 200
 CHAT_HEADER = "x-expance-chat"
+CHAT_COOKIE = "wch"           # browser cookie name for web chat identity
 
 MEDIA = "https://cagscalclabs.net"   # gameplay recordings shown on the home page
 GALLERY_URL = MEDIA + "/projects/content/expance/demo/imgs.json"   # the home page's gallery
@@ -320,6 +321,24 @@ def load_site(info: SiteInfo, root: Path = SITE_DIR) -> dict[str, tuple[bytes, s
 NAV = (("/map", "World Map"), ("/pda", "PDA"), ("/help", "Help"), ("/legal", "Legal"))
 
 
+def _chat_token(req: Request) -> str:
+    """The web chat identity token from the request cookie, or ''."""
+    for part in req.headers.get("cookie", "").split(";"):
+        k, _, v = part.strip().partition("=")
+        if k.strip() == CHAT_COOKIE:
+            return v.strip()
+    return ""
+
+
+def _chat_cookie(req: Request, token: str) -> tuple[str, str]:
+    """Set-Cookie header for the web chat token (empty token = expire)."""
+    secure = req.headers.get("x-forwarded-proto", "").lower() == "https"
+    age = 365 * 86400 if token else 0
+    return ("Set-Cookie",
+            f"{CHAT_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; "
+            f"Max-Age={age}{'; Secure' if secure else ''}")
+
+
 class Site:
     """Routing and page rendering (no sockets: easy to test)."""
 
@@ -328,8 +347,8 @@ class Site:
                  clock: Callable[[], float] = time.monotonic,
                  world_map: Callable[[], bytes] | None = None,
                  films=None,
-                 chat_post: Callable[[str, str, bool], tuple[int, dict]] | None = None,
-                 chat_name: Callable[[str, bool], str] | None = None,
+                 chat_post: Callable[[str, str, str], tuple[int, dict, str | None]] | None = None,
+                 chat_name: Callable[[str], str] | None = None,
                  chat_feed: Callable[[int], bytes] | None = None,
                  gallery: Callable[[], list[tuple[str, str]]] | None = None, pda=None) -> None:
         self.info = info
@@ -429,7 +448,8 @@ Not affiliated with Texas Instruments.</small></p></section></div></main></body>
         if q.get("history", ["0"])[0] == "1":
             return Response(200, self.chat_feed(0, True), "application/json")
         if q.get("me", ["0"])[0] == "1" and self.chat_name is not None:
-            return Response(200, json.dumps({"as": self.chat_name(req.ip, req.named)}).encode(),
+            token = _chat_token(req)
+            return Response(200, json.dumps({"as": self.chat_name(token)}).encode(),
                             "application/json")
         after = q.get("after", ["0"])[0]
         after = int(after) if after.isdigit() and len(after) < 10 else 0
@@ -456,8 +476,14 @@ Not affiliated with Texas Instruments.</small></p></section></div></main></body>
         text = form.get("text", [""])[0][:MAX_SHORT]
         if not text.strip():
             return answer(400, ok=False, error="Type a message first.")
-        status, body = self.chat_post(text, req.ip, req.named)
-        return answer(status, **body)
+        token = _chat_token(req)
+        status, body, new_token = self.chat_post(text, req.ip, token)
+        resp = answer(status, **body)
+        if new_token is not None:
+            resp = Response(resp.status, resp.body, resp.ctype,
+                            resp.extra + (_chat_cookie(req, new_token),),
+                            resp.cache)
+        return resp
 
     # ---- battle films (battles.py)
     def battles_json(self, req: Request) -> Response:

@@ -144,6 +144,7 @@ MOVE_CALM_S = 600             # s since the last hit on it
 # destroyed: what it drops, and to whom
 LOOT_SHARE = 0.5              # of its pool, stock and steel stores
 DEFEND_R = 30_000.0           # m: its owner and members this close took part
+FRAME_REBUILD_PLATES = 100    # plates to rebuild the whole frame structure in a better alloy
 ALARMS = (0.75, 0.5, 0.25)    # hull shares the owner and members are told of
 ALARM_RESET = 0.9             # repaired above this: the alarms start again
 MAX_NOTICES = 6               # kept a pilot while they are away
@@ -197,6 +198,8 @@ class Station:
     moving: bool = False            # moved, and not working again yet (done_at: when it is)
     moved: float = 0.0              # unix time it last set off
     faction: str = ""               # "": a pilot's; else whose (endgame.FACTION: the Time-shifters)
+    frame_alloy: int = 0            # Alloy the frame structure was rebuilt in (0 = steel)
+    bridge_alloy: int = 0           # Alloy the control bridge was rebuilt in (0 = steel)
     paid: dict[int, float] = field(default_factory=dict)  # item -> cr one in stock cost it, on average (cost_of)
     orders: dict[int, tuple[int, int]] = field(default_factory=dict)  # item -> (HOLD/BUY/SELL, how many to keep)
     gave: dict[str, int] = field(default_factory=dict)   # callsign (lower) -> cr given to the pool, ever
@@ -263,8 +266,9 @@ class Station:
         rows = [[0] * n for n in f.slots]
         alloy_rows = [[0] * n for n in f.slots]
         rows[0][0] = PartId.BRIDGE
+        alloy_rows[0][0] = self.bridge_alloy
         mods = []
-        any_alloy = False
+        any_alloy = bool(self.bridge_alloy)
         for k, entry in enumerate(self.modules[:len(SITES)]):
             part, levels = entry[0], entry[1]
             alloy = self.module_alloy(k)
@@ -397,6 +401,42 @@ class Station:
             del cargo[item]
         self.modules[k] = [part, self.modules[k][1], alloy]
         return f"Rebuilt in {ALLOYS[alloy].name.lower()}: {n} plates."
+
+    def rebuild_frame(self, alloy: int, cargo: dict) -> str:
+        """Rebuild the frame structure in a better alloy; plates come from `cargo`."""
+        if self.faction:
+            raise StationError("Only player starbases can be rebuilt in a better alloy.")
+        if alloy not in ALLOYS:
+            raise StationError("Unknown alloy.")
+        if alloy <= self.frame_alloy:
+            raise StationError(f"Already {ALLOYS[self.frame_alloy].name.lower()} or better.")
+        item = ALLOYS[alloy].item
+        n = FRAME_REBUILD_PLATES
+        if cargo.get(item, 0) < n:
+            raise StationError(f"Needs {n} {ALLOYS[alloy].name.lower()} plates in the hold.")
+        cargo[item] -= n
+        if not cargo[item]:
+            del cargo[item]
+        self.frame_alloy = alloy
+        return f"Frame rebuilt in {ALLOYS[alloy].name.lower()}: {n} plates."
+
+    def rebuild_bridge(self, alloy: int, cargo: dict) -> str:
+        """Rebuild the control bridge in a better alloy; plates come from `cargo`."""
+        if self.faction:
+            raise StationError("Only player starbases can be rebuilt in a better alloy.")
+        if alloy not in ALLOYS:
+            raise StationError("Unknown alloy.")
+        if alloy <= self.bridge_alloy:
+            raise StationError(f"Already {ALLOYS[self.bridge_alloy].name.lower()} or better.")
+        item = ALLOYS[alloy].item
+        n = build_plates(PartId.BRIDGE)
+        if cargo.get(item, 0) < n:
+            raise StationError(f"Needs {n} {ALLOYS[alloy].name.lower()} plates in the hold.")
+        cargo[item] -= n
+        if not cargo[item]:
+            del cargo[item]
+        self.bridge_alloy = alloy
+        return f"Bridge rebuilt in {ALLOYS[alloy].name.lower()}: {n} plates."
 
     def add_member(self, name: str) -> str:
         name = name.strip()
@@ -574,7 +614,9 @@ class Station:
                 **({"moved": self.moved} if self.moved else {}),
                 **({"moving": True} if self.moving else {}),
                 **({"kit": self.kit} if self.kit is not None and not self.modules else {}),
-                **({"faction": self.faction} if self.faction else {})}
+                **({"faction": self.faction} if self.faction else {}),
+                **({"frame_alloy": self.frame_alloy} if self.frame_alloy else {}),
+                **({"bridge_alloy": self.bridge_alloy} if self.bridge_alloy else {})}
 
     @classmethod
     def from_json(cls, d: dict) -> "Station":
@@ -650,6 +692,9 @@ class Station:
         raw = raw if isinstance(raw, list) else []
         n = sum(1 for m in mods[:slots] if m[0] == PartId.FABRICATOR)
         fabs = [FB.clean(raw[i] if i < len(raw) else None) for i in range(n)]
+        def _alloy(key) -> int:
+            v = d.get(key)
+            return int(v) if isinstance(v, int) and not isinstance(v, bool) and v in ALLOYS and v > 0 else 0
         return cls(whole(d["id"], 1), name, owner, whole(sx, 0, 255), whole(sy, 0, 255), pos,
                    whole(d.get("credits", 0)) + back, min(STATION_STEEL, whole(d.get("built", 0))),
                    float(d.get("done_at", 0.0)), whole(d.get("steel", 0)), slots,
@@ -657,6 +702,7 @@ class Station:
                    min(SUPPLY_MAX, whole(d.get("budget", 0))), float(d.get("restock_at", 0.0)),
                    stock, kit, ref, tuple(float(x) for x in rel), fabs, d.get("moving") is True,
                    float(d.get("moved", 0.0)), str(d.get("faction", "")),
+                   frame_alloy=_alloy("frame_alloy"), bridge_alloy=_alloy("bridge_alloy"),
                    paid=paid, orders=orders, gave=gave)
 
 
@@ -976,6 +1022,7 @@ def spawn(sim, st: Station):
     else:
         ship.might, ship.ward = sim.book.powers(st)
         plate(ship.hull, ship.ward)
+        _frame_plate(ship.hull, ALLOYS[st.frame_alloy].strength)
     restore_hull(ship.hull, st.hull)
     ship.capacitor = ship.hull.stats.capacitor
     ship.shield = sim.shield_max(ship)
@@ -991,6 +1038,23 @@ def plate(hull, k: float) -> None:
     for x in hull.sections:
         more = (x.max_armor - hull.frame.base_armor) * (k - 1.0)
         x.max_armor, x.armor = x.max_armor + more, x.armor + more
+
+
+def _frame_plate(hull, k: float) -> None:
+    """Frame alloy: scale each section's structure and the keel by `k`, and
+    the base-armor portion of each section's armor (call after plate(), before
+    damage is restored)."""
+    if k <= 1.0:
+        return
+    base = hull.frame.base_armor
+    for x in hull.sections:
+        x.max_structure *= k
+        x.structure *= k
+        extra = base * (k - 1.0)
+        x.max_armor += extra
+        x.armor += extra
+    hull.max_keel *= k
+    hull.keel *= k
 
 
 def fortify(st: Station, ship) -> None:
@@ -1056,6 +1120,7 @@ def refit(sim, st: Station) -> None:
     if not st.faction:
         ship.might, ship.ward = sim.book.powers(st)
         plate(h, ship.ward)
+        _frame_plate(h, ALLOYS[st.frame_alloy].strength)
     for x, y in zip(h.sections, old.sections):
         x.structure = x.max_structure * (y.structure / max(1e-9, y.max_structure))
         x.armor = min(x.max_armor, y.armor)

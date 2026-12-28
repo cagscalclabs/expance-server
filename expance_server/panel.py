@@ -896,6 +896,27 @@ def _rows_station(sim, pid, s, ui) -> list[Row]:
         rows.append(Row(TEXT, "Add a member...", ("add_member",),
                         "[enter], type their callsign, [enter].|Members dock, refit, "
                         "give and upgrade."))
+    if owner and not stn.faction:
+        rows.append(Row(HEAD, ""))
+        rows.append(Row(HEAD, "Frame structure||built of"))
+        rows.append(Row(DIM, f"Frame||{ALLOYS[stn.frame_alloy].name}"))
+        better = [(a, spec) for a, spec in ALLOYS.items() if a > stn.frame_alloy]
+        if better:
+            rows.append(Row(HEAD, "Rebuild frame in|Plates|In hold"))
+        for a, spec in better:
+            n, have = SN.FRAME_REBUILD_PLATES, s.cargo.get(spec.item, 0)
+            rows.append(Row(GOOD if have >= n else 0, f"{spec.name}|{n}|{have}", ("rebuild_frame", a),
+                            f"[enter]: rebuild in {spec.name.lower()}.|"
+                            f"{n} {spec.name.lower()} plates from your hold."))
+        rows.append(Row(DIM, f"Control bridge||{ALLOYS[stn.bridge_alloy].name}"))
+        better = [(a, spec) for a, spec in ALLOYS.items() if a > stn.bridge_alloy]
+        if better:
+            rows.append(Row(HEAD, "Rebuild bridge in|Plates|In hold"))
+        for a, spec in better:
+            n, have = build_plates(PartId.BRIDGE), s.cargo.get(spec.item, 0)
+            rows.append(Row(GOOD if have >= n else 0, f"{spec.name}|{n}|{have}", ("rebuild_bridge", a),
+                            f"[enter]: rebuild in {spec.name.lower()}.|"
+                            f"{n} {spec.name.lower()} plates from your hold."))
     rows.append(Row(HEAD, ""))
     free = stn.slots - len(stn.modules)
     rows.append(Row(0 if free > 0 else DIM, f"Add a module...|{'' if free > 0 else 'no free slot'}", ("page", "add"),
@@ -1267,6 +1288,20 @@ def _keys_station(sim, pid, s, st, ui, row, key, text) -> str:
             if s is None:
                 return "!Not in a ship."
             return _changed(sim, stn, stn.rebuild_module(act[1], act[2], s.cargo))
+        if act[0] == "rebuild_frame" and key == PanelKey.ENTER:
+            if not owner:
+                return "!Only the owner rebuilds the frame."
+            s = sim.ships.get(pid)
+            if s is None:
+                return "!Not in a ship."
+            return _changed(sim, stn, stn.rebuild_frame(act[1], s.cargo))
+        if act[0] == "rebuild_bridge" and key == PanelKey.ENTER:
+            if not owner:
+                return "!Only the owner rebuilds the bridge."
+            s = sim.ships.get(pid)
+            if s is None:
+                return "!Not in a ship."
+            return _changed(sim, stn, stn.rebuild_bridge(act[1], s.cargo))
         if act[0] == "swap" and key == PanelKey.ENTER:
             if not owner:
                 return "!Only the owner replaces modules."

@@ -143,11 +143,11 @@ class Clock:
 def chat_site(clock=None):
     posted = []
 
-    def post(text, ip, named):
+    def post(text, ip, token=""):
         text = CH.clean(text)
         if text:
             posted.append((text, ip))
-        return (200, {"ok": True, "text": text}) if text else (400, {"ok": False})
+        return (200, {"ok": True, "text": text}, None) if text else (400, {"ok": False}, None)
     s = W.Site(W.SiteInfo(), None, lambda: {}, clock=clock or Clock(),
                chat_post=post, chat_feed=lambda after, history=False: json.dumps(
                    {"after": after, "history": history}).encode())
