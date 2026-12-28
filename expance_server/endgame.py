@@ -107,6 +107,18 @@ RAIDER_SEES = 15_000.0         # m: a pilot this close to a raider is its target
 FLEE_SPEED = 320.0             # m/s, x the class's pace
 SAVE_EVERY = 60.0              # s between saves while ships of theirs are out
 
+# Base capture / conversion
+CONVERT_WAIT = 60.0            # s of no players in sector before Time-shifters attempt conversion
+CONVERT_HEALTH = (0.10, 0.35)  # health range of a freshly converted base (10–35%)
+CONVERT_K = 4                  # conversion threshold = max(25, 70 − ring × CONVERT_K)
+CAPTURE_BONUS_K = 2            # floor(combat_points / K) added to roll
+CAPTURE_BONUS_MAX = 30         # cap on combat-points roll bonus
+CAPTURE_THRESHOLD_ORIGINAL = 75   # threshold for capturing an original base (fixed)
+CAPTURE_REWARD = 100_000       # cr each participating player earns for capturing an original base
+CAPTURE_COOLDOWN = 3600.0      # s before a failed-capture original base respawns
+REINFORCE_INCOME = 0.5         # fraction of single-base daily income dumped per reinforce cycle
+REINFORCE_WAIT = 60.0          # s between reinforce cycles
+
 # the news on the PDA, once each (Command knows no more than this)
 WATCH_TEXT = """TACTICAL SUMMARY: before the invasion
 What we know: the Relic kept something out. It is broken, and what it kept out is on its way.
@@ -162,6 +174,8 @@ class Endgame:
         self.fleet = FL.Fleet()
         self.saved = 0.0
         self.strays: set[int] = set()      # a swarm whose base is gone: they go once nobody fights them
+        self.reinforce: dict[tuple[int, int], dict] = {}
+        # (sx, sy) → {"pos": [x,y,z], "name": str, "respawn_at": float, "next_reinforce": float}
         self.fresh = True                  # nothing of the file is in space yet
         self._load()
 
@@ -184,6 +198,15 @@ class Endgame:
         self.raid = d.get("raid") if isinstance(d.get("raid"), dict) else None
         if isinstance(d.get("fleet"), dict):
             self.fleet = FL.Fleet.from_json(d["fleet"])
+        for entry in d.get("reinforce", ()):
+            try:
+                sect = (int(entry["sx"]), int(entry["sy"]))
+                self.reinforce[sect] = {"pos": list(entry.get("pos", [0, 0, 0])),
+                                        "name": str(entry.get("name", BASE_NAME)),
+                                        "respawn_at": float(entry.get("respawn_at", 0.0)),
+                                        "next_reinforce": float(entry.get("next_reinforce", 0.0))}
+            except (KeyError, TypeError, ValueError):
+                pass
 
     def save(self) -> None:
         if self.path is not None:
@@ -192,7 +215,8 @@ class Endgame:
                 "first": self.first, "made": self.made, "taken": self.taken, "told": self.told,
                 "until": self.until,
                 "fought": sorted(self.fought), "next_raid": self.next_raid, "raid": self.raid,
-                "fleet": self.fleet.to_json()}),
+                "fleet": self.fleet.to_json(),
+                "reinforce": [{"sx": sx, "sy": sy, **v} for (sx, sy), v in self.reinforce.items()]}),
                 ".endgame-")
 
     def final(self) -> int | None:
@@ -259,6 +283,8 @@ class Endgame:
             self._muster(now)
             self._bases()
             self._raids(now)
+            if self.reinforce:
+                self._reinforce_step(now)
         if self.phase == WON and self.until:
             self._fade(now)
 
@@ -340,7 +366,7 @@ class Endgame:
         return True
 
     # ---- bases
-    def _found(self, sx: int, sy: int, pos) -> SN.Station:
+    def _found(self, sx: int, sy: int, pos, start_health: float | None = None) -> SN.Station:
         sim = self.sim
         self.made += 1
         st = sim.book.found(f"{BASE_NAME} {numeral(self.made)}", "", sx, sy, pos)
@@ -350,6 +376,13 @@ class Endgame:
         st.credits = BASE_POOL if ring_of(sx, sy) == FINAL_RING else TAKEN_POOL
         st.done_at = sim.book.now()
         SN.spawn(sim, st)
+        if start_health is not None:
+            ship = sim.ships.get(st.ship)
+            if ship is not None:
+                for x in ship.hull.sections:
+                    x.structure = x.max_structure * start_health
+                    x.armor = x.max_armor * start_health
+                ship.hull.keel = ship.hull.max_keel * start_health
         sim.chart_changed(sx, sy)
         return st
 
@@ -536,19 +569,14 @@ class Endgame:
     def station_gone(self, st: SN.Station, killer: int) -> None:
         """A station was destroyed: one of theirs, or the one they raid."""
         sim = self.sim
-        who = sim.players[killer].name if killer in sim.players else "Someone"
         if st.faction == FACTION:
+            fighters = self._fighters(st, killer)
             if st.id in self.first:
                 self.first.remove(st.id)
-                left = len(self.first)
-                self.save()
-                sim.announce(f"{who} destroyed {st.name}, a Time-shifter base! " + (
-                    "Their hold weakens, but it is not broken." if left else "Their hold is broken."), "invasion")
-                if not left and self.phase == OPEN:
-                    self._win()
+                self._capture_original(st, fighters)
             else:
-                self.save()
-                sim.announce(f"{who} destroyed {st.name}, a base the Time-shifters had taken.", "invasion")
+                self._capture_converted(st, fighters)
+            self.save()
             return
         r = self.raid
         if r is None or r["station"] != st.id:
@@ -629,6 +657,151 @@ class Endgame:
         if text:
             self.sim.announce(text, "invasion")
 
+    def _fighters(self, st: SN.Station, killer: int) -> list[int]:
+        sim = self.sim
+        out: list[int] = []
+        for pid in [killer, *sorted(st.foes), *sorted(st.defenders)]:
+            if pid in sim.players and pid not in out:
+                out.append(pid)
+        return out
+
+    def _capture_roll(self, fighters: list[int], ring: int, is_original: bool) -> tuple[bool, int, int]:
+        sim = self.sim
+        best_pts = max((sim.players[pid].points.get("combat", 0) for pid in fighters), default=0)
+        bonus = min(CAPTURE_BONUS_MAX, best_pts // CAPTURE_BONUS_K)
+        threshold = CAPTURE_THRESHOLD_ORIGINAL if is_original else max(36, 50 - ring * 2)
+        roll = sim.rng.randint(1, 100)
+        return roll + bonus >= threshold, roll + bonus, threshold
+
+    def _capture_original(self, st: SN.Station, fighters: list[int]) -> None:
+        sim = self.sim
+        success, total, threshold = self._capture_roll(fighters, ring_of(st.sx, st.sy), True)
+        if success:
+            for pid in fighters:
+                if pid in sim.players:
+                    sim.players[pid].credits += CAPTURE_REWARD
+                    sim.players[pid].credits_dirty = True
+            sim.announce(
+                f"Sector {st.sx},{st.sy}: {st.name} reclaimed by time! "
+                f"{CAPTURE_REWARD // 1000}k credits to all who fought there.",
+                "invasion")
+            if not self.first and not self.reinforce and self.phase == OPEN:
+                self._win()
+        else:
+            sect = (st.sx, st.sy)
+            now = self.clock()
+            self.reinforce[sect] = {
+                "pos": list(st.pos), "name": st.name,
+                "respawn_at": now + CAPTURE_COOLDOWN,
+                "next_reinforce": now + REINFORCE_WAIT,
+            }
+            for pid in fighters:
+                if pid in sim.players:
+                    sim.send(pid, P.Msg(P.Channel.ALERT,
+                        "RETREAT: reinforcements are incoming! 60 seconds to clear the sector."))
+            sim.announce(
+                f"The capture of {st.name} failed — the Time-shifters are surging back! "
+                f"Pilots in sector {st.sx},{st.sy} have {round(REINFORCE_WAIT)} seconds to flee.",
+                "invasion")
+
+    def _capture_converted(self, st: SN.Station, fighters: list[int]) -> None:
+        sim = self.sim
+        success, total, threshold = self._capture_roll(fighters, ring_of(st.sx, st.sy), False)
+        if success:
+            self.taken = max(0, self.taken - 1)
+            sim.announce(
+                f"{st.name} in sector {st.sx},{st.sy} recaptured! "
+                "The Time-shifters lost that foothold.",
+                "invasion")
+        else:
+            sim.announce(
+                f"{st.name} in sector {st.sx},{st.sy} destroyed, but the hold wasn't broken.",
+                "invasion")
+
+    def _hold_tick(self, r: dict, now: float) -> None:
+        sim = self.sim
+        sx, sy = r["where"][0], r["where"][1]
+        has_players = any(
+            (p := sim.ships.get(pid)) is not None and p.in_space and not p.warp
+            and (p.sx, p.sy) == (sx, sy)
+            for pid in sim.players
+        )
+        if has_players:
+            r.pop("quiet_since", None)
+        elif "quiet_since" not in r:
+            r["quiet_since"] = now
+        elif now - r["quiet_since"] >= CONVERT_WAIT:
+            self._try_convert(r)
+
+    def _try_convert(self, r: dict) -> None:
+        sx, sy, pos = r["where"]
+        ring = ring_of(sx, sy)
+        threshold = max(25, 70 - ring * CONVERT_K)
+        roll = self.sim.rng.randint(1, 100)
+        if roll >= threshold:
+            health = self.sim.rng.uniform(*CONVERT_HEALTH)
+            self.taken += 1
+            new = self._found(sx, sy, tuple(pos), start_health=health)
+            self.sim.book.save(True)
+            self._raid_over(
+                f"The Time-shifters converted {r['name']}: {new.name}, sector {sx},{sy}, "
+                f"battered from the fight.")
+        else:
+            self._raid_over(
+                f"The Time-shifters couldn't hold {r['name']}. Their forces withdrew.")
+
+    def _reinforce_step(self, now: float) -> None:
+        sim = self.sim
+        for sect in list(self.reinforce):
+            r = self.reinforce[sect]
+            sx, sy = sect
+            players_here = [s for pid in sim.players
+                            if (s := sim.ships.get(pid)) is not None
+                            and s.in_space and not s.warp and (s.sx, s.sy) == sect]
+            if players_here and now >= r["next_reinforce"]:
+                self._reinforce_surge(sect, r, players_here, now)
+            elif not players_here and now >= r["respawn_at"]:
+                self._respawn_original(sect, r)
+
+    def _reinforce_surge(self, sect: tuple[int, int], r: dict,
+                         players_here: list, now: float) -> None:
+        sim = self.sim
+        sx, sy = sect
+        r["next_reinforce"] = now + REINFORCE_WAIT
+        self.fleet.credits += round(REINFORCE_INCOME * FL.INCOME)
+        while self.fleet.buy():
+            pass
+        to_send = self.fleet.take(3, sim.rng)
+        for c in to_send:
+            p = sim.rng.choice(players_here)
+            o = self._launch(c, sx, sy, self._around(p.pos, SWARM_R), p.pos)
+            o.sx, o.sy, o.vel = p.sx, p.sy, p.vel
+            o.hostile = {s.id for s in players_here}
+            self.strays.add(o.id)
+        self.checkpoint()
+        n = len(to_send)
+        for s in players_here:
+            if s.id in sim.players:
+                sim.send(s.id, P.Msg(P.Channel.ALERT,
+                    f"{n} Time-shifter ship{'' if n == 1 else 's'} surge in! "
+                    "Flee or be overwhelmed."))
+
+    def _respawn_original(self, sect: tuple[int, int], r: dict) -> None:
+        sim = self.sim
+        sx, sy = sect
+        health = sim.rng.uniform(*CONVERT_HEALTH)
+        new = self._found(sx, sy, tuple(r["pos"]), start_health=health)
+        self.first.append(new.id)
+        del self.reinforce[sect]
+        sim.book.save(True)
+        self.save()
+        sim.announce(
+            f"The Time-shifters have rebuilt {r['name']} in sector {sx},{sy}. "
+            "It is damaged. Fight to reclaim it!",
+            "invasion")
+        if not self.first and not self.reinforce and self.phase == OPEN:
+            self._win()
+
     def _raids(self, now: float) -> None:
         sim, r = self.sim, self.raid
         self.raiders = {i for i in self.raiders if (o := sim.ships.get(i)) is not None and not o.destroyed}
@@ -664,16 +837,11 @@ class Endgame:
         if not self.raiders:
             if r["state"] == "fight":
                 self._raid_over(f"{r['name']} held: the Time-shifter raid is beaten.")
-            else:
-                self._raid_over(f"The guard at {r['name']} is destroyed. The Time-shifters will not rebuild it.")
+            # hold state with no raiders: fall through to _hold_tick
         elif r["state"] == "fight" and now >= r["until"]:
             self._raid_over(f"{r['name']} held out: the Time-shifters have withdrawn.")
-        elif r["state"] == "hold" and now >= r["until"]:
-            sx, sy, pos = r["where"]
-            self.taken += 1
-            new = self._found(sx, sy, tuple(pos))
-            sim.book.save(True)
-            self._raid_over(f"The Time-shifters have made {r['name']} their own: {new.name}, sector {sx},{sy}.")
+        if self.raid is not None and self.raid.get("state") == "hold":
+            self._hold_tick(self.raid, now)
 
     def _strike(self, sx: int, sy: int, pos, r: dict) -> None:
         for c in [c for c in self.fleet.crafts if c.id in r.get("ships", ())]:

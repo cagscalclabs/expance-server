@@ -267,6 +267,14 @@ def test_treaties_are_saved(tmp_path):
 def won(sim):
     for st in list(sim.endgame.bases()):
         sim._destroy(sim.ships[st.ship], 0)
+    for _ in range(20):
+        if sim.endgame.phase == EG.WON:
+            break
+        sim.clock.t += EG.CAPTURE_COOLDOWN + 1
+        run(sim, 1.1)
+        for st in list(sim.endgame.bases()):
+            if st.id in sim.endgame.first:
+                sim._destroy(sim.ships[st.ship], 0)
     assert sim.endgame.phase == EG.WON
 
 
