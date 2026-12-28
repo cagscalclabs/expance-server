@@ -517,9 +517,9 @@ class Drills:
         # Shields
         smax = sim.shield_max(o)
         if not bh.stats.shields:
-            out.append("No shields — add a shield emitter")
+            out.append("No shields - add a shield emitter")
         elif smax > 0 and o.shield < smax * 0.25:
-            out.append("Shields often drained — add a capacitor")
+            out.append("Shields often drained - add a capacitor")
 
         # Ammo
         for kind in {w.munition for w in o.weapons if w.munition in MUNITIONS}:
@@ -527,12 +527,12 @@ class Drills:
             in_mags = sum(w.mag for w in o.weapons if w.munition == kind)
             remaining = o.cargo.get(kind, 0) + in_mags
             if initial > 0 and remaining < initial * 0.25:
-                out.append(f"{ITEMS[kind].name} low — add cargo holds")
+                out.append(f"{ITEMS[kind].name} low - add cargo holds")
 
         # First lost module
         for m in h.modules:
             if m.max_hp > 0 and m.hp == 0 and m.part in PARTS:
-                out.append(f"{PARTS[m.part].name} lost — rebuild in titanium")
+                out.append(f"{PARTS[m.part].name} lost - rebuild in titanium")
                 break
 
         if len(out) == 1:
