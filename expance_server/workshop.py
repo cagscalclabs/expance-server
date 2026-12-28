@@ -69,6 +69,7 @@ HULL = 0xFF                   # SYSTEMS section: the hull row
 REPAIR, BUILD, UPGRADE, HARDPOINT = 1, 2, 3, 4      # Job.kind (SYSTEMS `job`)
 OP_QUERY, OP_REPAIR, OP_BUILD, OP_STOP = 0, 1, 2, 3
 OP_PART, OP_UPGRADE, OP_LOAD, OP_HARDPOINT, OP_STOP_SLOT = 4, 5, 6, 7, 8
+OP_POWER = 9      # alloy byte: 0 offline, 1 online
 F_FIGHT, F_STATION, F_DOCKED = 0x01, 0x02, 0x04
 
 
@@ -256,6 +257,17 @@ def start(sim: Sim, s: Ship, st: PlayerState, op: int, section: int, slot: int,
     """A SYSTEMS_OP from the pilot. Returns the line for SYSTEMS `text`."""
     if op == OP_QUERY:
         return ""
+    if op == OP_POWER:
+        key = (section, slot)
+        if alloy:
+            st.offline_slots.discard(key)
+            return f"{_name(s, section, slot).capitalize()} set online."[:60]
+        else:
+            part = _part(s, section, slot)
+            if not part:
+                return "No part there."
+            st.offline_slots.add(key)
+            return f"{_name(s, section, slot).capitalize()} set offline."[:60]
     if op in (OP_STOP, OP_STOP_SLOT):
         job = next(iter(_of_kind(st, op == OP_STOP_SLOT)), None)
         if job is None:
@@ -558,8 +570,11 @@ def systems_msg(sim: Sim, pid: int, text: str = "") -> P.Systems:
         else:
             m = h.module_at(sec, slot)
             health = m.health if m is not None else 1.0
+        raw_plates = build_plates(p.id)
+        offline_flag = 0x80 if st is not None and (int(sec), slot) in st.offline_slots else 0
         rows.append(P.SystemRow(int(sec), slot, p.id, s.design.alloy(sec, slot),
-                                max(0, min(100, round(health * 100))), build_plates(p.id),
+                                max(0, min(100, round(health * 100))),
+                                (raw_plates & 0x7F) | offline_flag,
                                 min(0xFFFF, round(p.mass * BUILD_S_PER_TONNE / speed))))
     work, slots = _of_kind(st, False), _of_kind(st, True)
     job = work[0] if work else None

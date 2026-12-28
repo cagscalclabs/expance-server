@@ -953,6 +953,7 @@ class PlayerState:
     fight: Fight | None = None          # the engagement under way (see fights.py)
     practice: Practice | None = None    # a practice drone booked or flying
     jobs: list = field(default_factory=list)     # the workshop's queue, current first (workshop.py)
+    offline_slots: set = field(default_factory=set)  # (section, slot) pairs the pilot set offline
     kept: tuple = ()                    # improved modules off the ship (ships.Kept)
     away_work: list[str] = field(default_factory=list)   # done while signed off (told at launch)
     # repairs paid for but not yet done, per (section, slot): a plate is never
@@ -4543,12 +4544,14 @@ class Sim:
         if t is None:
             return []
         return [w for w in s.weapons if s.hull.modules[w.module_index].online
+                and not self._slot_offline(s, w)
                 and A.can_engage(self, s, w, t)]
 
     def bearing_any(self, s: Ship) -> list[Weapon]:
         """The weapons that bear on a ship s has locked."""
         locks = self.locks(s)
         return [w for w in s.weapons if s.hull.modules[w.module_index].online
+                and not self._slot_offline(s, w)
                 and any(A.can_engage(self, s, w, t) for t in locks)]
 
     def _select_bearing(self, s: Ship) -> None:
@@ -4643,7 +4646,7 @@ class Sim:
             group = s.weapons[s.weapon_sel % len(s.weapons)].part
             aimed = False
             for w in s.weapons:
-                if w.part != group or not A.has_target(self, s, w):
+                if w.part != group or not A.has_target(self, s, w) or self._slot_offline(s, w):
                     continue    # a mount with nothing in its arc holds its fire
                 aimed = True
                 if self._fire(s, w) and group in LAUNCHERS:
@@ -4672,7 +4675,7 @@ class Sim:
         n = 0
         for w in s.weapons:
             m = s.hull.modules[w.module_index]
-            if not m.online or not any(A.can_engage(self, s, w, t) for t in locks):
+            if not m.online or self._slot_offline(s, w) or not any(A.can_engage(self, s, w, t) for t in locks):
                 continue
             if w.tech.energy_weapon:
                 w.salvo = w.tech.bank
@@ -5108,6 +5111,11 @@ class Sim:
                 self._spawn_training(s)
 
     # ---- weapons
+    def _slot_offline(self, s: Ship, w: Weapon) -> bool:
+        """True if the pilot has manually set this weapon's slot offline."""
+        st = self.players.get(s.id)
+        return st is not None and (w.section, w.slot) in st.offline_slots
+
     def _weapon_ready(self, s: Ship, w: Weapon) -> bool:
         m = s.hull.modules[w.module_index]
         return (w.cooldown <= 0 and m.online and s.eff(System.WEAPONS) > 0.05

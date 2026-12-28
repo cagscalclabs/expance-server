@@ -715,10 +715,11 @@ class SystemsOp(Message):
     """SYSTEMS_OP (0x19): the ship's workshop. op 0 query, 1 repair the
     part at (section, slot) (section 0xFF: the hull), 2 rebuild it in
     `alloy`, 3 stop the current job, 7 fit a hardpoint kit in `section`,
-    8 stop the first hardpoint:
+    8 stop the first hardpoint, 9 set slot online (alloy=1) or offline (alloy=0):
     answered with SYSTEMS. op 4 the part's stats, 5 upgrade its stat
     `alloy` (a tech.StatId), 6 load its launcher with item `alloy`:
-    answered with PART."""
+    answered with PART. SYSTEMS rows encode per-slot offline state in bit 7
+    of the `plates` field (0x80 set = offline)."""
     TYPE: ClassVar[int] = MsgType.SYSTEMS_OP
     op: int = 0
     section: int = 0
