@@ -280,3 +280,40 @@ def test_every_gas_weighs_what_a_kilogram_does_and_the_tank_counts(sim):
     full = sim._mass_factor(s)
     s.gas.clear()
     assert full < sim._mass_factor(s) == 1.0
+
+
+# ---- the Antimatter core
+
+def antimatter(design=FUSION):
+    s, i = next((s, i) for s, i, p in design.parts() if p.id == Pt.FUSION_REACTOR)
+    rows = [list(r) for r in design.slots]
+    rows[s][i] = int(Pt.ANTIMATTER_CORE)
+    return SH.Design(design.frame, tuple(map(tuple, rows)))
+
+
+def test_an_antimatter_core_makes_more_and_takes_twice_the_gas(sim):
+    assert SH.derive(antimatter()).gen == 32.0
+    a, b = pilot(sim), pilot(sim, antimatter(), name="bob", pos=(3.1e12, 3.0e12, 0.0))
+    assert GA.capacity(a) == GA.capacity(b) == GA.in_tank(b) == 100.0
+    run(sim, 30)
+    assert (100 - GA.in_tank(b)) / (100 - GA.in_tank(a)) == pytest.approx(2.0, rel=0.02)     # (the same load)
+    assert GA.report(b)[1] == pytest.approx(GA.report(a)[1] / 2, rel=0.02)
+    lines = dict(SH.PARTS[Pt.ANTIMATTER_CORE].tech.lines())
+    assert lines["Gas use"] == "200%" and lines["Destroyed"] == "explodes"
+
+
+def test_out_of_gas_an_antimatter_core_has_the_same_trickle(sim):
+    s = pilot(sim, antimatter())
+    s.gas = {}
+    sim.step()
+    assert GA.dry(s) and s.gen == pytest.approx(7.0) and not s.blackout
+    tech = SH.PARTS[Pt.ANTIMATTER_CORE].tech
+    assert tech.upgraded({T.StatId.ECONOMY: 3}).dry_output == pytest.approx(11.2)
+    assert tech.upgraded({T.StatId.OUTPUT: 3}).output == pytest.approx(41.6)
+
+
+def test_an_antimatter_core_is_sold_from_ring_1_and_not_to_starbases():
+    from expance_server.stations import STATION_PARTS
+    assert SH.sold_further_out(FUSION, antimatter(), 0) == Pt.ANTIMATTER_CORE
+    assert SH.sold_further_out(FUSION, antimatter(), 1) is None
+    assert Pt.ANTIMATTER_CORE not in STATION_PARTS

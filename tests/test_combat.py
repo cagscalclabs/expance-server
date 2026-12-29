@@ -165,3 +165,37 @@ def test_rocket_vs_laser_time_to_kill_band():
         h.apply(Section.PORT, ROCKET_DAMAGE)
         n += 1
     assert 4 <= n <= 14
+
+
+def _core(section=Section.VENTRAL):
+    rows = [list(r) for r in SH.TEMPLATES[3].design.slots]
+    rows[section][0] = int(P.ANTIMATTER_CORE)
+    return Hull(SH.Design(SH.TEMPLATES[3].design.frame, tuple(map(tuple, rows))), random.Random(1))
+
+
+def test_an_antimatter_core_explodes_into_its_neighbours_once():
+    h = _core()
+    core = h.by_part[P.ANTIMATTER_CORE][0]
+    rep = C.HitReport(int(Section.VENTRAL), 0)
+    h._hurt_module(core, core.hp - 1.0, rep)
+    assert not rep.structure                                       # (damaged, it holds)
+    h._hurt_module(core, 5.0, rep)
+    assert core in rep.lost and h.sections[Section.VENTRAL].structure < 0.3 * h.frame.structure
+    for s in SH.adjacent(Section.VENTRAL):
+        assert h.sections[s].structure < h.frame.structure or h.sections[s].armor < h.sections[s].max_armor
+    assert h.sections[Section.DORSAL].structure == h.frame.structure   # not through to the other side
+    was = [x.structure for x in h.sections]
+    h._hurt_module(core, 5.0, rep)
+    assert [x.structure for x in h.sections] == was
+
+
+def test_a_merciful_shot_spares_the_bridge_from_the_core_too():
+    h = _core(Section.DORSAL)
+    if not any(m.part == P.BRIDGE for m in h.modules):
+        rows = [list(r) for r in h.design.slots]
+        rows[Section.DORSAL] = [int(P.ANTIMATTER_CORE), int(P.BRIDGE)]
+        h = Hull(SH.Design(h.design.frame, tuple(map(tuple, rows))), random.Random(1))
+    bridge, core = h.by_part[P.BRIDGE][0], h.by_part[P.ANTIMATTER_CORE][0]
+    h.sections[Section.DORSAL].structure = h.sections[Section.DORSAL].max_structure = 500.0
+    h._hurt_module(core, core.hp, C.HitReport(int(Section.DORSAL), 0), spare=True)
+    assert not core.alive and bridge.hp == bridge.max_hp

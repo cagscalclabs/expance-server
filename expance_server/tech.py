@@ -289,6 +289,8 @@ class Generator(Tech):
     output: float                       # PU/s at full health
     radiation: float = 0.0              # PU/s out of gas (gas.py); 0: it burns none
     economy: float = 1.0                # x what a kilogram of gas gives
+    thirst: float = 1.0                 # x the gas for the same power (an antimatter core's)
+    blast: float = 0.0                  # it goes off when it is destroyed (combat.Hull)
     BOOST: ClassVar = {StatId.OUTPUT: (("output",), False), StatId.ECONOMY: (("economy",), False)}
 
     @property
@@ -300,13 +302,20 @@ class Generator(Tech):
         """PU/s out of gas: Efficiency counts double here."""
         return self.radiation * (2.0 * self.economy - 1.0) if self.radiation else self.output
 
+    @property
+    def yields(self) -> float:
+        """x what a kilogram of gas gives, all told."""
+        return self.economy / self.thirst
+
     def contribute(self, st, fit):
         st.gen += self.output
 
     def lines(self):
         rows = [("Output", f"{self.output:.1f} PU/s")]
         if self.radiation:
-            rows += [("Out of gas", f"{self.dry_output:.1f} PU/s"), ("Gas use", f"{100 / self.economy:.0f}%")]
+            rows += [("Out of gas", f"{self.dry_output:.1f} PU/s"), ("Gas use", f"{100 / self.yields:.0f}%")]
+        if self.blast:
+            rows.append(("Destroyed", "explodes"))
         return rows
 
 

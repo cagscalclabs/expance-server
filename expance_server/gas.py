@@ -1,10 +1,11 @@
-"""Gas: what fusion reactors burn, where a ship collects it, and what is left
+"""Gas: what fusion reactors and antimatter cores burn, where a ship collects it, and what is left
 to run on without any.
 
-Each fusion reactor brings a tank (TANK_KG). It burns the poorest gas aboard
+Each of them brings a tank (TANK_KG). It burns the poorest gas aboard
 first and tops itself up from the cargo hold. How long a kilogram lasts goes
 with the power really used; KINDS gives minutes at one plain reactor's full
-output. A fission reactor needs no gas and carries what load it can first.
+output. An antimatter core takes twice the gas for the same power
+(tech.Generator.thirst). A fission reactor needs no gas and carries what load it can first.
 
 Collecting is automatic: any pilot's ship out of warp in a cloud, or in orbit
 round a gas giant, takes gas in: first the tank, then the hold.
@@ -27,12 +28,12 @@ from . import vec as V
 from .galaxy import SECTOR_M, VOID
 from .physics import GAS_GIANT_R
 from .protocol import BodyKind
-from .ships import COLLECTORS, ITEMS, PARTS, ItemId, PartId, cargo_kg
+from .ships import COLLECTORS, GAS_BURNERS, ITEMS, PARTS, ItemId, PartId, cargo_kg
 
 if TYPE_CHECKING:                                   # pragma: no cover
     from .sim import Ship, Sim
 
-TANK_KG = 100.0                # a fusion reactor's
+TANK_KG = 100.0                # of each reactor that burns it
 FULL_PU = PARTS[PartId.FUSION_REACTOR].tech.output      # PU/s
 GIANT_REACH = 3.5              # planet radii (high orbit is at 3)
 CLOUD_REACH = 1.05             # cloud radii (the autopilot stops at the edge)
@@ -60,7 +61,7 @@ KINDS: dict[int, Kind] = {     # poorest first
 
 # ---- the tank
 def capacity(s: Ship) -> float:
-    return TANK_KG * len(s.hull.by_part.get(PartId.FUSION_REACTOR, ()))
+    return TANK_KG * sum(len(s.hull.by_part.get(p, ())) for p in GAS_BURNERS)
 
 
 def in_tank(s: Ship) -> float:
@@ -83,7 +84,7 @@ def add(s: Ship, item: int, kg: float) -> None:
 
 
 def dry(s: Ship) -> bool:
-    """Must its fusion reactors make do with the background radiation?"""
+    """Must its reactors that burn gas make do with the background radiation?"""
     return s.gas is not None and s.docked is None and not s.gas
 
 
@@ -284,11 +285,12 @@ def short_for(sim: Sim, s: Ship, sx: int, sy: int, pos: V.Vec) -> bool:
     fission += sum(m.tech.trickle for p in COLLECTORS for m in s.hull.working(p))     # (on the way: no more)
     if speed <= 0:
         return False
-    fusion = [m.tech for m in s.hull.working(PartId.FUSION_REACTOR)]
+    fusion = [m.tech for p in GAS_BURNERS for m in s.hull.working(p)]
     if not fusion:
         return False
-    burn_pu = min(sum(t.output for t in fusion), max(0.0, draw + other - fission))
-    return burn_pu * d / speed > energy(s) * sum(t.economy for t in fusion) / len(fusion)
+    most = sum(t.output for t in fusion)
+    burn_pu = min(most, max(0.0, draw + other - fission))     # (shared as in Sim._step_power)
+    return burn_pu * d / speed > energy(s) * sum(t.output * t.yields for t in fusion) / most
 
 
 __all__ = ["KINDS", "TANK_KG", "burn", "capacity", "dry", "fill", "load", "move", "report", "restore",

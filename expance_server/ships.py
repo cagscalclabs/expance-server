@@ -131,6 +131,7 @@ class PartId(IntEnum):
     INDUCTION_CORE = 37   # sold from ring 2 outward (OUTER_PARTS)
     GRAVITY_REACTOR = 38     # sold from ring 4 outward (OUTER_PARTS)
     QTEL = 39             # quantum teleporter: beam cargo, run intrusions (transport.py); sold from ring 2
+    ANTIMATTER_CORE = 40  # sold from ring 1 outward (OUTER_PARTS)
 
 
 class ItemId(IntEnum):
@@ -182,6 +183,10 @@ PARTS: dict[int, Part] = {p.id: p for p in (
          "12 PU/s. Needs no gas.", Generator(12.0)),
     Part(P_.FUSION_REACTOR, "Fusion reactor", "FUSN", Cat.POWER, 1500, 25, 20.0, ALL, 30,
          "20 PU/s. Burns gas.", Generator(20.0, 7.0)),
+    # a fusion core (25 t) that makes antimatter of its gas and burns that, and the magnetic
+    # traps that hold it: when they fail it goes off. Half of what the gas gives goes into the making
+    Part(P_.ANTIMATTER_CORE, "Antimatter core", "ANTI", Cat.POWER, 8000, 32, 32.0, ALL, 30,
+         "32 PU/s. 2x gas. Explosive!", Generator(32.0, 7.0, thirst=2.0, blast=60.0)),
     # reactors without fuel (harvest.py); `power` is what they make at x1. No core and no
     # shielding, but absorber panels, a heat engine and its cold side: under a fission reactor (20 t)
     Part(P_.THERMAL_REACTOR, "Thermal reactor", "THRM", Cat.POWER, 1200, 18, 8.0, ALL, 26,
@@ -330,8 +335,8 @@ BASE_PARTS = frozenset({PartId.FABRICATOR})     # only starbases fit them (stati
 
 # parts only sold to pilots who have docked this many rings out (PlayerState.reach); from then
 # on every station sells them (session.handle_design)
-OUTER_PARTS = {PartId.AUTO_REPAIR: 1, PartId.INDUCTION_CORE: 2, PartId.QTEL: 2,
-               PartId.QUANTUM_DRIVE: 3, PartId.GRAVITY_REACTOR: 4}
+OUTER_PARTS = {PartId.AUTO_REPAIR: 1, PartId.ANTIMATTER_CORE: 1, PartId.INDUCTION_CORE: 2,
+               PartId.QTEL: 2, PartId.QUANTUM_DRIVE: 3, PartId.GRAVITY_REACTOR: 4}
 
 
 def sold_further_out(old: Design | None, new: Design, ring: int) -> int | None:
@@ -393,6 +398,7 @@ SHIELDS: dict[int, Shield] = {p.id: p.tech for p in PARTS.values()
                               if isinstance(p.tech, Shield)}
 ENGINES: dict[int, Drive] = {p.id: p.tech for p in PARTS.values() if isinstance(p.tech, Drive)}
 GENERATORS = tuple(p.id for p in PARTS.values() if isinstance(p.tech, Generator))
+GAS_BURNERS = tuple(p.id for p in PARTS.values() if isinstance(p.tech, Generator) and p.tech.radiation)
 COLLECTORS = tuple(p.id for p in PARTS.values() if isinstance(p.tech, Collector))
 WEAPON_PARTS = tuple(EMITTERS) + tuple(LAUNCHERS)
 # what a pilot may switch off on the Systems screen, besides the weapons and shield emitters

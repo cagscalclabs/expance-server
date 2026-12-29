@@ -238,6 +238,10 @@ continuously (engines in proportion to speed, plus shields, sensors, weapons
 standby, radiators, RCS and life support), and lasers take a lump from the
 capacitor per shot. A capacitor buffers the difference.
 
+The Antimatter core (ring 1) is the strongest reactor that works anywhere, 32 PU/s against a
+fusion reactor's 20: it is heavy, takes twice the gas for the same power, and explodes when
+it is destroyed. Only ships fit it.
+
 Three reactors burn nothing and live off what is around the ship or station: starlight
 (Thermal, in every shipyard), electric and magnetic fields (Induction core, ring 2) and
 gravity (Gravity reactor, ring 4). Each beats a fusion reactor in its own places and makes
@@ -703,7 +707,7 @@ of it are saved with the pilot (`Errand.to_json`).
 
 ## What a ring opens
 
-Some things are first sold a way out: Auto-repair (ring 1), the Induction core
+Some things are first sold a way out: Auto-repair and the Antimatter core (ring 1), the Induction core
 (ring 2), the Quantum drive (ring 3), the Gravity reactor (ring 4), Advanced training I and II (rings 3 and 6), Advanced starbases (ring 4)
 and electrum plate (ring 6). A pilot gets them by docking at any
 station in that ring once, or by owning a finished starbase there. From then on

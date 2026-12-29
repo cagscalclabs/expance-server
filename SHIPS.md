@@ -90,6 +90,7 @@ draws.
 | Bridge | 0 | 10 t | −1 | any | 30 | command + life support; lose it, lose the ship |
 | Fission reactor | 900 | 20 t | +12 | any | 30 | generator; needs no gas |
 | Fusion reactor | 1,500 | 25 t | +20 | any | 30 | generator; burns gas (see *Reactor gas*) |
+| Antimatter core | 8,000 | 32 t | +32 | any | 30 | generator; burns twice the gas for the same power; **explodes when destroyed** (60 blast in its section, 20 % of it in each one next to it); **sold once you have docked in ring 1** |
 | Thermal reactor | 1,200 | 18 t | +8 rated | any | 26 | generator; 2 to 40 PU/s by the starlight (see *Reactors without fuel*) |
 | Induction core | 4,000 | 21 t | +12 rated | any | 28 | generator; 3 to 48 PU/s by the electric and magnetic fields; **sold once you have docked in ring 2** |
 | Gravity reactor | 9,000 | 32 t | +14 rated | any | 34 | generator; 3.5 to 70 PU/s by the pull; **sold once you have docked in ring 4** |
@@ -143,6 +144,8 @@ The Auto-repair (8 t) is a bench of manipulators and spare stock, as heavy as
 a shield emitter.
 
 The Quantum drive (28 t) is a Corona drive's coil and a cryostat for its core.
+The Antimatter core (32 t) is a fusion core (25 t) that makes antimatter of its gas, and
+the magnetic traps and shielding that hold it.
 The Thermal reactor (18 t) has no core and no shielding, but absorber panels, a heat
 engine and its cold side: a little under a fission reactor (20 t). The Induction core
 (21 t) is superconducting pickup coils and their cryostat. The Gravity reactor (32 t)
@@ -361,10 +364,12 @@ fusion reactor burns gas. Stations fit them too.
 
 ### Reactor gas
 
-Fusion reactors burn gas (`gas.py`); fission reactors need none and carry
-what they can of the load first. Each fusion reactor brings a 100 kg tank, full
+Fusion reactors and Antimatter cores burn gas (`gas.py`); fission reactors need none and carry
+what they can of the load first. Each one that burns gas brings a 100 kg tank, full
 of hydrogen on a new ship. Use goes with the power really made, so a ship at
-rest burns a quarter of what it does at top warp.
+rest burns a quarter of what it does at top warp. An Antimatter core takes twice
+the gas for the same power: at its full 32 PU/s a tank of hydrogen lasts it 2.6
+hours. Beside fusion reactors it makes its share of the load by their outputs.
 
 | Gas | 1 kg at full output (20 PU/s) | Where | Collecting 1 kg |
 |---|---|---|---|
@@ -455,8 +460,10 @@ way you face matters: turn your armored bow to the enemy.
 - A section at 0 structure is **breached**: everything in it is lost, and
   further damage there overflows into the **keel**.
 - The ship is destroyed when the keel reaches 0 or the bridge is lost.
-- A destroyed Cargo hold carrying ammo detonates (30 blast in its section,
-  with splash).
+- A destroyed Cargo hold carrying ammo detonates (30 blast in its section).
+- A destroyed Antimatter core always does: 60 blast in its section, and 20 % of it
+  in each section next to it. A whole section of a corvette takes
+  it; one at half structure is breached and loses everything in it, the bridge too.
 - HUD "hull %" = (keel + Σ section structure) / max, so every structural hit
   shows. It reads 0 once the ship is destroyed.
 
@@ -544,7 +551,7 @@ the usual prices.
 | Shields | pool +15 %, recharge +15 % |
 | Engines | thrust +10 %; max warp +0.35 a level (+1.05 in all; warp-capable engines only) |
 | Generators | output +10 % |
-| Fusion reactor (ships) | also Efficiency: +10 % out of a kilogram of gas, +20 % out of the background radiation |
+| Fusion reactor, Antimatter core (ships) | also Efficiency: +10 % out of a kilogram of gas, +20 % out of the background radiation |
 | Radiator | cooling +15 % |
 | Sensor array | range +15 %, and 2 % more weapon reach; ships only: Intel +1 to a scan, Intel resist +1 against one, Targeting +1 ship locked at once (2 levels: 2, then 3; the best array counts) |
 | Auto-repair | repair rate +0.5 / +0.5 / +1 point a second (1.5, 2, 3) |

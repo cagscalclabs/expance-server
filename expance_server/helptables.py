@@ -61,6 +61,9 @@ def effect(p: SH.Part) -> str:
                 f"{ {'electric': 'electricity'}.get(t.source, t.source)} there is around it; see "
                 '<a href="#flying-harvest">Reactors without fuel</a>.')
     if isinstance(t, Generator):
+        if t.blast:
+            return (f"Makes {num(t.output)} PU/s on {num(t.thirst)} times the gas a fusion reactor takes for the same "
+                    "power. Explodes if destroyed, into the sections next to it too.")
         return f"Makes {num(t.output)} PU/s."
     if isinstance(t, Drive):
         warp = f"warp {num(t.warp)}" if t.warp else "no warp"

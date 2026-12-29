@@ -3440,7 +3440,7 @@ class Sim:
                     gen += out
                     if m.tech.radiation:
                         fusion += out
-                        economy += out * m.tech.economy
+                        economy += out * m.tech.yields
         charge = s.capacitor
         lv = [lvl / LEVEL_MAX for lvl in s.levels]
         req = [0.0] * NSYS
@@ -5858,7 +5858,7 @@ class Sim:
             for m in rep.lost:
                 self.send(target.id, P.Msg(
                     Channel.SYSTEM, f"{PARTS[m.part].name} ({SECTION_NAMES[m.section]}) "
-                                    f"offline!"))
+                                    f"{'exploded' if getattr(m.tech, 'blast', 0.0) else 'offline'}!"))
             if rep.scrambled:
                 names = Counter(PARTS[m.part].name for m in rep.scrambled)
                 text = "Scrambled: " + ", ".join(f"{k} x{n}" if n > 1 else k for k, n in names.items())

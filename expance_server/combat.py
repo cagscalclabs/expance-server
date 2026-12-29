@@ -30,7 +30,8 @@ Structure damage also damages the modules in that section, scaled by each
 module's alloy resistance to the kind of damage (ships.ALLOYS). A section with
 zero structure is *breached*: its modules are lost, and any further damage
 there goes into the keel. The ship is destroyed when the keel reaches zero
-or the bridge is lost. A destroyed Cargo hold carrying ammo detonates.
+or the bridge is lost. A destroyed Cargo hold carrying ammo detonates, and
+so does an antimatter core, which strikes the sections next to it too.
 
 Rates are per second (applied a tick at a time, x TICK) unless noted.
 """
@@ -428,15 +429,15 @@ class Hull:
                 victim = self.rng.choice([m for m in mods if m.part in aim] or mods)
                 for m in mods:
                     share = MODULE_SHARE if m is victim else MODULE_SHARE * 0.25
-                    self._hurt_module(m, take * share * resist(m.alloy, kind), rep)
+                    self._hurt_module(m, take * share * resist(m.alloy, kind), rep, spare)
         if st.breached:
             for m in self.in_section(s):
                 if m.alive:
-                    self._hurt_module(m, m.hp, rep)
+                    self._hurt_module(m, m.hp, rep, spare)
         if overflow > 0:
             self.keel -= overflow * r
 
-    def _hurt_module(self, m: Module, amount: float, rep: HitReport) -> None:
+    def _hurt_module(self, m: Module, amount: float, rep: HitReport, spare: bool = False) -> None:
         if not m.alive:
             return
         m.hp = max(0.0, m.hp - amount)
@@ -445,7 +446,11 @@ class Hull:
         rep.lost.append(m)
         rep.flags |= DK_MODULE_LOST
         if m.part == PartId.CARGO_HOLD and self.volatile:
-            self._blast(m.section, HOLD_BLAST, rep)
+            self._blast(m.section, HOLD_BLAST, rep, spare=spare)
+        if (blast := getattr(m.tech, "blast", 0.0)) > 0:
+            self._blast(m.section, blast, rep, spare=spare)
+            for adj in adjacent(Section(m.section)):
+                self._blast(int(adj), blast * EXPLOSIVE_SPLASH, rep, spare=spare)
         if m.part == PartId.BRIDGE and not self.dead:
             self.cause = "bridge lost"
 
