@@ -241,7 +241,9 @@ stops are deleted too.
   It renders 1280x720 at 30 fps with OpenGL on the GPU and encodes H.264
   with ffmpeg (both in the image). A 30 s fight is about 3 MB.
 - Films show the default art only (never a custom ship), and callsigns.
-  Practice-drone fights, and scraps under 3 s or without a hit, are not filmed.
+  Practice-drone fights, tests of a starbase's defenses, and scraps under 3 s
+  or without a hit, are not filmed.
+- A real fight at a starbase is queued without anyone asking; its pilots are told so.
 - Finished films are kept in `{data-dir}/battles/` up to
   `--battle-films-quota-mb` (default 4096); the oldest are deleted first.
 - `--battle-films auto|gpu|software|off` (`EXPANCE_BATTLE_FILMS`, default

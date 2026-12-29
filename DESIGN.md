@@ -973,8 +973,8 @@ wireframes.)
 
 ## Battle films
 
-Fights are filmed for the website, never shown in game, and only when a
-pilot asks. A shot fired by or at a pilot starts a battle at that spot.
+Fights are filmed for the website, never shown in game, when a pilot
+asks or a starbase was in it. A shot fired by or at a pilot starts a battle at that spot.
 Action involving a ship already in a battle joins that battle wherever it
 is (a reinforcement opening fire from 30 km, a chase drifting off), other
 action within 15 km of its centre joins it too, and two battles that come
@@ -991,12 +991,14 @@ is still within their sensor range, both in space (`Sim.engaged`): a standoff
 of range. The film keeps 3 s after the last action. A film is 5 minutes at
 most: a battle that goes on closes one there ("Still fighting: [sto] within
 30 s films the last 5 min.") and starts the next.
-Not filmed: fights with a practice drone, and battles under 3 s or with no
-hit at all. A battle over is held for 30 s (`{id}.held.gz`) and its pilots
+Not filmed: fights with a practice drone, tests of a station's defenses
+(`drill.py`: the waves, or the pilot's own attack), and battles under 3 s or
+with no hit at all. A real battle a starbase has a part in is queued at once,
+asked for or not, and its pilots are told so instead of asked. A battle over is held for 30 s (`{id}.held.gz`) and its pilots
 get a system message: "Battle over: press [sto] within 30 s to film it."
 The first of them to press [sto->] (ACTION 11) in time queues it for the
 compositor; otherwise it is deleted (as are offers open when the server
-stops or restarts). Nothing is filmed that nobody in it asked for. On a
+stops or restarts). On a
 server with a nightly restart (`nightly.py`, README) the films are made then,
 with nobody online; without one, as they are asked for.
 

@@ -4,6 +4,7 @@ import copy
 
 import pytest
 
+from expance_server import battles as BT
 from expance_server import drill as DR
 from expance_server import panel as PN
 from expance_server import protocol as P
@@ -464,3 +465,73 @@ def test_the_pilots_own_weapons_reach_it_and_its_reach_them():
     assert dealt > 0 and (taken > 0 or d.lost)
     sim.action(pid, Action.DOCK_ORBIT)
     assert d.state == DR.DONE and same(sim, pid, st, was)
+
+
+# ---- not filmed (battles.py)
+def recorded(sim, rec, while_):
+    """Step while `while_()`, recording; how many battles it opened."""
+    opened = set()
+    while while_():
+        sim.step()
+        rec.observe(sim)
+        opened |= {b.id for b in rec.battles}
+    return len(opened)
+
+
+def test_the_waves_are_not_filmed(tmp_path):
+    # (this base looses a round at a ship that is gone in the same tick: it was a "battle")
+    sim, pid, s, st = base(PartId.PLASMA_CANNON, PartId.PLASMA_CANNON, PartId.TORPEDO_TUBE, PartId.DART_RACK,
+                           PartId.HEAVY_SHIELD, PartId.FUSION_REACTOR, PartId.FUSION_REACTOR)
+    done = []
+    rec = BT.Recorder(tmp_path, done.append)
+    begin(sim, pid)
+    for _ in range(6):
+        assert recorded(sim, rec, lambda: sim.drills.watching(pid)) == 0
+        enter(sim, pid)
+    assert not done and not rec.offers and not list(tmp_path.iterdir())
+
+
+def test_attacking_your_own_base_is_not_filmed_but_a_real_attack_is(tmp_path):
+    sim, pid, s, st = base(*STRONG)
+    o = sim.ships[st.ship]
+    done = []
+    rec = BT.Recorder(tmp_path, done.append)
+    key(sim, pid, PanelId.STATION, PanelKey.OPEN)
+    key(sim, pid, PanelId.STATION, PanelKey.TAB, tab=len(PN._tabs(sim, s)) - 1)
+    key(sim, pid, PanelId.STATION, PanelKey.ENTER, row_of(sim, pid, "Test defenses, self"))
+    assert sim.drills.testing(pid) and sim.drills.testing(o.id)
+    s.pos = V.add(o.pos, V.mul(V.norm(V.sub(s.pos, o.pos)), 2500.0))
+    end = sim.ticks + S.ticks(8)
+
+    def shooting():
+        s.target = o.id
+        s.frame = V.Frame(V.norm(V.sub(o.pos, s.pos)))
+        if sim.ticks % 4 == 0:
+            sim._fire_laser(s)
+        return sim.ticks < end and sim.drills.flying(pid)         # (it may bring them down first)
+    before = sim.ticks
+    assert recorded(sim, rec, shooting) == 0
+    assert sim.drills.by_pilot[pid].last > before                 # (it did come to blows)
+    sim.drills.stop(pid)
+    assert not sim.drills.testing(pid) and not sim.drills.testing(o.id)
+    # a real attacker on the same base: recorded, and kept without being asked
+    v = sim.spawn_vex(o.sx, o.sy, V.add(o.pos, (3000.0, 0.0, 500.0)))
+    v.raid = st.id
+    end = sim.ticks + S.ticks(6)
+
+    def raid():
+        v.target = o.id
+        v.frame = V.Frame(V.norm(V.sub(o.pos, v.pos)))
+        if sim.ticks % 4 == 0 and v.id in sim.ships:
+            sim._fire_laser(v)
+        return sim.ticks < end
+    assert not rec.take_notices() and rec.keep(pid, sim.ticks).startswith("No battle")      # (nor asked about)
+    assert recorded(sim, rec, raid) == 1
+    rec.battles[0].players[pid] = "Ann"                           # (she was out there too)
+    sim.discard(v.id)
+    recorded(sim, rec, lambda: rec.battles)
+    assert len(done) == 1 and done[0].is_file()
+    assert rec.take_notices() == [(pid, rec.answer)]              # told, not asked: it is queued already
+    assert rec.keep(pid, sim.ticks) == "That battle is being filmed already." and len(done) == 1
+    recorded(sim, rec, lambda: rec.offers)
+    assert done[0].is_file()

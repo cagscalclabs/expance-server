@@ -13,8 +13,10 @@ Three parts, all in this module except the compositor:
   a pilot in it is still engaged (Sim.engaged: a hostile within sensor
   range, circling, lining up, missing), which goes on until it breaks up.
   At BATTLE_MAX_TICKS a recording closes, the fight over or not. Fights
-  against a practice drone are not recorded, and nor are scraps too short
-  or without a single hit. A battle over is only *offered*: its pilots are
+  against a practice drone and tests of a station's defenses (drill.py)
+  are not recorded, and nor are scraps too short
+  or without a single hit. A battle a starbase had a part in goes straight to
+  the FilmMaker; any other, over, is only *offered*: its pilots are
   told they can press [sto->] (ACTION 11) within OFFER_TICKS to have it
   filmed. If one of them does, the recording goes to the FilmMaker; if
   nobody does, it is deleted.
@@ -219,7 +221,7 @@ class Recorder:
         for b in list(self.battles):
             quiet = sim.ticks - b.last
             on = quiet < BATTLE_QUIET or any(sim.engaged(i) for i in b.participants
-                                             if i in sim.players)
+                                             if i in sim.players and not sim.drills.testing(i))
             if not on or sim.ticks - b.start >= BATTLE_MAX_TICKS:
                 self._finish(b, sim, on)
             else:
@@ -239,6 +241,8 @@ class Recorder:
         # nearest within BATTLE_JOIN
         if any(i and (s := sim.ships.get(i)) is not None and s.warp for i in ids):
             return                           # at warp (a Ghost's chase): no place to film it from
+        if any(i and sim.drills.testing(i) for i in ids):
+            return                           # a test of a station's defenses (drill.py), not a battle
         best, bd, shared = None, BATTLE_JOIN, False
         who = {i for i in ids if i}
         for b in self.battles:
@@ -470,7 +474,9 @@ class Recorder:
             log.info("battle %s: over after %.1f s (%s; %d Vex, %d kills): auto-queued (starbase)",
                      b.id, seconds(length), ", ".join(names) or "AI", len(b.foes), b.kills)
             self.done(final)
-            self.notices.extend((pid, OFFER_ON_TEXT if on else OFFER_TEXT) for pid in sorted(b.players))
+            # its pilots are told, not asked (and are told again if they press [sto->])
+            self.offers.append(Offer(b.id, final, set(b.players), sim.ticks + OFFER_TICKS, kept=True))
+            self.notices.extend((pid, self.answer) for pid in sorted(b.players))
         else:
             log.info("battle %s: over after %.1f s (%s; %d Vex, %d kills): offered for filming",
                      b.id, seconds(length), ", ".join(names), len(b.foes), b.kills)

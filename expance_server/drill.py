@@ -130,6 +130,12 @@ class Drills:
         d = self.by_pilot.get(pid)
         return d is not None and d.state == FIGHT
 
+    def testing(self, i: int) -> bool:
+        """Is ship i in a test: the station, an attacker, or the pilot attacking it?
+        (Such a fight is not filmed: battles.py.)"""
+        return any(d.state != DONE and (i == d.st.ship or i in d.sent or i == d.pid and d.ship is not None)
+                   for d in self.by_pilot.values())
+
     def reporting(self, pid: int) -> Drill | None:
         d = self.by_pilot.get(pid)
         return d if d is not None and d.state != FIGHT else None
