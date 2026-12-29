@@ -294,7 +294,7 @@ every part, frame and item has one.
   carry is lost (heaviest items first).
 - Cargo is bought and sold at a docked Waypoint station (PANEL: the
   client's [y=] Buy and Sell tabs, carts committed with [enter]). Stations
-  pay back half the price. Items in the pilot's **Vault** (20 t, on the tab
+  pay back half the price. Items in the pilot's **Vault** (50 t, on the tab
   of that name at every Waypoint and every station of their own) are not lost with the
   ship or a station; what is in a station's own inventory is lost with the station.
 - Cargo is saved with the pilot (`designs.json`) and lost with the ship.

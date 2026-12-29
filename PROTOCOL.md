@@ -1025,7 +1025,7 @@ to every pilot): tabs Buy, Sell, Vault, Refit. Buy and Sell are carts: +
 and − put items (and station modules, fitted on the spot) in and out, and
 nothing is charged or paid until ENTER. Vault moves items between the hold
 and the pilot's vault (+ into it, − back aboard, ENTER moves them): one vault of
-20,000 kg, the same at every Waypoint and every station of the pilot's own, kept when
+50,000 kg, the same at every Waypoint and every station of the pilot's own, kept when
 the ship is lost. Refit:
 ENTER answers with flag 0x02 (the client opens its shipyard and sends
 DESIGN as before). Docked at a **player station** (its owner and members

@@ -833,21 +833,21 @@ def test_one_vault_at_every_waypoint_and_base_of_ones_own(world, clock):
     s.cargo[ItemId.TORPEDO] = 2
     me.vault = {ItemId.DART: 5, ItemId.STEEL: 150}
     p = open_station(world, pid, 0)
-    assert p.tabs[0] == "Vault" and p.corner == f"{5 * 15 + 150 * 98:,}/20,000 kg"
+    assert p.tabs[0] == "Vault" and p.corner == f"{5 * 15 + 150 * 98:,}/50,000 kg"
     press = lambda k, text, n=1: [key(world, pid, PanelId.STATION, k, row_of(world, pid, text)) for _ in range(n)][-1]
     press(PanelKey.ADD, "Torpedo", 2)
     press(PanelKey.SUB, "Dart", 5)
     p = press(PanelKey.ENTER, "Dart")
     assert p.note == "Moved 7 items." and me.vault == {ItemId.STEEL: 150, ItemId.TORPEDO: 2} and s.cargo == {ItemId.DART: 5}
     # full: no more goes in than there is room for
-    me.vault = {ItemId.STEEL: 204}                    # 19,992 kg
+    me.vault = {ItemId.STEEL: 510, ItemId.DART: 1}    # 49,995 kg
     press(PanelKey.ADD, "Dart", 5)
     assert press(PanelKey.ENTER, "Dart").note == "!Moved 0: the vault is full."
     # more in it than it holds (from before it was one vault): it only comes out
-    me.vault = {ItemId.STEEL: 400}
+    me.vault = {ItemId.STEEL: 600}
     press(PanelKey.SUB, "Steel", 3)
     press(PanelKey.ENTER, "Steel")
-    assert me.vault == {ItemId.STEEL: 397} and s.cargo[ItemId.STEEL] == 3
+    assert me.vault == {ItemId.STEEL: 597} and s.cargo[ItemId.STEEL] == 3
     # a member has none there
     bob, sb = pilot(world, "Bob")
     out_in_space(world, sb)
@@ -857,6 +857,12 @@ def test_one_vault_at_every_waypoint_and_base_of_ones_own(world, clock):
     world.players[cy].vault = {ItemId.DART: 9}
     open_station(world, cy, 2)
     assert any(r.cells == "Dart|0|9|" for r in PN._rows(world, cy))
+
+
+def test_a_bare_base_stocks_more_than_a_vault(world, clock):
+    pid, s, st = owned_station(world, clock)
+    holds = SN.stock_capacity(world, st) - SN.STOCK_BASE_KG
+    assert SN.STOCK_BASE_KG == 75_000 > PN.VAULT_KG and holds >= 0
 
 
 def test_what_was_stored_at_each_station_is_in_the_vault(tmp_path):

@@ -121,7 +121,7 @@ SCAN_FLAGS = {"head": P.PANEL_ROW_HEAD, "ok": 0, "warn": P.PANEL_ROW_WARN, "lost
 WINDOW = 10                  # rows sent at a time (what the calculator shows)
 GIVE_STEP = 1_000            # cr a press when giving credits to a station
 STEEL_STEP = 10              # plates a press, into a station's inventory or out of it
-VAULT_KG = 20_000            # what a pilot's vault holds (two cargo holds)
+VAULT_KG = 50_000            # what a pilot's vault holds
 KEEP_STEP = 5                # rounds a press on the supply list (one, of those of 100 cr and more)
 
 HEAD, DIM, GOOD, WARN, TEXT = (P.PANEL_ROW_HEAD, P.PANEL_ROW_DIM, P.PANEL_ROW_GOOD,

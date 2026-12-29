@@ -482,7 +482,7 @@ makes no charge: the sides it leaves are bare until their emitters refill them.
   row, [+]/[−] amounts, [enter] does it, [del] empties or removes). At a
   Waypoint: **Buy | Sell | Vault | Refit**. Buy and Sell are carts: [+]/[−]
   fill them and nothing changes hands until [enter], so the fifth torpedo
-  you did not want costs nothing. **Vault** keeps up to 20 t of items
+  you did not want costs nothing. **Vault** keeps up to 50 t of items
   ([+] into it, [−] back aboard, [enter] moves them): each pilot has one, the same at
   every Waypoint and every station of their own, and it is not lost with a ship or a station. **Refit** opens the shipyard.
 - Waypoints sell supplies into the cargo hold, listed by category: **ship
@@ -806,7 +806,7 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
   evenly over the kinds of round on its buy list (whatever is left buys one more of
   each in turn; a **supply discount** row, for the owner: a diplomacy point takes
   15 % off, three times at most (45 %), for good and at every station they own,
-  now or later), into the stock: 20 t, plus what its cargo-hold modules
+  now or later), into the stock: 75 t, plus what its cargo-hold modules
   carry. The owner takes from it free; members pay
   for it, into the pool.
 - **The supply list** (the owner's, in the supply orders): each kind of round is on Buy,

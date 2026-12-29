@@ -135,7 +135,7 @@ BUYBACK = 0.9                 # what a supply run sells stock for: this x what i
 HOLD, BUY, SELL = 0, 1, 2
 ORDER_NAMES = ("Hold", "Buy", "Sell")
 KEEP_MOST = 9999              # the most a buy order can ask for (0: no limit)
-STOCK_BASE_KG = 20_000        # what the stock holds without cargo-hold modules
+STOCK_BASE_KG = 75_000        # what the stock holds without cargo-hold modules
 # moving it
 MOVE_SHARE = 0.1              # of what it has cost (Station.worth), from its pool and stores
 MOVE_S = 1800                 # s until it works again at the new place (real time)
