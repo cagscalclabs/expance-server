@@ -174,7 +174,7 @@ class Action(IntEnum):
     INTERPOSE = 16       # the QI Drive: jump to the course that is set (1.27)
     MULTI_TARGET = 17    # one lock at a time, or as many as the sensors keep (1.32)
     SHIELDS_EQUAL = 18   # share the shields' charge equally between the facets (1.33)
-    SHIELDS_HIT = 19     # ... or send it to those under attack
+    SHIELDS_FACE = 19    # ... or keep it on those that face the locked ships, until 18
 
 
 class System(IntEnum):
@@ -277,7 +277,7 @@ class WarpDrop(IntEnum):
     AUTOPILOT = 3
     RIM = 4
     GRAVITY = 5          # a gravity well collapsed the bubble
-    HEAT = 6             # out at a safe distance from a star's heat
+    HEAT = 6             # (no longer sent: a star's heat does not end warp)
 
 
 class CreditReason(IntEnum):
@@ -1948,7 +1948,8 @@ class UiKey(IntEnum):
 
 
 class UiMask(IntEnum):
-    """Bitmask in MSG_UI: which keys the client may send back."""
+    """Bitmask in MSG_UI (a byte, full: STAT and ALPHA have no bit): which keys
+    the client may send back."""
     SELECT = 0x01
     TAB    = 0x02
     ADD    = 0x04
@@ -1957,7 +1958,6 @@ class UiMask(IntEnum):
     DEL    = 0x20
     SECOND = 0x40
     TYPE   = 0x80
-    ALPHA  = 0x100   # UiKey.ALPHA: QTEL pacify / trade request
 
 
 UI_F_SEL   = 0x01   # UI flags: jump to row `sel`

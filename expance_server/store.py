@@ -22,7 +22,8 @@ had the daily pay), "reach": int (the furthest ring they have docked in: advance
 "peak": [tech level, unix time] (their strongest ship of late: fairplay.py),
 "callsign": str (account records),
 "last_pacify_date": "YYYY-MM-DD" (the last day the QTEL hidden pacify was used: transport.py),
-"cloak_backtrace_stacks": {attacker_name_lower: stack_count} (QTEL backtrace hits: transport.py)}.
+"cloak_backtrace_stacks": {attacker_name_lower: stack_count} (QTEL backtrace hits: transport.py),
+"offline": [[section, slot, part id]] (the modules they have switched off: workshop.py)}.
 Pre-1.3 files stored the design itself as the record; those still load
 (with the starting credits).
 """
@@ -109,6 +110,12 @@ class PilotStore:
             return {}
         return {k: min(3, max(1, int(v))) for k, v in raw.items()
                 if isinstance(k, str) and isinstance(v, int)}
+
+    def offline_slots(self, name: str) -> dict[tuple[int, int], int]:
+        """The modules the pilot has switched off: {(section, slot): part}."""
+        raw = self._record(name).get("offline")
+        return {(e[0], e[1]): e[2] for e in raw if isinstance(e, list) and len(e) == 3
+                and all(type(v) is int and 0 <= v <= 0xFF for v in e)} if isinstance(raw, list) else {}
 
     def cargo(self, name: str) -> dict[int, int]:
         """Items in the pilot's hold: {item id: count} (unknown items dropped)."""
@@ -247,7 +254,8 @@ class PilotStore:
             treaties: dict[str, dict] | None = None, daily: str | None = None,
             errands: dict | None = None, reach: int | None = None, known=None, clues=None, wins=None,
             prey=None, peak=None, last_pacify_date: str | None = None,
-            cloak_backtrace_stacks: dict[str, int] | None = None) -> None:
+            cloak_backtrace_stacks: dict[str, int] | None = None,
+            offline_slots: dict[tuple[int, int], int] | None = None) -> None:
         """Save what is given, in one write. `ship`: as put_ship() (False:
         leave it as it is)."""
         rec = dict(self._record(name))
@@ -262,6 +270,8 @@ class PilotStore:
         if cloak_backtrace_stacks is not None:
             rec["cloak_backtrace_stacks"] = {k: min(3, max(1, int(v)))
                                               for k, v in cloak_backtrace_stacks.items() if v > 0}
+        if offline_slots is not None:
+            rec["offline"] = sorted([int(sec), int(slot), int(part)] for (sec, slot), part in offline_slots.items())
         if reach is not None:
             rec["reach"] = int(reach)
         if known is not None:

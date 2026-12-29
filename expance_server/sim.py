@@ -55,7 +55,7 @@ from . import stations as SN
 from . import panel as PN
 from .clock import fticks, ticks
 from .fights import FIGHT_QUIET, Fight
-from .combat import DK_SHIELDED, GENERATOR_SCRAM_HEAT, Damage, HitReport, Hull, section_hit
+from .combat import DK_SHIELDED, GENERATOR_SCRAM_HEAT, HEAT_BASE_DISSIPATION, Damage, HitReport, Hull, section_hit
 from . import physics as PH
 from .galaxy import (FINAL_RING, HEAT_CLEAR, HOME, LS, SECTOR_HALF, SECTOR_M, STAR_NAMES, VOID, Galaxy, SBody,
                      SectorInfo, ring_of)
@@ -187,6 +187,7 @@ WELL_EXIT = 0.25                  # dropped out at a well: slowed to stop in thi
 AP_SURFACE = 0.5                  # the autopilot can always stop in this share of the way to a surface
 HEAT_FLUX_K = 6.0                 # heat/s per squared decade of starlight over physics.HEAT_SAFE_FLUX
 HEAT_WARN_GAP = ticks(10)         # between starlight warnings
+AP_HEAT_DOSE = 80.0               # the autopilot goes round a star's heat if crossing it could heat a bare hull this much
 TIDAL_K = 2.0                     # structure/s per multiple of physics.TIDAL_SAFE over it
 TIDAL_LENGTH = 200.0              # m: the longest ship the autopilot keeps clear of tides
 AP_TIDE_CLEAR = 1.5               # x where tides start on it: the autopilot's black-hole stop
@@ -510,7 +511,9 @@ class Ship:
     # facet, covering the hits nearest its axis (see facet_for); `shield`
     # is their total
     facets: dict[int, float] = field(default_factory=dict)
-    facet_hit: dict[int, int] = field(default_factory=dict)   # facet -> tick a shot last hit it
+    over_warned: int = -10_000     # tick of its last overcharge warning
+    shield_face: bool = False      # the charge follows the locked ships (shields.step) ...
+    facing: dict[int, int] = field(default_factory=dict)      # ... each one's id -> the facet facing it
     shield_cd: int = 0
     levels: list[int] = field(default_factory=lambda: [LEVEL_MAX] * NSYS)
     req: list[float] = field(default_factory=lambda: [0.0] * NSYS)   # PU/s asked
@@ -553,6 +556,7 @@ class Ship:
     heat_warned: int = -10_000      # tick of its last starlight warning
     heat_src: str = ""              # the star heating its hull lately, and when
     heat_at: int = -10_000
+    lit_at: int = -10_000           # tick a star's light was last too strong for it (HUD: Overheat)
     in_field: int = -1              # the asteroid field core it is in
     dock_req: int | None = None    # [y=] in range while too fast: dock once slow
     berth: int = 0                 # docked at a player station: its id (docked: its chart index)
@@ -953,7 +957,9 @@ class PlayerState:
     fight: Fight | None = None          # the engagement under way (see fights.py)
     practice: Practice | None = None    # a practice drone booked or flying
     jobs: list = field(default_factory=list)     # the workshop's queue, current first (workshop.py)
-    offline_slots: set = field(default_factory=set)  # (section, slot) pairs the pilot set offline
+    # what the pilot set offline (saved): (section, slot) -> the part it was, so
+    # another part fitted there later is not off too
+    offline_slots: dict[tuple[int, int], int] = field(default_factory=dict)
     kept: tuple = ()                    # improved modules off the ship (ships.Kept)
     away_work: list[str] = field(default_factory=list)   # done while signed off (told at launch)
     # repairs paid for but not yet done, per (section, slot): a plate is never
@@ -1304,14 +1310,34 @@ class Sim:
         self._pulls[key] = (self.ticks, a)
         return a
 
-    def well_at(self, sx: int, sy: int, pos: V.Vec) -> int | None:
-        """The body whose gravity well `pos` is in (the strongest pull), if any."""
+    def warp_edges(self, s: Ship) -> tuple[float, ...]:
+        """How close to each body s's drive can hold a warp bubble: the
+        stronger its working warp engines, the deeper in the well."""
+        return self.galaxy.sector(s.sx, s.sy).warp_edges(PH.warp_pull(self.warp_rating(s)))
+
+    def _pass_radius(self, s: Ship, info: SectorInfo, i: int, edge: float) -> float:
+        """How far out the autopilot passes body i: at the edge s can warp to,
+        or round a star's heat if crossing it there would burn the hull."""
+        b = info.bodies[i]
+        edge = max(edge, min(info.wells[i], b.radius * AP_GOAL_CLEAR))    # (never skimming a small one)
+        if info.safe[i] <= edge or b.lum <= 0:
+            return edge
+        n = self.warp_rating(s)
+        v = 2.0 ** n * C if n >= WARP_MIN else max(1.0, self.sublight_cap(s))
+        rate = HEAT_FLUX_K * PH.exposure(PH.flux(b.lum, edge)) ** 2 - HEAT_BASE_DISSIPATION
+        return info.safe[i] if rate * 2.0 * info.safe[i] / v > AP_HEAT_DOSE else edge
+
+    def well_at(self, sx: int, sy: int, pos: V.Vec,
+                edges: tuple[float, ...] | None = None) -> int | None:
+        """The body whose gravity well `pos` is in (the strongest pull), if
+        any; within `edges` (warp_edges) instead of the wells if given."""
         info = self.galaxy.sector(sx, sy)
+        edges = info.wells if edges is None else edges
         where = self.where(sx, sy)
         best, pull = None, 0.0
         for i in info.massive:
             r = V.dist(pos, where[i])
-            if r < info.wells[i]:
+            if r < edges[i]:
                 g = PH.pull(info.bodies[i].mass, r)
                 if g > pull:
                     best, pull = i, g
@@ -1361,14 +1387,16 @@ class Sim:
         if G2 <= 0:
             return goal
         best, rounding = None, 0.0
+        edges = info.safe if sublight else self.warp_edges(s)
         for i in info.massive:
             b = info.bodies[i]
+            out = edges[i] if sublight else self._pass_radius(s, info, i, edges[i])
             c = V.sub(where[i], s.pos)                   # the body, from the ship
             to_goal = V.dist(goal, c)
-            passing = V.length(c) > info.safe[i] and to_goal > info.safe[i] and (
+            passing = V.length(c) > out and to_goal > out and (
                 not sublight or i in info.hot or i in info.holes)
             if passing:
-                keep = info.safe[i]                      # passing by: around its well (or heat)
+                keep = out                               # passing by: as close as it can warp
             else:
                 # in it, or going there: its surface. The body it is going to is
                 # in the way too when the arrival point is on its far side
@@ -1548,6 +1576,7 @@ class Sim:
             x = PH.exposure(PH.flux(info.bodies[i].lum, r))
             if x <= 0:
                 continue
+            s.lit_at = self.ticks
             heat = HEAT_FLUX_K * x * x * self.dt
             body = s.frame.to_body(V.mul(d, 1.0 / r))
             facet = s.facet_for(body) if s.shield > 0 else None
@@ -1651,8 +1680,8 @@ class Sim:
     def star_stop(self, b: SBody) -> float:
         """How close the autopilot takes a ship to a star (or a black hole),
         where it is safe to idle: AP_STAR_STOP radii, or further out where
-        the pull is STAR_STOP_G, past the reach of its heat (where warp drops
-        out: SectorInfo.safe) and of its tides."""
+        the pull is STAR_STOP_G, past the reach of its heat and of
+        its tides (SectorInfo.safe)."""
         hot = PH.hot_radius(b.lum) * HEAT_CLEAR if b.lum > 0 else 0.0
         tide = (2.0 * PH.G * b.mass * TIDAL_LENGTH / PH.TIDAL_SAFE) ** (1 / 3) * AP_TIDE_CLEAR \
             if b.kind == BodyKind.BLACK_HOLE else 0.0
@@ -2031,7 +2060,8 @@ class Sim:
                    errands: dict | None = None, reach: int = 0, known=(), clues=(), wins=None,
                    prey: dict[str, dict] | None = None, peak: tuple[float, float] = (0.0, 0.0),
                    last_pacify_date: str = "",
-                   cloak_backtrace_stacks: dict[str, int] | None = None) -> int:
+                   cloak_backtrace_stacks: dict[str, int] | None = None,
+                   offline_slots: dict[tuple[int, int], int] | None = None) -> int:
         """Register a player (in the shipyard, no ship in space yet)."""
         pid = self._alloc_id()
         self.players[pid] = PlayerState(name, credits)
@@ -2060,6 +2090,7 @@ class Sim:
         self.players[pid].treaties = {k: dict(v) for k, v in (treaties or {}).items()}
         self.players[pid].last_pacify_date = last_pacify_date
         self.players[pid].cloak_backtrace_stacks = dict(cloak_backtrace_stacks or {})
+        self.players[pid].offline_slots = dict(offline_slots or {})
         return pid
 
     def errands_saved(self, pid: int) -> dict:
@@ -2247,7 +2278,7 @@ class Sim:
             "modules": [[m.section, m.slot, m.hp] for m in h.modules],
             "mags": [w.mag for w in weapons],
             "munitions": [w.munition for w in weapons],
-            "shield": shield,
+            "shield": min(shield, h.stats.shields),
             "capacitor": cap,
             "gas": GA.saved(s),
         }
@@ -2671,8 +2702,8 @@ class Sim:
             self.send(s.id, P.Msg(Channel.SYSTEM, f"Mode {COMBAT_MODES[s.combat_mode]}."))
         elif action == Action.MULTI_TARGET:
             self._toggle_multi(s)
-        elif action in (Action.SHIELDS_EQUAL, Action.SHIELDS_HIT):
-            SD.order(self, s, action == Action.SHIELDS_HIT)
+        elif action in (Action.SHIELDS_EQUAL, Action.SHIELDS_FACE):
+            SD.order(self, s, action == Action.SHIELDS_FACE)
         elif action == Action.TOGGLE_CAMERA:
             s.third_person = not s.third_person
         elif action == Action.ALL_STOP and s.course is not None and s.course.follow:
@@ -3031,10 +3062,11 @@ class Sim:
             return refuse("Warp drive offline or unpowered.")
         if self.ticks - s.last_fire < WARP_FIRE_LOCK:
             return refuse("Weapons hot: cannot warp yet.")
-        well = self.well_at(s.sx, s.sy, s.pos)
+        edges = self.warp_edges(s)
+        well = self.well_at(s.sx, s.sy, s.pos, edges)
         if well is not None:
             info = self.galaxy.sector(s.sx, s.sy)
-            out = info.wells[well] - V.dist(s.pos, self.body_pos(info, well))
+            out = edges[well] - V.dist(s.pos, self.body_pos(info, well))
             return refuse(f"Gravity well: {body_name(info, well)} holds the warp field. "
                           f"Clear it first ({_km(out)} km out).")
         self._leave_orbit(s)
@@ -3045,32 +3077,28 @@ class Sim:
         self.send(s.id, P.Event(EventKind.WARP_ENGAGED, int(round(self._warp_now(s) * 10)), 0))
         return True
 
-    def _well_drop(self, s: Ship, was: V.Vec, cut: tuple[float, int]) -> None:
-        """Out of warp at body cut[1]'s drop-out sphere (SectorInfo.safe):
-        the edge of its gravity well, or (a star) the edge of its heat,
-        slowed so it can stop well before the body (the pilot's throttle
+    def _well_drop(self, s: Ship, was: V.Vec, cut: tuple[float, int], edge_r: float) -> None:
+        """Out of warp at `edge_r` from body cut[1], as deep in its gravity
+        well as the drive holds the bubble (warp_edges), slowed so it can stop well before the body (the pilot's throttle
         to zero; an autopilot carries on at sublight)."""
         t, i = cut
         info = self.galaxy.sector(s.sx, s.sy)
-        heat = info.safe[i] > info.wells[i]
         # at the edge: just inside a well (so it stays out of warp there)
         edge = V.add(was, V.mul(V.sub(s.pos, was), t))
         c = self.body_pos(info, i)
-        r = info.safe[i] if heat else info.wells[i] - 1.0
+        r = edge_r - 1.0
         s.pos = V.add(c, V.mul(V.norm(V.sub(edge, c)), r))
         down = r - info.bodies[i].radius
         safe = min(self.sublight_cap(s), SPEED_K * max(0.0, down) * WELL_EXIT)
         v = V.length(s.vel)
         if v > safe:
             s.vel = V.mul(s.vel, safe / v)
-        self._drop_warp(s, WarpDrop.HEAT if heat else WarpDrop.GRAVITY)
+        self._drop_warp(s, WarpDrop.GRAVITY)
         if s.course is None:
             s.set_speed = 0.0
         if s.is_player:
             self.send(s.id, P.Msg(Channel.SYSTEM,
-                                  f"Starlight: out of warp clear of {body_name(info, i)}'s heat."
-                                  if heat else f"Gravity well: out of warp near "
-                                               f"{body_name(info, i)}."))
+                                  f"Gravity well: out of warp near {body_name(info, i)}."))
 
     def _drop_warp(self, s: Ship, reason: int) -> None:
         """Out of warp: the bubble's speed goes with it. The ship keeps its
@@ -3429,10 +3457,11 @@ class Sim:
         req[System.ENGINES] = drive * frac if s.kind != STARBASE else \
             SN.HOLD_DRAW * len(h.working(PartId.FUSION_DRIVE))        # (holding it against a pull)
         fmax = s.facet_max()
+        most = SD.limits(s, fmax)
         emitters = [m for pid in SHIELDS for m in h.by_part.get(pid, ()) if m.online]
         # an emitter draws in full while its facet charges, else just holds it
         req[System.SHIELDS] = sum(m.tech.draw * (1.0 if s.facets.get(m.section, 0.0)
-                                                 < fmax.get(m.section, 0.0) else SHIELD_HOLD)
+                                                 < most.get(m.section, 0.0) else SHIELD_HOLD)
                                   for m in emitters) * lv[System.SHIELDS]
         if s.cloaked:                             # its field, off the shields' share
             req[System.SHIELDS] += CL.draw(s)
@@ -3496,9 +3525,9 @@ class Sim:
             for m in emitters:
                 sec = m.section
                 if sec in fmax:
-                    s.facets[sec] = min(fmax[sec], s.facets.get(sec, 0.0) + m.tech.recharge * s.ward * k)
-        s.facets = {} if s.blackout else {sec: min(v, fmax[sec])
-                                           for sec, v in s.facets.items() if sec in fmax}
+                    have = s.facets.get(sec, 0.0)
+                    s.facets[sec] = max(have, min(most[sec], have + m.tech.recharge * s.ward * k))
+        s.facets = {} if s.blackout else {sec: v for sec, v in SD.held(s, fmax).items() if sec in s.facets}
 
         s.reach_gain = self._reach_gain(s)
         RP.step(self, s)
@@ -3613,7 +3642,7 @@ class Sim:
             flags |= StatusFlags.COURSE
         if s.third_person or s.watch:
             flags |= StatusFlags.THIRD_PERSON
-        if any(sec.overheated for sec in h.sections):
+        if any(sec.overheated for sec in h.sections) or self.ticks - o.lit_at <= 1:
             flags |= StatusFlags.OVERHEAT
         if o.ratio < 0.999:
             flags |= StatusFlags.BROWNOUT
@@ -3687,7 +3716,7 @@ class Sim:
         for ax in A.SECTION_AXES:
             f = s.facet_for(ax, fmax)
             k = s.facets.get(f, 0.0) / pools[f] if f in pools else 0.0
-            out.append(max(0, min(100, math.ceil(100.0 * k - 1e-6))))
+            out.append(max(0, min(200, math.ceil(100.0 * k - 1e-6))))
         return tuple(out)
 
     @staticmethod
@@ -4312,9 +4341,13 @@ class Sim:
         info = self.galaxy.sector(s.sx, s.sy)
         if info.massive:
             if s.warp:                                    # a gravity well collapses the bubble
-                cut = self._first_sphere(s.sx, s.sy, was, s.pos, info.safe)
+                edges = self.warp_edges(s)
+                cut = self._first_sphere(s.sx, s.sy, was, s.pos, edges)
                 if cut is not None:
-                    self._well_drop(s, was, cut)
+                    self._well_drop(s, was, cut, edges[cut[1]])
+                elif (i := self.well_at(s.sx, s.sy, s.pos, edges)) is not None:
+                    # already too deep: the drive was hit, or the body came to the ship
+                    self._well_drop(s, s.pos, (0.0, i), V.dist(s.pos, self.body_pos(info, i)) + 1.0)
             else:                                         # into a planet or a star?
                 cut = self._first_sphere(s.sx, s.sy, was, s.pos, info.radii)
                 if cut is not None:
@@ -4544,14 +4577,12 @@ class Sim:
         if t is None:
             return []
         return [w for w in s.weapons if s.hull.modules[w.module_index].online
-                and not self._slot_offline(s, w)
                 and A.can_engage(self, s, w, t)]
 
     def bearing_any(self, s: Ship) -> list[Weapon]:
         """The weapons that bear on a ship s has locked."""
         locks = self.locks(s)
         return [w for w in s.weapons if s.hull.modules[w.module_index].online
-                and not self._slot_offline(s, w)
                 and any(A.can_engage(self, s, w, t) for t in locks)]
 
     def _select_bearing(self, s: Ship) -> None:
@@ -4595,7 +4626,10 @@ class Sim:
             if s.destroyed_ticks == 0:
                 self._respawn(s)
             return
+        if (st := self.players.get(s.id)) is not None:
+            WS.switch(s, st)
         self._step_power(s)
+        SD.step(self, s)
         if self.every(ticks(1)):
             GA.step(self, s)
             EL.step(self, s)
@@ -4646,7 +4680,7 @@ class Sim:
             group = s.weapons[s.weapon_sel % len(s.weapons)].part
             aimed = False
             for w in s.weapons:
-                if w.part != group or not A.has_target(self, s, w) or self._slot_offline(s, w):
+                if w.part != group or not A.has_target(self, s, w) or s.hull.modules[w.module_index].off:
                     continue    # a mount with nothing in its arc holds its fire
                 aimed = True
                 if self._fire(s, w) and group in LAUNCHERS:
@@ -4675,7 +4709,7 @@ class Sim:
         n = 0
         for w in s.weapons:
             m = s.hull.modules[w.module_index]
-            if not m.online or self._slot_offline(s, w) or not any(A.can_engage(self, s, w, t) for t in locks):
+            if not m.online or not any(A.can_engage(self, s, w, t) for t in locks):
                 continue
             if w.tech.energy_weapon:
                 w.salvo = w.tech.bank
@@ -5111,11 +5145,6 @@ class Sim:
                 self._spawn_training(s)
 
     # ---- weapons
-    def _slot_offline(self, s: Ship, w: Weapon) -> bool:
-        """True if the pilot has manually set this weapon's slot offline."""
-        st = self.players.get(s.id)
-        return st is not None and (w.section, w.slot) in st.offline_slots
-
     def _weapon_ready(self, s: Ship, w: Weapon) -> bool:
         m = s.hull.modules[w.module_index]
         return (w.cooldown <= 0 and m.online and s.eff(System.WEAPONS) > 0.05
@@ -5773,8 +5802,6 @@ class Sim:
         if target.boss is not None and total > 0 and attacker in self.players:
             target.fought.add(self.players[attacker].name.lower())
         facet = target.facet_for(body)
-        if facet is not None and attacker != target.id and total > 0:
-            target.facet_hit[facet] = self.ticks
         charge = target.facets.get(facet, 0.0) if facet is not None else 0.0
         if charge > 0 and total > 0:
             soak = min(charge, total * (1.0 - pierce))

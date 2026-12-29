@@ -45,7 +45,7 @@ log = logging.getLogger("expance.session")
 # callsigns nobody can have: who the server and the Time-shifters speak as
 RESERVED_NAMES = {x.upper() for x in (CMD.SERVER_NAME, EG.SHIFTER, EG.SHIFTERS, *(k.name for k in FL.CLASSES))}
 
-IDLE_TIMEOUT = 10.0          # seconds without a complete frame before drop
+IDLE_TIMEOUT = 30.0          # seconds without a complete frame before drop
 HANDSHAKE_TIMEOUT = 10.0     # seconds from connect to a successful HELLO
 MAX_PENDING = 32             # connections allowed to sit in the handshake
 MAX_LOGINS = 16              # sign-ins waiting for the player's approval ...
@@ -889,6 +889,7 @@ class Session:
                                   prey=st.prey, peak=st.peak,
                                   last_pacify_date=st.last_pacify_date,
                                   cloak_backtrace_stacks=st.cloak_backtrace_stacks,
+                                  offline_slots=st.offline_slots,
                                   # with the workshop's queue: what a job took and the
                                   # job itself must never be saved one without the other
                                   ship=(sim.ship_state(self.pid, leaving=False)
@@ -1157,7 +1158,8 @@ class GameServer:
                                    self.store.prey(session.key),
                                    self.store.peak(session.key),
                                    self.store.last_pacify_date(session.key),
-                                   self.store.cloak_backtrace_stacks(session.key))
+                                   self.store.cloak_backtrace_stacks(session.key),
+                                   self.store.offline_slots(session.key))
 
     def leave(self, session: Session) -> None:
         if session.pid is not None:

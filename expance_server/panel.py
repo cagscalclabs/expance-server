@@ -79,6 +79,7 @@ _UI_TO_PANEL = {
     (UiClass.CARGO, UiSub.MISSIONS):PanelId.MISSIONS,
     (UiClass.CARGO, UiSub.PDA):     PanelId.PDA,
     (UiClass.SENSORS, UiSub.SCAN):  PanelId.INTEL,
+    (UiClass.TRANSPORT, 0):         PanelId.TRANSPORT,      # (what the calculator sends)
     (UiClass.TRANSPORT, 1):         PanelId.TRANSPORT,
 }
 
@@ -87,7 +88,7 @@ _KEYMASK = {
                            UiMask.ENTER | UiMask.DEL | UiMask.SECOND | UiMask.TYPE),
     UiClass.CARGO:     int(UiMask.SELECT | UiMask.TAB | UiMask.ENTER | UiMask.DEL | UiMask.SECOND),
     UiClass.SENSORS:   int(UiMask.SELECT | UiMask.SECOND),
-    UiClass.TRANSPORT: int(UiMask.SELECT | UiMask.SECOND | UiMask.ALPHA),
+    UiClass.TRANSPORT: int(UiMask.SELECT | UiMask.SECOND),
 }
 
 
@@ -240,8 +241,12 @@ def op(sim, pid: int, msg: P.PanelOp | P.UiAck) -> P.Ui | None:
     if key == PanelKey.OPEN:
         if panel_id == PanelId.TRANSPORT:
             from .ships import PartId as _PId
+            if ui.panel != panel_id:                     # (a refusal shows on its own page)
+                ui.panel, ui.sel, ui.page = panel_id, 0, ()
             if not s.hull.working(_PId.QTEL):
-                return build(sim, pid, "!No quantum teleporter installed.")
+                off = any(m.off for m in s.hull.by_part.get(_PId.QTEL, ()))
+                return build(sim, pid, "!The quantum teleporter is switched off." if off
+                             else "!No quantum teleporter installed.")
             if bool(s.facets):
                 return build(sim, pid, "!Lower your shields to use the transporter.")
         if panel_id not in (PanelId.STATION, PanelId.CARGO, PanelId.SPACE,
@@ -379,7 +384,7 @@ def build(sim, pid: int, note: str = "", flags: int = 0) -> P.Ui:
         from .ships import PartId as _PId
         mods = s.hull.working(_PId.QTEL)
         tech = mods[0].tech if mods else None
-        rng_km = f"{tech.range_m / 1000:.0f} km" if tech else "—"
+        rng_km = f"{tech.range_m / 1000:.0f} km" if tech else "-"
         pool_str = f"pool {s.active_intrusion['pool']}" if s.active_intrusion else "ready"
         corner, info = rng_km, pool_str
     else:

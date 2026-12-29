@@ -241,8 +241,9 @@ def test_warp_drops_out_at_a_gravity_well():
     sim, pid, s = sol()
     info, earth = idx(sim, "Earth")
     e = sim.body_pos(info, earth)
-    well = info.wells[earth]
-    assert well == pytest.approx(math.sqrt(PH.G * 5.972e24 / PH.WARP_G_MAX), rel=1e-6)
+    well = sim.warp_edges(s)[earth]
+    pull = PH.warp_pull(sim.warp_rating(s))
+    assert well == pytest.approx(math.sqrt(PH.G * 5.972e24 / pull), rel=1e-6)
     place(s, V.add(e, (well * 3, 0.0, 0.0)), fwd=(-1.0, 0.0, 0.0))     # outside, facing in
     sim.action(pid, Action.WARP)
     assert s.warp
@@ -280,7 +281,7 @@ def test_the_autopilot_stops_by_a_star_where_it_is_safe_to_idle():
     info, sun = idx(sim, "Sun")
     b = info.bodies[sun]
     stop = sim.star_stop(b)
-    assert stop == pytest.approx(info.safe[sun])               # where warp drops out, too
+    assert stop == pytest.approx(info.safe[sun])
     assert stop > info.wells[sun]                              # outside the well: warp away
     assert PH.exposure(PH.flux(b.lum, stop)) == 0.0            # no heat
     assert PH.pull(b.mass, stop) < S.STAR_STOP_G
@@ -305,24 +306,76 @@ def test_the_autopilot_to_the_sun_arrives_cool():
     assert max(x.heat for x in s.hull.sections) == 0.0 and not s.destroyed
 
 
-def test_warping_at_the_sun_drops_out_clear_of_its_heat():
+def test_warping_at_the_sun_goes_through_its_heat_to_the_well_with_a_warning():
     sim, pid, s = sol()
     info, sun = idx(sim, "Sun")
     place(s, (info.safe[sun] * 1.02, 0.0, 0.0), fwd=(-1.0, 0.0, 0.0))
-    s.warp_set = 1.0
     sim.action(pid, Action.WARP)
+    s.warp_set = 2.0
     assert s.warp
-    drops = []
-    for _ in range(ticks(30)):
+    got, hud = [], False
+    for _ in range(ticks(120)):
         sim.step()
-        drops += [m for m in sim.drain(pid) if isinstance(m, P.Event)
-                  and m.kind == EventKind.WARP_DROPPED]
-        if drops:
+        got += sim.drain(pid)
+        hud |= bool(sim.status_msg(pid).flags & P.StatusFlags.OVERHEAT)
+        if not s.warp:
             break
-    assert drops and drops[0].a == P.WarpDrop.HEAT
-    assert V.length(s.pos) == pytest.approx(info.safe[sun], rel=1e-3)
-    run(sim, ticks(10))
-    assert max(x.heat for x in s.hull.sections) == 0.0
+    drops = [m for m in got if isinstance(m, P.Event) and m.kind == EventKind.WARP_DROPPED]
+    assert [m.a for m in drops] == [P.WarpDrop.GRAVITY]        # once, not at the heat's edge
+    assert any(t.startswith("Heat: Sun") for t in texts(got))
+    assert hud
+    assert V.length(s.pos) == pytest.approx(sim.warp_edges(s)[sun], rel=1e-3) and not s.destroyed
+
+
+def rated(monkeypatch, sim, factor):
+    monkeypatch.setattr(sim, "warp_rating", lambda s: factor)
+
+
+def test_a_stronger_drive_warps_deeper_into_a_well_both_ways(monkeypatch):
+    sim, pid, s = sol()
+    info, sun = idx(sim, "Sun")
+    depth = []
+    for factor in (1.0, 2.0, 4.0, 10.0):
+        rated(monkeypatch, sim, factor)
+        edge = sim.warp_edges(s)[sun]
+        depth.append(edge)
+        for at, able in ((edge * 0.99, False), (edge * 1.01, True)):
+            place(s, (at, 0.0, 0.0), fwd=(1.0, 0.0, 0.0))
+            s.warp = False
+            assert sim._engage_warp(s) is able
+    assert depth[0] == depth[1] == pytest.approx(info.wells[sun])       # never worse than the well
+    assert depth[1] > 52 * LS > depth[2] > depth[3]
+
+
+def test_a_drive_hit_deep_in_a_well_loses_the_bubble_there(monkeypatch):
+    sim, pid, s = sol()
+    info, sun = idx(sim, "Sun")
+    rated(monkeypatch, sim, 10.0)
+    place(s, (50 * LS, 0.0, 0.0), fwd=(1.0, 0.0, 0.0))
+    sim.action(pid, Action.WARP)
+    sim.step()
+    assert s.warp
+    rated(monkeypatch, sim, 2.0)
+    sim.step()
+    assert not s.warp and s.dropped == P.WarpDrop.GRAVITY
+    assert 50 * LS <= V.length(s.pos) < 52 * LS
+
+
+def test_the_autopilot_passes_the_sun_by_its_well_but_a_giant_by_its_heat(monkeypatch):
+    sim, pid, s = sol()
+    info, sun = idx(sim, "Sun")
+    for factor in (2.0, 3.0, 4.0, 7.0, 10.0, 16.0):
+        rated(monkeypatch, sim, factor)
+        edge = sim.warp_edges(s)[sun]
+        assert sim._pass_radius(s, info, sun, edge) == edge
+    giant = dataclasses.replace(info.bodies[sun], mass=10 * PH.M_SUN,
+                                lum=PH.star_luminosity(10 * PH.M_SUN))
+    big = dataclasses.replace(info, bodies=(giant, *info.bodies[1:]))
+    rated(monkeypatch, sim, 4.0)
+    assert sim._pass_radius(s, big, sun, big.warp_edges(PH.warp_pull(4.0))[sun]) == big.safe[sun]
+    rated(monkeypatch, sim, 0.0)              # no warp: slow, but a hull sheds the Sun's heat at its well
+    assert sim._pass_radius(s, info, sun, info.wells[sun]) == info.wells[sun]
+    assert sim._pass_radius(s, big, sun, big.wells[sun]) == big.safe[sun]
 
 
 # ------------------------------------------------------------ 4. starlight

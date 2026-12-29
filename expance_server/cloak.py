@@ -71,6 +71,7 @@ def problem(s: Ship) -> str:
     m = device(s)
     if m is None:
         return "Cloak: no working device." if not s.hull.by_part.get(PartId.CLOAK) else \
+            "Cloak: the device is switched off." if any(m.off for m in s.hull.by_part[PartId.CLOAK]) else \
             "Cloak: the device is too damaged."
     if s.docked is not None:
         return "Cloak: not while docked."

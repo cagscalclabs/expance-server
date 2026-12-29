@@ -115,6 +115,7 @@ class Module:
     charge: float = 0.0        # electric, gathered
     scrambled: float = 0.0     # s it is still offline ...
     guard: float = 0.0         # ... and then holds whatever comes
+    off: bool = False          # switched off by the pilot (workshop.SWITCHABLE)
 
     @property
     def alive(self) -> bool:
@@ -122,7 +123,7 @@ class Module:
 
     @property
     def online(self) -> bool:
-        return self.hp > 0 and self.scrambled <= 0
+        return self.hp > 0 and self.scrambled <= 0 and not self.off
 
     @property
     def holds(self) -> float:
@@ -270,7 +271,7 @@ class Hull:
     def surge(self, s: int, amount: float, rep: HitReport, spread: float = CHARGE_SPREAD) -> None:
         """Electric charge into the modules of section s: all of it into one, `spread`
         of it into each of the others."""
-        mods = [m for m in self.in_section(s) if m.online]
+        mods = [m for m in self.in_section(s) if m.alive and m.scrambled <= 0]    # (switched off or not)
         if amount <= 0 or not mods or self.dead:
             return
         victim = self.rng.choice(mods)

@@ -212,7 +212,7 @@ def rows(t: Ship | None) -> list[tuple[str, str, str]]:
     had = {m.section for m in h.modules if m.part in SHIELDS}
     for sec in range(NSECT):
         x = h.sections[sec]
-        shield = f"shield {round(100 * min(1.0, t.facets.get(sec, 0.0) / most[sec]))}%" if most.get(sec) else \
+        shield = f"shield {round(100 * t.facets.get(sec, 0.0) / most[sec])}%" if most.get(sec) else \
             "shield down" if sec in had else "no shield"
         out.append(("head", f"{SECTION_NAMES[sec].capitalize()}|{shield}|"
                             f"hull {round(100 * max(0.0, x.structure) / x.max_structure)}%", ""))
@@ -237,8 +237,10 @@ def _state(x, m, part: int) -> tuple[str, str]:
         return ("lost", "gone") if k <= 0 else ("warn" if k < 0.5 else "ok", f"{max(1, round(100 * k))}%")
     if not m.alive:
         return "lost", "destroyed"
-    if not m.online:
+    if m.scrambled > 0:
         return "warn", "scrambled"
+    if m.off:
+        return "warn", "switched off"
     if x.overheated:
         return "warn", "overheated"
     return "warn" if m.health < 0.5 else "ok", f"{max(1, round(100 * m.health))}%"

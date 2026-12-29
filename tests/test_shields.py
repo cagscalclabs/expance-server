@@ -1,31 +1,61 @@
-"""Shield orders (protocol 1.33): [(] equalizes the facets, [)] sends charge to those hit."""
+"""Shield orders (protocol 1.33): [(] equalizes the facets, [)] keeps the charge on
+those that face the locked ships."""
 import pytest
 
 from expance_server import protocol as P
 from expance_server import shields as SD
+from expance_server import ships as SH
 from expance_server import sim as S
 from expance_server import vec as V
-from expance_server.combat import Damage
 from expance_server.galaxy import Galaxy
 from expance_server.protocol import Action
 from expance_server.ships import PartId, Section
 
 from tests.test_sim import _facets_design, clear_vex, pilot, texts, undock
 
-FORE, AFT = Section.FORE, Section.AFT
+FORE, AFT, PORT = Section.FORE, Section.AFT, Section.PORT
+EM = PartId.SHIELD
 
 
-def ship(aft=PartId.SHIELD):
+def ship(design=None):
     sim = S.Sim(Galaxy(7470), seed=3)
     clear_vex(sim)
-    pid, s = pilot(sim, _facets_design(PartId.SHIELD, aft))
+    pid, s = pilot(sim, design or _facets_design(EM, EM))
     undock(sim, pid, s)
     sim.drain(pid)
     return sim, pid, s, s.facet_max()
 
 
-def shoot(sim, s, way, amount=5.0):
-    sim.damage(s, V.mul(s.frame.fwd, way), Damage(thermal=amount), 0)
+def all_round():
+    """An emitter in every section."""
+    return SH._d(SH.FrameId.SKIFF, (EM, PartId.LASER), (PartId.ION_DRIVE, EM), (PartId.BRIDGE, EM),
+                 (PartId.FISSION, EM), (EM,), (EM,))
+
+
+def foe(sim, s, *way, lock=True):
+    """A ship 3 km off in body direction `way` (fwd, right, up)."""
+    pid, t = pilot(sim, _facets_design(EM, EM))
+    undock(sim, pid, t)
+    put(s, t, *way)
+    if lock and not s.target:
+        s.target = t.id
+    elif lock:
+        s.multi = True
+        s.extra = [*s.extra, t.id]
+    return t
+
+
+def put(s, t, *way):
+    f = s.frame
+    d = V.norm(V.add(V.add(V.mul(f.fwd, way[0]), V.mul(f.right, way[1])), V.mul(f.up, way[2])))
+    t.sx, t.sy, t.pos = s.sx, s.sy, V.add(s.pos, V.mul(d, 3000.0))
+
+
+def flow(sim, s, seconds):
+    for _ in range(round(seconds / sim.dt)):
+        for x in s.hull.sections:
+            x.heat = 0.0                                     # (cooled, but for the last step)
+        SD.step(sim, s)
 
 
 def test_share_is_equal_up_to_what_each_holds():
@@ -42,52 +72,169 @@ def test_equalize_shares_what_is_left():
     assert texts(sim.drain(pid)) == ["Shields equalized."]
 
 
-def test_charge_goes_to_the_side_under_attack():
+def test_two_targets_two_facets_before_any_hit():
+    sim, pid, s, room = ship(all_round())
+    assert len(room) == 6
+    foe(sim, s, 1, 0, 0)
+    foe(sim, s, 0, -1, 0)
+    s.facets = {k: 0.25 * m for k, m in room.items()}
+    total = s.shield
+    sim.drain(pid)
+    sim.action(pid, Action.SHIELDS_FACE)
+    said = texts(sim.drain(pid))[-1]
+    assert "fore" in said and "port" in said and "aft" not in said
+    flow(sim, s, 3.0)
+    assert s.shield == pytest.approx(total)
+    assert s.facets[FORE] == pytest.approx(s.facets[PORT]) == pytest.approx(total / 2)
+    assert all(s.facets[k] == pytest.approx(0.0) for k in room if k not in (FORE, PORT))
+
+
+def test_with_few_emitters_the_nearest_one_faces_the_target():
+    sim, pid, s, room = ship()                               # (fore and aft only)
+    t = foe(sim, s, 0.3, -1, 0)                              # to port, a little ahead
+    assert SD.facing(sim, s, room) == {FORE}
+    put(s, t, -0.3, -1, 0)
+    assert SD.facing(sim, s, room) == {AFT}
+
+
+def test_it_follows_at_a_limited_rate_and_does_not_flicker():
     sim, pid, s, room = ship()
-    shoot(sim, s, 1.0, room[FORE])                          # the fore facet is gone
-    assert s.facets[FORE] == pytest.approx(0.0)
-    s.facets[AFT] = 0.4 * room[AFT]
-    sim.action(pid, Action.SHIELDS_HIT)
-    assert s.facets == pytest.approx({FORE: 0.4 * room[AFT], AFT: 0.0})
-    assert "fore" in texts(sim.drain(pid))[-1]
+    t = foe(sim, s, 1, 0, 0)
+    s.facets = {k: 0.5 * m for k, m in room.items()}
+    sim.action(pid, Action.SHIELDS_FACE)
+    flow(sim, s, 3.0)
+    assert s.facets == pytest.approx({FORE: room[FORE], AFT: 0.0})      # (half and half: 100 %)
+    put(s, t, -0.02, 1, 0)                                   # barely past the beam: it stays
+    assert SD.facing(sim, s, room) == {FORE}
+    put(s, t, -1, 0, 0)
+    flow(sim, s, sim.dt)
+    assert s.facets[AFT] == pytest.approx(SD.FLOW * sum(room.values()) * sim.dt)
+    flow(sim, s, 3.0)
+    assert s.facets == pytest.approx({FORE: 0.0, AFT: room[AFT]})
 
 
-def test_no_more_is_taken_than_is_needed():
+def test_a_facing_facet_takes_twice_its_capacity_and_heats_its_section():
     sim, pid, s, room = ship()
-    shoot(sim, s, 1.0, 5.0)
-    sim.action(pid, Action.SHIELDS_HIT)
-    assert s.facets == pytest.approx({FORE: room[FORE], AFT: room[AFT] - 5.0})
+    foe(sim, s, 1, 0, 0)
+    s.facets = dict(room)
+    sim.action(pid, Action.SHIELDS_FACE)
+    flow(sim, s, 3.0)
+    assert s.facets == pytest.approx({FORE: 2 * room[FORE], AFT: 0.0})
+    x = s.hull.sections[FORE]
+    assert x.heat == pytest.approx(100 * SD.OVER_HEAT * sim.dt)
+    assert s.hull.sections[AFT].heat == 0.0
+    assert sim.status_msg(pid).shield_sections[FORE] == 200
+    s.facets[FORE] = 1.1 * room[FORE]                        # each % counts
+    x.heat = 0.0
+    SD._heat(sim, s, room)
+    assert x.heat == pytest.approx(10 * SD.OVER_HEAT * sim.dt)
 
 
-def test_a_bare_side_counts_as_hit_and_is_forgotten_in_time():
+def test_it_never_goes_past_twice_nor_heats_at_full():
+    sim, pid, s, room = ship(all_round())
+    foe(sim, s, 1, 0, 0)
+    s.facets = dict(room)
+    sim.action(pid, Action.SHIELDS_FACE)
+    for _ in range(round(3 / sim.dt)):
+        s.hull.sections[FORE].heat = 0.0
+        sim._step_player(s)
+        assert s.facets[FORE] <= 2 * room[FORE] + 1e-6
+    assert s.facets[FORE] == pytest.approx(2 * room[FORE], rel=0.01)
+    sim.action(pid, Action.SHIELDS_EQUAL)
+    assert all(s.facets[k] <= room[k] + 1e-6 for k in room)
+    s.hull.sections[FORE].heat = 0.0
+    sim._step_player(s)
+    assert s.hull.sections[FORE].heat == 0.0
+
+
+def test_without_a_target_the_overcharge_goes():
     sim, pid, s, room = ship()
-    s.facets = {FORE: 0.0, AFT: 0.0}
-    shoot(sim, s, 1.0)
-    s.facets[AFT] = 10.0
-    assert SD.attacked(sim, s) == {FORE}
-    sim.ticks += SD.HIT_MEMORY + 1
-    sim.action(pid, Action.SHIELDS_HIT)
-    assert s.facets == {FORE: 0.0, AFT: 10.0}
-    assert "no side is under attack" in texts(sim.drain(pid))[-1]
+    foe(sim, s, 1, 0, 0)
+    s.facets = dict(room)
+    sim.action(pid, Action.SHIELDS_FACE)
+    flow(sim, s, 3.0)
+    s.target = 0
+    flow(sim, s, 5.0)
+    assert s.facets == pytest.approx(room)
 
 
-@pytest.mark.parametrize("act", [Action.SHIELDS_EQUAL, Action.SHIELDS_HIT])
+def test_the_pilot_is_warned_then_the_emitter_burns_out():
+    sim, pid, s, room = ship()
+    foe(sim, s, 1, 0, 0)
+    s.facets = dict(room)
+    sim.action(pid, Action.SHIELDS_FACE)
+    sim.drain(pid)
+    s.facets = {FORE: 2 * room[FORE], AFT: 0.0}
+    for _ in range(round(4.0 / sim.dt)):
+        SD.step(sim, s)
+        if s.hull.sections[FORE].heat < SD.WARN_HEAT:
+            assert not texts(sim.drain(pid))
+    warned = [x for x in texts(sim.drain(pid)) if "overcharged" in x]
+    assert len(warned) == 1 and s.hull.sections[FORE].heat < 110
+    s.hull.sections[FORE].heat = 120.0
+    sim._step_player(s)
+    assert FORE not in s.facets
+
+
+def test_the_last_emitter_left_sheds_its_overcharge():
+    sim, pid, s, room = ship()
+    foe(sim, s, 1, 0, 0)
+    sim.action(pid, Action.SHIELDS_FACE)
+    s.facets = {FORE: 2 * room[FORE], AFT: 0.0}
+    next(m for m in s.hull.by_part[EM] if m.section == AFT).hp = 0.0
+    flow(sim, s, 5.0)
+    assert s.facets == pytest.approx({FORE: room[FORE]})
+
+
+def test_an_overcharged_ship_is_saved_and_comes_back():
+    sim, pid, s, room = ship()
+    s.shield_face, s.facets = True, {FORE: 2 * room[FORE], AFT: room[AFT]}
+    assert sim.ship_state(pid)["shield"] <= s.hull.stats.shields + 1e-6
+
+
+def test_without_a_lock_it_waits_for_one():
+    sim, pid, s, room = ship()
+    s.facets = {k: 0.5 * m for k, m in room.items()}
+    was = dict(s.facets)
+    sim.action(pid, Action.SHIELDS_FACE)
+    assert "next ship you lock" in texts(sim.drain(pid))[-1]
+    flow(sim, s, 1.0)
+    assert s.facets == was
+    foe(sim, s, 1, 0, 0)
+    flow(sim, s, 3.0)
+    assert s.facets[AFT] == pytest.approx(0.0)
+
+
+def test_equalizing_and_docking_end_it():
+    sim, pid, s, room = ship()
+    foe(sim, s, 1, 0, 0)
+    sim.action(pid, Action.SHIELDS_FACE)
+    assert s.shield_face
+    sim.action(pid, Action.SHIELDS_EQUAL)
+    assert not s.shield_face
+    sim.action(pid, Action.SHIELDS_FACE)
+    s.docked = 0
+    SD.step(sim, s)
+    assert not s.shield_face
+
+
+def test_the_game_loop_moves_it():
+    sim, pid, s, room = ship()
+    foe(sim, s, 1, 0, 0)
+    s.facets = {k: 0.3 * m for k, m in room.items()}
+    s.shield_cd = 10_000                                     # (no recharge)
+    sim.action(pid, Action.SHIELDS_FACE)
+    sim._step_player(s)
+    assert s.facets[FORE] > 0.3 * room[FORE] > s.facets[AFT] / room[AFT] * room[FORE]
+
+
+@pytest.mark.parametrize("act", [Action.SHIELDS_EQUAL, Action.SHIELDS_FACE])
 def test_nothing_moves_with_one_facet_or_none(act):
-    sim, pid, s, room = ship(aft=PartId.ARMOR)
-    shoot(sim, s, 1.0, 5.0)
+    sim, pid, s, room = ship(_facets_design(EM, PartId.ARMOR))
     was = dict(s.facets)
     sim.action(pid, act)
     assert s.facets == was and "one section" in texts(sim.drain(pid))[-1]
-    s.facets = {}
+    s.hull.by_part[EM][0].hp = 0.0
     sim.action(pid, act)
-    assert "no charge" in texts(sim.drain(pid))[-1]
-
-
-def test_both_sides_hit_share_what_there_is():
-    sim, pid, s, room = ship()
-    shoot(sim, s, 1.0, 5.0)
-    shoot(sim, s, -1.0, 5.0)
-    was = dict(s.facets)
-    sim.action(pid, Action.SHIELDS_HIT)                     # (nobody left to take it from)
-    assert s.facets == was
-    assert P.Action(19) == Action.SHIELDS_HIT
+    assert "no working emitter" in texts(sim.drain(pid))[-1]
+    assert not s.shield_face and P.Action(19) == Action.SHIELDS_FACE

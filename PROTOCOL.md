@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.36
+# ExpanCE wire protocol, version 1.37
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -50,6 +50,7 @@ here and lands in both repos together.
 | 1.34 | The heavy ships: a section of a design has up to 5 slots, SYSTEMS up to 30 rows, PARTS up to 40 parts; frames 3 Heavy Cruiser and 4 Heavy Corvette, parts 33 Advanced shields, 34 Advanced emitter and 35 Quantum drive, upgrade stat 26, Boost |
 | 1.35 | Pages behind a panel row: UI_ACK key 10 (STAT) and UI flag 0x08 (a page is open: STAT and CLEAR go back). Station screens: Store is now Vault, one for each pilot; a station's inventory is on its Station tab |
 | 1.36 | The PDA, the chart's fourth page: UI class 2, sub 3. A planet mission may pay in intel (its row says Intel for the credits) |
+| 1.37 | The quantum teleporter: part 39, upgrade stats 27 Scramble, 28 Intrusion, 29 Efficiency and 30 Beam range; its screen, the chart's fifth page: UI class 7, UI_ACK key 11 (ALPHA) |
 
 ## Transport
 
@@ -112,7 +113,7 @@ Trailing bytes after a known message's fields are ignored.
 | 0x16 | COURSE | `u8 sx`, `u8 sy`, `u8 body` (index into that sector's SECTOR list, 0xFF = the sector centre). A body of a sector the pilot has never entered is refused; its centre is not |
 | 0x17 | TRADE | `u8 item`, `i16 count`: buy (> 0) or sell (< 0) at the station the ship is docked at; 0 asks for the MARKET. Answered with MARKET (legacy since 1.21: clients use PANEL_OP) |
 | 0x18 | TARGET | `u16 id` (a CONTACTS ship id, 0 = clear the lock), `u8 flags` (`0x01` also set an intercept course, `0x02` follow it; other bits 0) |
-| 0x19 | SYSTEMS_OP | `u8 op` (0 query, 1 repair, 2 rebuild, 3 stop the current job, 4 part stats, 5 upgrade a stat, 6 load a munition, 7 fit a hardpoint, 8 stop the first hardpoint (1.26)), `u8 section` (0–5, 0xFF = the hull), `u8 slot`, `u8 alloy` (op 2: 0 steel, 1 titanium, 2 durasteel; op 5: the stat; op 6: the MARKET item; else 0). Ops 0–3, 7 and 8 are answered with SYSTEMS, ops 4–6 with PART (below) |
+| 0x19 | SYSTEMS_OP | `u8 op` (0 query, 1 repair, 2 rebuild, 3 stop the current job, 4 part stats, 5 upgrade a stat, 6 load a munition, 7 fit a hardpoint, 8 stop the first hardpoint (1.26), 9 switch a module off or on), `u8 section` (0–5, 0xFF = the hull), `u8 slot`, `u8 alloy` (op 2: 0 steel, 1 titanium, 2 durasteel; op 5: the stat; op 6: the MARKET item; op 9: 0 off, 1 on; else 0). Ops 0–3 and 7–9 are answered with SYSTEMS, ops 4–6 with PART (below) |
 | 0x1A | CHAT | `str text` (1–64 chars): a chat line for everyone on the server (below) |
 | 0x1B | PANEL_OP | `u8 panel`, `u8 tab`, `u8 row` (absolute index in the list), `u8 key`, `str text` (≤ 16 chars, key 8 only; else ""): a key on a PANEL screen. Answered with PANEL (below) |
 | 0x20 | DESIGN | `u8 mode` (0 check, 1 commission), `design` (below) |
@@ -159,7 +160,7 @@ ACTION codes:
 | 16 | QI Drive: jump to the course's mark (1.27, below) |
 | 17 | multi-target: one lock, or as many as the sensors keep (below, 1.32) |
 | 18 | shields: share the charge equally between the facets (below, 1.33) |
-| 19 | shields: send the charge to the facets under attack (below, 1.33) |
+| 19 | shields: keep the charge on the facets facing the locked ships (below, 1.33) |
 
 **Cloak** (ACTION 15). A ship with a working cloaking device is hidden: no
 other pilot's VIEW draws it, and CONTACTS lists it only for a ship whose
@@ -280,10 +281,16 @@ the mode becomes ATK eZ80, and ACTION 12 is refused with a MESSAGE. STATUS
 
 **Shield orders** (1.33) move charge between the ship's shield facets; none is
 made, and no facet takes more than it can hold. ACTION 18 (the client's `(`)
-shares all of it equally. ACTION 19 (`)`) fills the facets that were hit in the
-last 5 s from those that were not, which give in proportion to what they have.
-Each is done once, at once, and answered with a MESSAGE; STATUS `shield` shows
-the result.
+shares all of it equally, once and at once. ACTION 19 (`)`) keeps the charge on
+the facets that face the locked ships (all of them, with several locked),
+whether they have been hit or not: the server works out which facet faces each
+from the emitters fitted. The others give in proportion to what they have, at
+half the ship's whole pool a second, and it follows as ship and targets turn,
+also to ships locked later, until ACTION 18 or docking ends it. A facet that
+faces a locked ship charges up to 200 % of its capacity; each % over 100 heats
+its section by 0.25 a second, and one that faces none sheds what is over. Both are
+answered with a MESSAGE; STATUS `shield` shows the result. (Before
+2026-12-28 ACTION 19 filled the facets hit in the last 5 s, once.)
 
 ACTION 9 (the client's [y=]) is the only way to dock; nothing docks by
 itself. Within a station's ring + 600 m and out of warp, it sets the speed to
@@ -609,7 +616,7 @@ u8    patrol_sy
 u8    patrol_body   // the body index there (as in SECTOR); 0xFF = no patrol
 u8    patrol_done   // Vex destroyed for it so far
 u8    patrol_need   // of how many
-6 × u8 shield       // per section (1.24): 0..100 % charge of the shield facet that
+6 × u8 shield       // per section (1.24): 0..200 % charge of the shield facet that
                     // covers it, 255 = no shield emitter fitted
 u8    gas           // (1.26) 0..100 % of the reactor tank, + 0x80 while collecting;
                     // 255 = no reactor that burns gas
@@ -620,7 +627,8 @@ u8    multi         // (1.32) multi-target on: ships it can lock at once; 0 = of
 **Shield sections** (1.24). Each section with a working emitter is a facet,
 and a hit is taken by the facet nearest its direction. `shield` gives, for
 each section, the facet that takes a hit square on it: a single emitter's
-charge shows in all six. A lost emitter's facet is replaced by whichever
+charge shows in all six. Over 100 it is overcharged (ACTION 19); a client may show
+that as 100. A lost emitter's facet is replaced by whichever
 covers for it; with none working all six are 0. The client draws a ring
 round the damage diagram: fore at the top, port and starboard at the sides,
 aft at the bottom, dorsal the upper corners, ventral the lower ones.
@@ -666,7 +674,7 @@ cargo hold while the hold has its ammo.
 | 5 | docked | station index | — |
 | 6 | respawn | — | — |
 | 7 | launched | — | — |
-| 8 | dropped out of warp | reason: 0 pilot, 1 power, 2 engine damage, 3 autopilot, 4 galactic rim, 5 gravity well, 6 star heat (stopped where the starlight is safe) | — |
+| 8 | dropped out of warp | reason: 0 pilot, 1 power, 2 engine damage, 3 autopilot, 4 galactic rim, 5 gravity well, 6 star heat (no longer sent) | — |
 | 9 | course complete | body index or 0xFF | — |
 | 10 | credits | amount gained (saturating) | reason: 1 bounty, 2 mission, 3 refit refund (4 was a credit cache, no longer sent), 5 daily pay |
 | 11 | your shot hit | target id | as kind 1 (section, damage flags); only to the pilot who fired |
@@ -978,7 +986,7 @@ renderer covers every station screen; the client sends the keys pressed
 as PANEL_OP and the server answers each with a new PANEL.
 
 ```
-u8  panel           // 1 station (docked), 2 cargo hold, 3 space (nothing in range), 4 missions, 5 intel, 6 PDA
+u8  panel           // 1 station (docked), 2 cargo hold, 3 space (nothing in range), 4 missions, 5 intel, 6 PDA, 7 transporter
 u8  tab             // the tab shown
 u8  ntabs           // <= 6
 ntabs × str tab     // tab names (<= 10 chars)
@@ -1073,6 +1081,12 @@ Panel 6 (1.36) is the chart's fourth page, the PDA: the intel the pilot has, one
 each clue (what about, of what, the sector), the newest first. `detail` is the selected
 clue (up to three lines), so SELECT turns from one to the next; no other key does
 anything but CLOSE. The client turns the pages: it closes one and opens the next.
+
+Panel 7 (1.37) is the chart's fifth page, the transporter: UI class 7 (UI_ACK sub 0 or 1),
+for a ship with a working quantum teleporter; with the ship's own shields up it opens with
+a note to lower them. One row for each ship in beam range (its name, distance, and whether its shields are
+up). Key 7 (SECOND) starts an intrusion on the selected ship if its shields are down; key 11
+(ALPHA) asks a pilot to trade. ALPHA has no bit in `keymask`.
 
 Within 20 km of a Waypoint there is no combat: no damage is done to or by
 a ship there (training and practice drones excepted), and the Vex leave
@@ -1179,9 +1193,15 @@ points (and an armor plate's armor) and how much of each kind of damage
 (thermal, kinetic, explosive) reaches it; the alloys and their numbers are in
 SHIPS.md. A row is one fitted part: its `part` id (PARTS), `alloy`, `health`
 (%, an armor plate: its section's armor), `plates` (how many plates of the
-new alloy a rebuild takes) and `build_s` (how long a rebuild would take from
+new alloy a rebuild takes; bit 7: the pilot has switched it off) and `build_s` (how long a rebuild would take from
 here). Refitting keeps the alloy of every part that stays in its slot, and
 the server remembers that of one that comes off for the next of its kind.
+
+SYSTEMS_OP 9 switches a module off or on, also in a fight. Only weapons, shield
+emitters, the cloaking device and the quantum teleporter can be switched off;
+for any other part the answer's `text` says so. A module that is off does nothing
+and draws no power: an emitter's facet is gone with its charge, a cloak drops.
+The server keeps the switches through a login and a restart.
 
 The **hull frame** (section structure and keel) has an alloy of its own,
 `hull_alloy`, and is the hull row, section 0xFF (`slot` is ignored). Its

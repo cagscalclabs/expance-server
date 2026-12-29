@@ -174,6 +174,8 @@ def tick_intrusion(sim: Sim, pid: int) -> None:
 
     if t is None:
         return _end("target gone")
+    if _teleporter(s) is None:
+        return _end("teleporter offline")
     if bool(t.facets):
         return _end("target raised shields")
     if state["pool"] <= 0:

@@ -43,7 +43,7 @@ from . import vec as V
 from .protocol import Channel
 from .ships import (ALLOYS, ARMOR_PER_PLATE, FRAMES, ITEMS, MUNITIONS, NSECT, PARTS,
                     REPAIR_SHARE, SECTION_NAMES, ItemId, PartId, build_plates, hull_plates,
-                    munitions_for, resist, slot_plates)
+                    munitions_for, resist, slot_plates, switchable)
 from . import advanced as AD
 from . import harvest as HV
 from .tech import (ADVANCED_RANKS, LEVELS_PER_RANK, POINT_STATS, STATS, Launcher, max_level,
@@ -94,6 +94,14 @@ def _name(s: Ship, section: int, slot: int) -> str:
     if section == HULL:
         return "the hull"
     return f"the {SECTION_NAMES[section]} {PARTS[s.design.slots[section][slot]].name.lower()}"
+
+
+def switch(s: Ship, st: PlayerState) -> None:
+    """The ship's modules follow the pilot's switches (offline_slots). Each
+    step: the hull may be another one since (a refit, a duel, a drill)."""
+    off = st.offline_slots
+    for m in s.hull.modules:
+        m.off = bool(off) and off.get((m.section, m.slot)) == m.part and switchable(m.part)
 
 
 def _part(s: Ship, section: int, slot: int) -> int:
@@ -260,13 +268,19 @@ def start(sim: Sim, s: Ship, st: PlayerState, op: int, section: int, slot: int,
     if op == OP_POWER:
         key = (section, slot)
         if alloy:
-            st.offline_slots.discard(key)
+            if st.offline_slots.pop(key, None) is not None:
+                st.record_dirty = True
+                switch(s, st)
             return f"{_name(s, section, slot).capitalize()} set online."[:60]
         else:
             part = _part(s, section, slot)
             if not part:
                 return "No part there."
-            st.offline_slots.add(key)
+            if not switchable(part):
+                return "Only weapons, shields, cloak and teleporter switch off."
+            st.offline_slots[key] = int(part)
+            st.record_dirty = True
+            switch(s, st)
             return f"{_name(s, section, slot).capitalize()} set offline."[:60]
     if op in (OP_STOP, OP_STOP_SLOT):
         job = next(iter(_of_kind(st, op == OP_STOP_SLOT)), None)
@@ -571,7 +585,7 @@ def systems_msg(sim: Sim, pid: int, text: str = "") -> P.Systems:
             m = h.module_at(sec, slot)
             health = m.health if m is not None else 1.0
         raw_plates = build_plates(p.id)
-        offline_flag = 0x80 if st is not None and (int(sec), slot) in st.offline_slots else 0
+        offline_flag = 0x80 if st.offline_slots.get((int(sec), slot)) == p.id and switchable(p.id) else 0
         rows.append(P.SystemRow(int(sec), slot, p.id, s.design.alloy(sec, slot),
                                 max(0, min(100, round(health * 100))),
                                 (raw_plates & 0x7F) | offline_flag,
@@ -681,7 +695,7 @@ def part_msg(sim: Sim, pid: int, op: int, section: int, slot: int, arg: int) -> 
     lines = [("Mass", f"{part.mass} t"),
              ("Power", f"{part.power:+.1f} PU/s" if part.power else "none")] + tech.lines() + HV.now(sim, s, tech)
     if m is not None:
-        emp = f"offline {m.scrambled:.0f} s" if m.alive and not m.online else \
+        emp = f"offline {m.scrambled:.0f} s" if m.alive and m.scrambled > 0 else \
             f"{m.holds:.0f}, takes {resist(alloy, 'electric'):.0%}"
         lines.insert(2, ("EMP limit", emp))
         if tech.fed_by and (free := s.hull.gains.get(tech.fed_by, 0)):

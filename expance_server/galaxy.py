@@ -50,7 +50,7 @@ BLOCK = 4                          # every 4x4 block of sectors has >= 1 station
 STATION_RADIUS = 1000.0            # m
 HIGH_ORBIT = 3.0                   # station / garrison distance, planet radii
 GARRISON_MIN_LS = 100.0            # garrisons keep this far from stations
-HEAT_CLEAR = 1.05                  # x the hot radius: where warp drops out by a star
+HEAT_CLEAR = 1.05                  # x the hot radius: clear of a star's heat
 FRAME_RADII = 1.5 * 3.0            # a body carries along what is within this many of its radii, at least
 BLACK_HOLE_PERCENT = 2             # of generated stars (never home)
 BLACK_HOLE_MASS = (5, 30)          # solar masses
@@ -263,11 +263,15 @@ class SectorInfo:
         return tuple(max(PH.well_radius(b.mass), 2.0 * b.radius) if b.mass > 0 else 0.0
                      for b in self.bodies)
 
+    def warp_edges(self, pull: float) -> tuple[float, ...]:
+        """`wells` for a drive whose bubble holds in `pull` m/s^2 (physics.warp_pull)."""
+        return tuple(max(PH.hold_radius(b.mass, pull), 2.0 * b.radius) if b.mass > 0 else 0.0
+                     for b in self.bodies)
+
     @functools.cached_property
     def safe(self) -> tuple[float, ...]:
-        """Each body's warp drop-out radius: its well, or (a star) further
-        out, HEAT_CLEAR x where its light starts to heat a ship, so a ship
-        coming out of warp toward it is safe where it stops."""
+        """How far from each body a ship can idle: outside its well and (a
+        star) its heat, HEAT_CLEAR x where its light starts to heat a ship."""
         return tuple(max(w, PH.hot_radius(b.lum) * HEAT_CLEAR) if b.lum > 0 else w
                      for w, b in zip(self.wells, self.bodies))
 

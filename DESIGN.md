@@ -152,21 +152,26 @@ and luminosity, densities).
   9.8 m/s² at its surface, the Sun 274.
 - Flying into a body is fatal: "crashed into Earth", "burned up in the
   Sun", "fell into Black hole 1".
-- **Gravity wells.** Warp needs space nearly flat: it is refused where any
-  body's pull is above **0.3 m/s²** (the well: Earth's reaches 36,000 km,
-  the Sun's 70 ls), and a ship that warps into a well drops out at its edge
-  ("Gravity well"), slowed to what it can stop from. Plan warp legs around
-  big bodies, or warp to the edge and fly in.
-- **Safe sphere.** Around a star the warp sphere is the larger of its well
-  and its hot zone (where the light heats a hull, × 1.05): a ship warping
-  at a star drops out where it can idle without heating ("Starlight: out of
-  warp clear of the Sun's heat", EVENT 8 reason 6). The Sun's is 70 ls of
-  well inside 158 ls of heat.
-- The **autopilot** routes around wells and safe spheres (and around bodies
-  at 2 radii; the one it is going to at 2.4, when its arrival point, 3 radii
+- **Gravity wells.** Warp needs space nearly flat: a drive rated up to warp 2
+  holds its bubble where a body's pull is at most **0.3 m/s²** (the well:
+  Earth's reaches 36,000 km, the Sun's 70 ls). A stronger one holds it deeper,
+  in proportion to its rating (`physics.warp_pull`: 0.15 m/s² per warp factor),
+  never within 2 radii of the body. By the Sun: warp 3 to 57 ls, warp 4 to 50,
+  warp 7 to 37, warp 10 to 31. The rating is that of the engines still working
+  (damage counts, the engine power level does not). The limit is the same both
+  ways: closer in warp is refused, and a ship that warps in drops out there
+  ("Gravity well"), slowed to what it can stop from. A drive damaged deep in a
+  well drops out where it is.
+- **Heat does not end warp.** The Sun's light heats a hull within 158 ls, well
+  outside its well: a ship that warps in is warned (ALERT, and "Overheat" on
+  the HUD while it is in the heat) and it is up to the pilot to pull out.
+- The **autopilot** routes around wells, as close as its drive can warp (round
+  a star's heat instead if crossing it could burn the hull, `AP_HEAT_DOSE`: a
+  giant's) and around bodies
+  (at 2 radii; the one it is going to at 2.4, when its arrival point, 3 radii
   out, is on the far side), slows near surfaces and in asteroid fields, keeps its
   sublight cruise at what the generator can sustain, and stops by a star
-  where a ship can idle: outside its safe sphere, where the drive holds
+  where a ship can idle: outside its well and its heat, where the drive holds
   against the pull (10 m/s²) and clear of its tides (1.5 × where they would
   strain a 200 m hull), at least 3 radii out. For the Sun that is 166 ls.
   It brakes in warp toward a stop (not toward the lowest factor's 2c, which

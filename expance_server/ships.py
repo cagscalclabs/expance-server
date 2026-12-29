@@ -395,6 +395,15 @@ ENGINES: dict[int, Drive] = {p.id: p.tech for p in PARTS.values() if isinstance(
 GENERATORS = tuple(p.id for p in PARTS.values() if isinstance(p.tech, Generator))
 COLLECTORS = tuple(p.id for p in PARTS.values() if isinstance(p.tech, Collector))
 WEAPON_PARTS = tuple(EMITTERS) + tuple(LAUNCHERS)
+# what a pilot may switch off on the Systems screen, besides the weapons and shield emitters
+SWITCHED = frozenset({PartId.CLOAK, PartId.QTEL})
+
+
+def switchable(part: int) -> bool:
+    """May the pilot switch it off? Only what fights: a ship needs the rest."""
+    return part in SWITCHED or part in SHIELDS or (part in PARTS and PARTS[part].is_weapon)
+
+
 # what each launcher loads until the pilot picks otherwise
 AMMO: dict[int, int] = {pid: munitions_for(t.family)[0] for pid, t in LAUNCHERS.items()}
 

@@ -6,8 +6,9 @@ massive body in their sector (sim.py). Everything here is SI: metres,
 kilograms, seconds, watts.
 
 Gameplay thresholds sit beside the constants:
-  WARP_G_MAX      a warp bubble collapses where one body pulls harder than
-                  this (its gravity well: well_radius)
+  WARP_G_MAX      a basic drive's warp bubble collapses where one body pulls
+                  harder than this (its gravity well: well_radius); a stronger
+                  drive's holds deeper (warp_pull)
   HEAT_SAFE_FLUX  starlight above this heats a ship (shields first, then
                   the hull); the exposure is in decades above it (exposure)
   TIDAL_SAFE      the stretch across a hull it takes without damage
@@ -32,6 +33,7 @@ GAS_DENSITY = 1300.0              # kg/m^3 (Jupiter-like)
 GAS_GIANT_R = 15_000e3            # m: planets bigger than this are gas giants
 
 WARP_G_MAX = 0.3                  # m/s^2: no warp inside a pull this strong (Earth: 36 000 km, the Sun: 70 ls)
+WARP_G_FACTOR = 2.0               # ... for drives up to this warp factor; past it, in proportion
 HEAT_SAFE_FLUX = 10.0 * SOLAR_CONSTANT   # W/m^2: ten times Earth's sunlight (Mercury gets 6.7)
 TIDAL_SAFE = 50.0                 # m/s^2 of stretch end to end of a hull
 DISC_WELL = 0.1                   # a black hole's glowing disc, in radii of its gravity well
@@ -99,6 +101,11 @@ def pull(mass: float, r: float) -> float:
 def well_radius(mass: float) -> float:
     """Gravity-well radius: inside it the pull exceeds WARP_G_MAX."""
     return math.sqrt(G * mass / WARP_G_MAX) if mass > 0 else 0.0
+
+
+def warp_pull(factor: float) -> float:
+    """The strongest pull (m/s^2) the bubble of a drive rated `factor` holds in."""
+    return WARP_G_MAX * max(1.0, factor / WARP_G_FACTOR)
 
 
 def hold_radius(mass: float, g: float) -> float:
