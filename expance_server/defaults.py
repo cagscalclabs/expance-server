@@ -660,64 +660,93 @@ def _plate(b: Builder, pts, mat) -> None:
         b.tri(ids[0], ids[k], ids[k + 1], mat, two=True)
 
 
+def _fin(b: Builder, root, tip, thick: float, mat, edge=None) -> None:
+    """A solid fin: root and tip are (leading, trailing) edge points; `thick` is the
+    half thickness at the root, across the fin; it tapers to nothing at the edges."""
+    (r0, r1), (t0, t1) = [[np.array(p, float) for p in e] for e in (root, tip)]
+    n = np.cross(r1 - r0, t0 - r0)
+    n /= np.linalg.norm(n)
+    mid, tmid = r0 * 0.55 + r1 * 0.45, t0 * 0.55 + t1 * 0.45
+    cen = (r0 + r1 + t0 + t1) / 4
+    ids = {k: b.v(p) for k, p in (("r0", r0), ("r1", r1), ("t0", t0), ("t1", t1))}
+    for way in (1, -1):
+        m, tm = b.v(mid + n * thick * way), b.v(tmid + n * thick * 0.3 * way)
+        b.quad(ids["r0"], ids["t0"], tm, m, edge if edge is not None else mat, cen)
+        b.quad(m, tm, ids["t1"], ids["r1"], mat, cen)
+        b.tri(ids["t0"], ids["t1"], tm, mat, cen)
+
+
 @lru_cache(maxsize=None)
 def skiff() -> dict:
-    """Skiff: a compact courier. A rounded wedge with a glass bubble, two
-    hull-hugging engine pods and short anhedral fins."""
+    """Skiff: thin and fast. A needle of a hull with a long low canopy, one
+    engine, and three narrow blades along it that end in spikes past the nozzle."""
     b = Builder()
-    st = [(12.0, 0, 0, 0.0), (10.0, 1.2, 0.8, 0.0), (6.0, 3.2, 1.9, 0.2), (1.0, 4.4, 2.4, 0.3),
-          (-4.0, 4.6, 2.3, 0.2), (-8.5, 3.6, 1.7, 0.0), (-10.0, 2.6, 1.2, 0.0)]
+    st = [(13.6, 0, 0, -0.25), (9.0, 0.55, 0.6, -0.15), (4.0, 1.05, 1.15, 0.0), (-1.0, 1.35, 1.6, 0.1),
+          (-6.0, 1.3, 1.5, 0.1), (-9.5, 0.95, 1.05, 0.05)]
 
     def mats(i, k):
-        upper = k < 4                     # ring corners 0-3 are on top
-        if i in (2, 3) and k in (1, 2):
+        if i == 3 and k in (0, 3):
             return ACCENT
-        return HULL if upper else HULL_DARK
-    rings = _hull(b, st, mats)
-    c = b.v((-10.0, 0.0, 0.0))
-    last = rings[-1]
+        return HULL if k < 4 else HULL_DARK
+    rings = _hull(b, st, mats, square=0.1)
+    c = b.v((-9.5, 0.0, 0.05))
     for k in range(8):
-        b.tri(last[k], last[(k + 1) % 8], c, METAL, (-6.0, 0.0, 0.0))
-    # canopy bubble
-    cr = [b.ring((f, 0.0, 1.6 + h), Y, X, w, l, 6) for f, w, l, h in
-          ((5.0, 1.3, 2.2, 0.0), (4.5, 0.9, 1.6, 0.9))]
-    b.loft(cr, lambda i, k: GLASS, (4.0, 0.0, 0.5), cap1=GLASS)
-    for side in (1, -1):
-        _pod(b, 4.6 * side, -0.6, 1.0, -10.6, 1.25, HULL)
-        _plate(b, [(-3.0, 5.4 * side, -0.9), (-8.5, 5.4 * side, -0.9), (-9.5, 8.2 * side, -2.6),
-                   (-6.8, 8.2 * side, -2.6)], ACCENT)
-    _plate(b, [(-4.0, 0.0, 2.3), (-9.0, 0.0, 2.0), (-10.0, 0.0, 4.6), (-8.4, 0.0, 4.6)], PANEL)
+        b.tri(rings[-1][k], rings[-1][(k + 1) % 8], c, METAL, (-6.0, 0.0, 0.0))
+    # a long low canopy, faired into the spine
+    cr = [b.ring((f, 0.0, u), Y, Z, w, h, 6, phase=0.0) for f, u, w, h in
+          ((6.6, 0.45, 0.1, 0.1), (4.6, 0.95, 0.5, 0.55), (1.8, 1.4, 0.62, 0.7), (-1.6, 1.65, 0.2, 0.2))]
+    b.loft(cr, lambda i, k: GLASS, lambda i: ((6.6, 4.6, 1.8, -1.6)[i] - 1.0, 0.0, 0.6))
+    # one engine, and the blades
+    _pod(b, 0.0, 0.05, -7.0, -11.4, 1.05, METAL, n=8)
+    for a, reach in ((0.5, 4.4), (math.pi - 0.5, 4.4), (-math.pi / 2, 3.4)):
+        # (angle below the horizon: one each side, and one up the spine)
+        y, z = math.cos(a), -math.sin(a)
+        at = lambda f, r, y=y, z=z: (f, r * y, 0.05 + r * z)      # noqa: E731
+        _fin(b, (at(3.4, 0.9), at(-8.6, 0.9)), (at(-6.6, reach), at(-9.6, reach)), 0.3, HULL, ACCENT)
+        # its tip runs on aft as a spike
+        tip = [b.ring(at(f, reach), Y, Z, r, r, 4) for f, r in ((-6.0, 0.05), (-8.4, 0.34), (-10.6, 0.26))]
+        end = b.v(at(-13.2, reach))
+        b.loft(tip, lambda i, k: HULL_DARK, at(-8.5, reach))
+        for k in range(4):
+            b.tri(tip[-1][k], tip[-1][(k + 1) % 4], end, HULL_DARK, at(-9.5, reach))
     return b.finish()
 
 
 @lru_cache(maxsize=None)
 def corvette() -> dict:
-    """Corvette: a long, flat-bellied gunship with a raised command block,
-    a split prow and four engines in two stacked pairs."""
+    """Corvette: bigger and stocky. A blunt block of a hull between two slabs of
+    shoulder armour, a wide low bridge set well back and two huge engines."""
     b = Builder()
-    st = [(20.0, 0, 0, -0.4), (17.0, 2.2, 1.0, -0.3), (11.0, 4.8, 2.2, 0.0), (2.0, 6.2, 2.8, 0.2),
-          (-8.0, 6.4, 2.8, 0.2), (-15.0, 5.6, 2.4, 0.0), (-18.0, 4.4, 2.0, 0.0)]
+    st = [(15.5, 3.6, 1.9, -0.7), (12.5, 5.6, 3.1, -0.3), (6.0, 7.0, 4.0, 0.0), (-9.0, 7.2, 4.2, 0.0),
+          (-13.5, 6.0, 3.5, 0.0)]
 
     def mats(i, k):
-        if i == 2 and k in (1, 2):
-            return ACCENT
-        if i == 4 and k in (0, 3):
+        if i == 1 and k in (1, 2):
             return ACCENT
         return HULL if k < 4 else HULL_DARK
-    rings = _hull(b, st, mats, square=0.5)
-    c = b.v((-18.0, 0.0, 0.0))
-    for k in range(8):
-        b.tri(rings[-1][k], rings[-1][(k + 1) % 8], c, METAL, (-12.0, 0.0, 0.0))
-    # command block with a window band
-    blk = [b.ring((f, 0.0, 2.6 + h), Y, Z, w, hh, 4, square=0.0) for f, w, hh, h in
-           ((4.0, 1.6, 0.6, 0.2), (2.5, 2.6, 1.3, 0.6), (-4.0, 2.8, 1.3, 0.6), (-6.0, 2.0, 0.8, 0.3))]
-    b.loft(blk, lambda i, k: WINDOW if (i == 0 and k in (1, 2)) else PANEL,
-           (-1.0, 0.0, 2.8), cap1=PANEL)
+    rings = _hull(b, st, mats, square=0.6)
+    for ring, f, up, inner in ((rings[0], 15.5, -0.7, 8.0), (rings[-1], -13.5, 0.0, -8.0)):
+        c = b.v((f, 0.0, up))
+        for k in range(8):
+            b.tri(ring[k], ring[(k + 1) % 8], c, METAL, (inner, 0.0, 0.0))
     for side in (1, -1):
-        _pod(b, 5.2 * side, 1.4, -6.0, -19.5, 1.4, HULL)
-        _pod(b, 5.2 * side, -1.6, -6.0, -19.5, 1.4, HULL_DARK)
-        _plate(b, [(14.0, 2.0 * side, -0.6), (19.0, 2.6 * side, -1.6), (16.0, 3.6 * side, -1.4)], METAL)
-    _plate(b, [(-10.0, 0.0, -2.4), (-16.0, 0.0, -2.2), (-17.0, 0.0, -4.6), (-14.0, 0.0, -4.6)], ACCENT)
+        # shoulder armour: a chamfered block down each flank
+        blk = [b.ring((f, 7.4 * side, 0.3), Y, Z, w, h, 8, square=0.6) for f, w, h in
+               ((8.0, 1.2, 1.7), (5.5, 2.3, 3.1), (-5.0, 2.5, 3.3), (-7.5, 1.6, 2.2))]
+        b.loft(blk, lambda i, k: ACCENT if i == 1 and k in (1, 2) else PANEL,
+               (0.0, 7.4 * side, 0.3), cap0=HULL_DARK, cap1=HULL_DARK)
+        # the engines: a big one each side, a small one inboard
+        _pod(b, 6.0 * side, 0.0, -8.0, -18.0, 2.7, HULL_DARK, n=8)
+        _pod(b, 1.9 * side, -0.6, -11.0, -16.0, 1.4, HULL, n=8)
+    # a wide low bridge set well back, windows across its brow
+    brg = [b.ring((f, 0.0, u), Y, Z, w, h, 8, square=0.6) for f, u, w, h in
+           ((2.5, 4.0, 2.6, 0.7), (0.8, 4.6, 3.6, 1.5), (-5.5, 4.6, 3.6, 1.5), (-8.0, 4.0, 2.8, 0.8))]
+    b.loft(brg, lambda i, k: WINDOW if i == 0 and k in (0, 1, 2, 3) else PANEL, (-2.5, 0.0, 4.0),
+           cap0=PANEL, cap1=PANEL)
+    # deck armour forward of it
+    dk = [b.ring((f, 0.0, u), Y, Z, w, 0.6, 4, square=0.0) for f, u, w in
+          ((11.5, 2.6, 2.4), (9.5, 3.4, 4.2), (4.5, 3.9, 4.6))]
+    b.loft(dk, lambda i, k: PANEL, (8.0, 0.0, 2.6), cap0=PANEL, cap1=PANEL)
     return b.finish()
 
 
