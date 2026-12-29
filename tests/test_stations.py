@@ -859,6 +859,46 @@ def test_one_vault_at_every_waypoint_and_base_of_ones_own(world, clock):
     assert any(r.cells == "Dart|0|9|" for r in PN._rows(world, cy))
 
 
+def test_plates_kept_at_a_base_take_room(world, clock):
+    pid, s, st = owned_station(world, clock)
+    room = SN.stock_capacity(world, st)
+    st.stock, st.steel = {}, room // 98 - 2
+    s.cargo.clear()
+    s.cargo.update({ItemId.STEEL: 10, ItemId.TORPEDO: 1})
+    open_station(world, pid, 2)
+    press = lambda k, text: key(world, pid, PanelId.STATION, k, row_of(world, pid, text), 2)
+    press(PanelKey.ADD, "Steel plate")
+    assert press(PanelKey.ENTER, "Steel plate").note == "!Put in 2 steel: the inventory is full."
+    assert st.steel == room // 98 and s.cargo[ItemId.STEEL] == 8
+    press(PanelKey.ADD, "Steel plate")
+    assert press(PanelKey.ENTER, "Steel plate").note == "!The inventory is full." and s.cargo[ItemId.STEEL] == 8
+    press(PanelKey.ADD, "Torpedo")
+    assert press(PanelKey.ENTER, "Torpedo").note == "!The inventory is full." and not st.stock
+    st.budget, st.credits = 10_000, 10_000               # nor does the daily supply find room
+    st.restock(room, 0.0)
+    assert room - 98 < st.kept_kg() <= room
+    st.steel -= 50                                       # built into something: there is room again
+    st.credits, had = 10_000, st.kept_kg()
+    assert st.restock(room, 0.0)[0] and had + 1000 < st.kept_kg() <= room
+    st.steel = 5000                                      # from before plates counted: kept, and it comes out
+    st.stock = {}
+    press(PanelKey.SUB, "Steel plate")
+    press(PanelKey.ENTER, "Steel plate")
+    assert st.steel < 5000
+
+
+def test_the_station_tab_keeps_what_belongs_together(world, clock):
+    pid, s, st = owned_station(world, clock)
+    s.cargo[ItemId.STEEL] = 10
+    open_station(world, pid, 2)
+    names = [r.cells.split("|")[0] for r in PN._rows(world, pid)]
+    at = lambda text: next(i for i, n in enumerate(names) if n.startswith(text))     # noqa: E731
+    assert at("Inventory") < at("Steel plate") < at("Give credits") == at("In use") - 1
+    assert at("Supply orders") == at("In use") + 1 < at("Modules")
+    assert at("Add a module") == at("Modules") + len(st.modules) + 1 < at("Members")
+    assert names[-3:] == ["Self-tests", "Test defenses, AI waves", "Test defenses, self"]
+
+
 def test_a_bare_base_stocks_more_than_a_vault(world, clock):
     pid, s, st = owned_station(world, clock)
     holds = SN.stock_capacity(world, st) - SN.STOCK_BASE_KG
@@ -1101,9 +1141,8 @@ def test_a_station_fits_any_ship_weapon_and_blueprint_ones_for_who_has_them(worl
     kinds = lambda: {r.act[1] for r in PN._rows_station(world, s.id, s, world.players[s.id].ui)    # noqa: E731
                      if r.act[:1] == ("fit",)}
     open_station(world, s.id, 2)
-    assert not kinds()                                       # (behind its last row)
-    assert PN._rows(world, s.id)[-1].cells.startswith("Add a module")
-    key(world, s.id, PanelId.STATION, PanelKey.ENTER, len(PN._rows(world, s.id)) - 1, 2)
+    assert not kinds()                                       # (behind a row of its own)
+    key(world, s.id, PanelId.STATION, PanelKey.ENTER, row_of(world, s.id, "Add a module"), 2)
     assert set(SH.WEAPON_PARTS) - kinds() == {PartId.SOLAR_PULSE, PartId.ARC_CANNON}
     world.players[s.id].unlocked.add(PartId.SOLAR_PULSE)
     assert PartId.SOLAR_PULSE in kinds()

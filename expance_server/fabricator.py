@@ -190,7 +190,7 @@ def step(sim: Sim, stn: Station) -> None:
 
 def _next(sim: Sim, stn: Station, f: dict, tech) -> bool:
     """Start the next batch. False: there is nothing to do, or it cannot."""
-    from .stations import _warn, stock_capacity, stock_kg
+    from .stations import _warn, stock_capacity
     item = f["make"]
     if not item:
         f["why"] = "Pick what it makes."
@@ -203,7 +203,9 @@ def _next(sim: Sim, stn: Station, f: dict, tech) -> bool:
     if lack:
         f["why"] = f"Needs {ITEMS[lack].name.lower()}."
         return False
-    if stock_kg(stn.stock) + ITEMS[now].mass_kg * RECIPES[now].makes > stock_capacity(sim, stn):
+    grows = ITEMS[now].mass_kg * RECIPES[now].makes \
+        - sum(ITEMS[k].mass_kg * n for k, n in _wanted(f, now, tech.material).items())
+    if grows > 0 and stn.kept_kg() + grows > stock_capacity(sim, stn):       # (what it takes makes room)
         f["why"] = "The stock is full."
         return False
     begin(stn, f, now, tech.material)

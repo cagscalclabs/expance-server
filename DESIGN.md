@@ -761,9 +761,9 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
 - **Docking**: its owner and the **members** the owner names (Station tab,
   "Add a member") dock there; everyone else is refused. Docked, [y=] shows
   **Vault | Refit | Station** (a member: no Vault). The Station tab has its name, its
-  inventory, its modules (one row each; [stat] opens a module's page: health, upgrades,
-  better alloys, a fabricator's orders), the pool, the supply orders, the tests, the
-  members and "Add a module", in that order.
+  inventory with the pool ("Give credits") and the supply orders, its modules (one row
+  each; [stat] opens a module's page: health, upgrades, better alloys, a fabricator's
+  orders) with "Add a module" under them, the members, the frame and the tests, in that order.
 - **The pool**: a station has its own credits. Members give credits and
   steel to it; slots, modules and upgrades are paid from the pool and its
   stores, never from the pilot.
@@ -798,7 +798,7 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
   downgrades (half the level's cost back), detaches (half the module's
   price and its levels' back), edits the members and renames it.
 - **The inventory**: what is kept in the station itself (its *stock*, and the steel its
-  slots and modules are built from, which takes no room). [+] puts in anything from the
+  slots and modules are built from; plates count toward its room until they are built in). [+] puts in anything from the
   hold, [−] takes out; only the owner takes steel out. It is lost with the station.
   Under "Supply orders" the owner sets a **daily supply** budget (500 cr steps, up to
   100,000): once a day (real time; the first run as soon as it is set)

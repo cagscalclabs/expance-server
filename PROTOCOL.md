@@ -1032,8 +1032,8 @@ DESIGN as before). Docked at a **player station** (its owner and members
 only): tabs Vault (its owner's only), Refit and Station (with Buy before Station, for a pilot who has
 reached goods sold only far out). Station lists its name, its inventory (what is kept in
 the station: + puts goods in, − marks them to take aboard, ENTER moves them; free for the
-owner, at a price for members; only the owner takes steel out), its modules, one row each,
-the credit pool, the supply orders, the tests, the members and "Add a module".
+owner, at a price for members; only the owner takes steel out), the credit pool and the supply orders, its modules, one
+row each, with "Add a module" under them, the members, the frame and the tests.
 STAT or ENTER on a module opens its page: health, each upgradeable stat's level (up to
 10), better alloys, a fabricator's orders, its numbers. ENTER opens the supply orders and
 the modules to add. While a page is open UI has flag 0x08: STAT and CLEAR both send STAT,

@@ -802,7 +802,7 @@ def _held(stn, item: int) -> int:
 
 
 def _rows_inventory(sim, st, s, ui, stn) -> list[Row]:
-    """What is kept in the station itself, beside what is in the hold."""
+    """What is kept in the station itself, beside what is in the hold, and its pool."""
     owner = stn.owned_by(st.name)
     rows = [Row(HEAD, "Inventory|Ship|Here|Move")]
     for it in ORDERED_ITEMS:
@@ -818,8 +818,15 @@ def _rows_inventory(sim, st, s, ui, stn) -> list[Row]:
             text = "Free for you, the owner."
         rows.append(Row(GOOD if k else 0, f"{it.name}|{have}|{n}|{f'{-k:+}' if k else ''}", ("take", it.id),
                         f"[+] put in, [-] take out; [enter].|{text}"))
-    rows.append(Row(DIM, f"In use|||{_fmt(SN.stock_kg(stn.stock))}/{_fmt(SN.stock_capacity(sim, stn))} kg", (),
-                    "Steel takes no room. Cargo holds|fitted to the station add to it."))
+    rows.append(Row(GOOD if ui.give_cr else 0, f"Give credits|pool {_fmt(stn.credits)}||"
+                    f"{f'+{_fmt(ui.give_cr)}' if ui.give_cr else ''}", ("give_cr",),
+                    f"[+][-] {_fmt(GIVE_STEP)} cr, [enter] gives.|"
+                    "The pool pays for slots and modules."))
+    if not owner:
+        rows.append(Row(DIM, f"Your pool share|{stn.share(st.name):.0%}", ("share",),
+                        "Of all ever given to it. The more you|give, the less you pay for its goods."))
+    rows.append(Row(DIM, f"In use|||{_fmt(stn.kept_kg())}/{_fmt(SN.stock_capacity(sim, stn))} kg", (),
+                    "Plates count until they are built in.|Cargo holds fitted here add room."))
     return rows
 
 
@@ -948,8 +955,10 @@ def _rows_station(sim, pid, s, ui) -> list[Row]:
     owner = stn.owned_by(st.name)
     rows = [Row(TEXT if owner else 0, f"Name: {stn.name}", ("rename",) if owner else ("name",),
                 "[enter], type a name (at most 12),|then [enter]." if owner else f"{stn.owner}'s station."),
-            Row(HEAD, ""), *_rows_inventory(sim, st, s, ui, stn), Row(HEAD, ""),
-            Row(HEAD, f"Modules {len(stn.modules)}/{stn.slots}")]
+            Row(HEAD, ""), *_rows_inventory(sim, st, s, ui, stn)]
+    rows.append(Row(0, f"Supply orders|||{_fmt(stn.budget)} cr/day", ("page", "supply"),
+                    "[enter]: what the pool buys and sells|for the inventory, once a day."))
+    rows += [Row(HEAD, ""), Row(HEAD, f"Modules {len(stn.modules)}/{stn.slots}")]
     ship = sim.ships.get(stn.ship)
     for k, entry in enumerate(stn.modules):
         m = _module(ship, k)
@@ -957,26 +966,14 @@ def _rows_station(sim, pid, s, ui) -> list[Row]:
         rows.append(Row(0, f"{PARTS[entry[0]].name}|{hp}||{ALLOYS[stn.module_alloy(k)].name}",
                         ("module", k, entry[0]),
                         f"{PARTS[entry[0]].blurb}|[stat] upgrades it." + (" [del] detaches it." if owner else "")))
+    free = stn.slots - len(stn.modules)
+    rows.append(Row(0 if free > 0 else DIM, f"Add a module...|{'' if free > 0 else 'no free slot'}", ("page", "add"),
+                    "[enter]: what there is to fit, and|what it costs."))
     most = sim.book.most_slots(stn)
     if stn.slots < most:
         cr, steel = stn.slot_price()
         rows.append(Row(0, f"Open a slot|{stn.slots}/{most}||{_fmt(cr)}+{steel}st", ("slot",),
                         f"[enter]: one more module slot for|{_fmt(cr)} cr and {steel} steel plates."))
-    rows += [Row(HEAD, ""), Row(HEAD, "Pool and defenses"),
-             Row(GOOD if ui.give_cr else 0, f"Give credits|{_fmt(stn.credits)}||"
-                 f"{_fmt(ui.give_cr) if ui.give_cr else ''}", ("give_cr",),
-                 f"[+][-] {_fmt(GIVE_STEP)} cr, [enter] gives.|"
-                 "The pool pays for slots and modules.")]
-    if not owner:
-        rows.append(Row(DIM, f"Your pool share|{stn.share(st.name):.0%}", ("share",),
-                        "Of all ever given to it. The more you|give, the less you pay for its goods."))
-    rows.append(Row(0, f"Supply orders|||{_fmt(stn.budget)} cr/day", ("page", "supply"),
-                    "[enter]: what the pool buys and sells|for the inventory, once a day."))
-    if stn.opened:
-        rows.append(Row(0, "Test defenses, AI waves", ("test",),
-                        "[enter]: waves of ships attack it.|You watch. All damage is undone after."))
-        rows.append(Row(0, "Test defenses, self", ("test_self",),
-                        "[enter]: you attack it, in your ship.|All is undone after: ship, hold, base."))
     rows += [Row(HEAD, ""), Row(HEAD, f"Members {len(stn.members)}/{SN.MAX_MEMBERS}")]
     for k, name in enumerate(stn.members):
         rows.append(Row(0, name, ("member", k), "[del] removes them." if owner else ""))
@@ -1005,10 +1002,12 @@ def _rows_station(sim, pid, s, ui) -> list[Row]:
             rows.append(Row(GOOD if have >= n else 0, f"{spec.name}|{n}|{have}", ("rebuild_bridge", a),
                             f"[enter]: rebuild in {spec.name.lower()}.|"
                             f"{n} {spec.name.lower()} plates from your hold."))
-    rows.append(Row(HEAD, ""))
-    free = stn.slots - len(stn.modules)
-    rows.append(Row(0 if free > 0 else DIM, f"Add a module...|{'' if free > 0 else 'no free slot'}", ("page", "add"),
-                    "[enter]: what there is to fit, and|what it costs."))
+    if stn.opened:
+        rows += [Row(HEAD, ""), Row(HEAD, "Self-tests")]
+        rows.append(Row(0, "Test defenses, AI waves", ("test",),
+                        "[enter]: waves of ships attack it.|You watch. All damage is undone after."))
+        rows.append(Row(0, "Test defenses, self", ("test_self",),
+                        "[enter]: you attack it, in your ship.|All is undone after: ship, hold, base."))
     return rows
 
 
@@ -1309,12 +1308,14 @@ def _keys_stock(sim, pid, s, st, ui, row, key) -> str:
 def _move_steel(sim, s, st, stn, k: int) -> str:
     """k plates out of the station's steel into the hold (its owner), or -k into it."""
     if k < 0:
-        n = min(-k, s.cargo.get(ItemId.STEEL, 0))
-        if n > 0:
-            _take(sim, s, ItemId.STEEL, n)
-            stn.give(steel=n, by=st.name)
+        room = max(0, SN.stock_capacity(sim, stn) - stn.kept_kg()) // ITEMS[ItemId.STEEL].mass_kg
+        n = min(-k, s.cargo.get(ItemId.STEEL, 0), room)
+        if n <= 0:
+            return "!The inventory is full."
+        _take(sim, s, ItemId.STEEL, n)
+        stn.give(steel=n, by=st.name)
         sim.book.dirty = True
-        return f"Put {n} steel plates in."
+        return f"!Put in {n} steel: the inventory is full." if n < -k else f"Put {n} steel plates in."
     room = max(0, sim.hold_capacity(s) - cargo_kg(s.cargo)) // ITEMS[ItemId.STEEL].mass_kg
     n = min(k, stn.steel, room)
     if n <= 0 or not stn.owned_by(st.name):
@@ -1357,6 +1358,7 @@ def _keys_station(sim, pid, s, st, ui, row, key, text) -> str:
         if act[0] == "fit" and key == PanelKey.ENTER:
             note = _changed(sim, stn, stn.add_module(act[1]))
             _leave(ui)
+            ui.sel += 1                              # (still on "Add a module": one more is listed above it)
             return note
         if act[0] in ("make", "keep") and key in (PanelKey.ADD, PanelKey.SUB):
             if not owner:

@@ -274,6 +274,7 @@ def test_it_leaves_the_guns_their_power(world, clock):
 def test_the_panel_sets_it_and_feeds_the_stock(world, clock):
     sim = world
     pid, s, st = factory(sim, clock)
+    st.steel = 100                           # (plates take room: 5000 would be more than it holds)
     p = sim.players[pid]
     p.known |= {I.ELECTRUM}
     s.cargo = p.cargo = {I.ELECTRUM: 9}

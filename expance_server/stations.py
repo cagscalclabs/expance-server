@@ -297,6 +297,10 @@ class Station:
         if by and worth:
             self.gave[by.lower()] = self.gave.get(by.lower(), 0) + worth
 
+    def kept_kg(self) -> int:
+        """What its inventory weighs: the stock and the steel not yet built into anything."""
+        return stock_kg(self.stock) + self.steel * ITEMS[ItemId.STEEL].mass_kg
+
     def share(self, name: str) -> float:
         """0..1: how much of all that was ever given to the pool `name` gave."""
         total = sum(self.gave.values())
@@ -551,7 +555,7 @@ class Station:
         Returns (bought, cr spent); the next run is a day on."""
         self.restock_at = now + SUPPLY_DAY_S
         spend = min(self.budget, self.credits)
-        room = capacity_kg - stock_kg(self.stock)
+        room = capacity_kg - self.kept_kg()
         bought: dict[int, int] = {}
         wants = self.wants()
         if spend <= 0 or room <= 0 or not wants:
@@ -1187,7 +1191,7 @@ def defended(sim, attacker: int, target: int) -> None:
 
 
 def stock_capacity(sim, st: Station) -> int:
-    """kg its stock holds: STOCK_BASE_KG and its cargo-hold modules."""
+    """kg its inventory holds, steel too: STOCK_BASE_KG and its cargo-hold modules."""
     ship = sim.ships.get(st.ship)
     return STOCK_BASE_KG + (sim.hold_capacity(ship) if ship is not None else 0)
 
@@ -1195,7 +1199,7 @@ def stock_capacity(sim, st: Station) -> int:
 def give_stock(sim, st: Station, pid: int, give: dict[int, int]) -> str:
     """`pid` puts goods from their hold into the stock, as far as it has room."""
     s = sim.ships[pid]
-    room, put, short = stock_capacity(sim, st) - stock_kg(st.stock), 0, False
+    room, put, short = stock_capacity(sim, st) - st.kept_kg(), 0, False
     for it, n in sorted(give.items()):
         k = min(n, s.cargo.get(it, 0), max(0, room) // ITEMS[it].mass_kg)
         short = short or k < n
