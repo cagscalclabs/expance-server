@@ -634,23 +634,60 @@ def test_a_whole_film(recording, tmp_path):
         assert st["codec_name"] == "h264" and st["width"] == 320
 
 
-def test_a_shielded_hit_flares_across_the_ships_bubble(recording):
-    rec = BF.load(str(recording))
-    row = next(e for e in rec.effects if int(e[2]) in rec.tracks
-               and BF.sample_track(rec.tracks[int(e[2])], float(e[0]) + 2) is not None)
-    tr = rec.tracks[int(row[2])]
-    eye = np.zeros(3)
+def test_a_shields_flare_lies_on_the_hull_where_it_was_struck():
+    from expance_server import defaults as D
+    from expance_server.view import MODELS
+    seen = 0
+    for number in MODELS:
+        model = D.ship_model(number)
+        if model is None:
+            continue
+        seen += 1
+        tris, out = BF.skin(model)
+        assert np.isfinite(out).all() and np.linalg.norm(out, axis=2).max() == pytest.approx(1.0)
+        ways = {}                                          # one way out at each corner: no gaps
+        for v, n in zip(tris.reshape(-1, 3), out.reshape(-1, 3)):
+            assert np.allclose(ways.setdefault(tuple(np.round(v, 4)), n), n)
+        lo, hi = tris.min(axis=(0, 1)) - 1e-6, tris.max(axis=(0, 1)) + 1e-6
+        for way in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0.5, 0.5, -0.7), (0, 0, 0)):
+            p = BF.struck(tris, np.array(way, float))
+            assert (p >= lo).all() and (p <= hi).all()
+    assert seen
 
-    class R:                                   # just what the flare reads
-        pass
-    r = R()
-    r.rec = rec
-    g = BF.Renderer._shield_flare(r, row, eye, float(row[0]) + 2, 5.0)
-    pos = BF.sample_track(tr, float(row[0]) + 2)[0]
-    assert g[4] == 3 and 0 < g[5] < 1                     # the flare kind, part-way through
-    assert np.allclose(g[0], pos - eye)                   # on the ship, riding with it
-    assert g[1] == pytest.approx(BF._radius(tr) * BF.SHIELD_BUBBLE)
-    assert np.linalg.norm(g[7]) == pytest.approx(1.0)     # toward where it was struck
+
+def test_a_shot_meets_the_near_side_of_the_hull():
+    box = np.array([[(1.0, -1, -1), (1.0, 3, -1), (1.0, -1, 3)], [(-1.0, -1, -1), (-1.0, 3, -1), (-1.0, -1, 3)]])
+    assert np.allclose(BF.struck(box, np.array((2.0, 0, 0))), (1, 0, 0))
+    assert np.allclose(BF.struck(box, np.array((-2.0, 0, 0))), (-1, 0, 0))
+
+
+def test_a_bigger_blast_lights_more_of_the_hull():
+    laser, torpedo = (BF.flare_reach(b, 12.0) for b in (9.0, 70.0))
+    assert BF.FLARE_REACH[0] <= laser < torpedo <= BF.FLARE_REACH[1]
+    assert BF.flare_reach(9.0, 500.0) == BF.FLARE_REACH[0]
+
+
+def test_the_flare_is_drawn_and_stays_with_the_ship(recording):
+    pytest.importorskip("moderngl")
+    rec = BF.load(str(recording))
+    tr = next(t for t in rec.tracks.values() if BF.sample_track(t, 12.0) is not None)
+    at = BF.sample_track(tr, 10.0)[0]
+    radius = BF._radius(tr)
+    row = [10.0, 1.0, tr.id, *(at + (0.0, 0.0, radius)), 0, 0, 0, FX.SPARK, 9.0, 1, 0, 0]
+    try:
+        ctx, _, _ = BF.open_context("auto")
+    except Exception as e:
+        pytest.skip(f"no OpenGL: {e}")
+    pos = BF.sample_track(tr, 12.0)[0]
+    eye = pos + np.array((0.4, 0.3, 1.0)) * radius * 4
+    pictures = []
+    for effects in (np.zeros((0, BF.EFF_COLS)), np.array([row])):
+        rec.effects = effects
+        ren = BF.Renderer(ctx, (320, 180), rec)
+        pictures.append(ren.render(12.0, eye, BF.camera_basis(eye, pos, None), 0).astype(int))
+    more = pictures[1] - pictures[0]
+    assert more[60:120, 110:210].max() > 60                # on the ship, in the middle
+    assert more[..., 2].sum() > more[..., 0].sum()         # blue
 
 
 def test_what_shines_is_recorded_with_its_light(recording):
@@ -692,3 +729,29 @@ def test_a_film_shows_suns_and_their_light_however_far(recording, kind, look, ls
     assert to[2, 2].sum() >= away[2, 2].sum() >= sum(BF.GL.DARK)         # space is lit too
     assert np.ptp(away.reshape(-1, 3), axis=0).max() == 0
     ctx.release()
+
+
+@pytest.mark.parametrize("speed", [0.0, 200.0, 300.0])
+def test_a_shot_is_recorded_on_the_side_it_came_from(speed):
+    from expance_server import actions as A
+    from expance_server import ships as SH
+    from tests.test_shields import all_round, foe, ship
+    for laser in (True, False):
+        sim, pid, s, _ = ship(all_round())
+        sim.pvp = True
+        t = foe(sim, s, 0, 1, 0, lock=False)
+        found = []
+        for i in range(int(8 / sim.dt)):
+            s.vel, s.set_speed = V.mul(s.frame.fwd, speed), speed
+            t.pos, t.vel, t.set_speed = V.add(s.pos, V.mul(s.frame.right, 1200.0)), s.vel, speed
+            t.frame, t.target = V.Frame(V.sub(s.pos, t.pos)), pid
+            if i == 0 and laser:
+                A.emit_bolt(sim, t, 0, SH.PARTS[SH.PartId.LASER].tech)
+            elif i == 0:
+                A.launch_round(sim, t, 0, 45, SH.MUNITIONS[SH.ItemId.ROCKET])
+            sim.step()
+            found += [e for e in sim.effects if e.age == 0 and e.on == pid]
+            if found:
+                break
+        e, = found
+        assert V.dot(e.way, s.frame.right) > 0.7, (laser, speed)

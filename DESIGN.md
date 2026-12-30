@@ -1057,9 +1057,12 @@ distance over about a second), and a change of pilot is a minimum-jerk
 flight that starts and ends gently (near the camera speed; a long way in at
 most 2.5 s). It then turns just enough to keep the pilot in frame, and the
 hostile too wherever both fit. A blast right on the camera (a hit on the
-pilot it rides with) fades so it never fills the frame. A hit on a shield flares across the struck ship's shield
-bubble: a lattice of blue hexagonal cells lit around the impact, and a
-ripple running out over it, under the explosion. Films are 1280x720, 30 fps, H.264, with the default art
+pilot it rides with) fades so it never fills the frame. A hit on a shield
+crackles over the struck ship's hull: blue arcs on the plating (the hull drawn
+once more, 2 % larger) that run out from where the shot met it, further for a
+bigger blast, with a small explosion there. Both stay at that place on the hull
+as the ship turns. The recording keeps the side a shot came from (`Effect.way`):
+the ship moves on within the tick, by more than its length at speed. Films are 1280x720, 30 fps, H.264, with the default art
 only, callsigns over the ships and a title card (sector, nearest body,
 pilots, Vex count, kills).
 

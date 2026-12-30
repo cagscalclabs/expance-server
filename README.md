@@ -234,8 +234,8 @@ stops are deleted too.
 - Action involving a ship already in a battle is part of that battle,
   however far off (reinforcements, chases); battles that come to share a
   ship are merged.
-- Hits on shields flare blue across the struck ship's shield bubble
-  (hexagonal cells lit around the impact, a ripple running over it).
+- Hits on shields crackle blue over the struck ship's hull: arcs that run
+  out from the impact, further for a bigger blast.
 - The compositor (`python -m expance_server.battlefilm`) runs as a child
   process at low priority, one film at a time, and waits while the
   container is above 80% of its CPU or memory, so it never slows the game.

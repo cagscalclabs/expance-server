@@ -882,6 +882,7 @@ class Effect:
     by: int = 0
     ref: int = -1           # the body it moves with
     wake: int = 0           # as Rocket's
+    way: V.Vec | None = None    # a hit on ship `on`: the direction it came from, as the ship saw it (films)
 
 
 @dataclass
@@ -5672,7 +5673,8 @@ class Sim:
                     hit = V.add(b.pos, V.add(rel, b.offset))
                     rep = b.spec.hit(self, t, V.mul(b.dir, -1.0), b.spec, b.amount, b.owner,
                                      b.name)
-                    self._effect(b.sx, b.sy, hit, FX.SPARK, SPARK_M, rep, vel, t.id, wake=b.wake)
+                    self._effect(b.sx, b.sy, hit, FX.SPARK, SPARK_M, rep, vel, t.id, wake=b.wake,
+                                 way=V.norm(V.sub(V.mul(vel, self.dt), V.mul(b.dir, step))))
                     continue
                 if V.dot(rel, b.dir) > 0:            # still ahead: bend toward the lead
                     want = self._lead_dir(rel, vel, b.spec.speed)
@@ -5691,11 +5693,11 @@ class Sim:
 
     def _effect(self, sx: int, sy: int, pos: V.Vec, kind: int, size: float,
                 rep: HitReport | None = None, vel: V.Vec = V.ZERO, on: int = 0,
-                victim: int = 0, by: int = 0, wake: int = 0) -> None:
+                victim: int = 0, by: int = 0, wake: int = 0, way: V.Vec | None = None) -> None:
         shield = rep is not None and bool(rep.flags & DK_SHIELDED)
         self.effects.append(Effect(self._alloc_id(), sx, sy, pos, kind, size, shield, vel, on,
                                    victim=victim, by=by, ref=self.frame_at(sx, sy, pos)
-                                   if self.galaxy.valid(sx, sy) else -1, wake=wake))
+                                   if self.galaxy.valid(sx, sy) else -1, wake=wake, way=way))
 
     def _launch_rocket(self, s: Ship, spec: Munition = _POD, section: int = SEC_FORE,
                        arc: float | None = None) -> Rocket:
@@ -5704,6 +5706,20 @@ class Sim:
         if arc is None:
             arc = LAUNCHERS[PartId.ROCKET_POD].arc
         return A.launch_round(self, s, section, arc, spec)
+
+    def _came_from(self, r: Rocket, o: Ship, step: V.Vec) -> V.Vec:
+        """The direction (from o's middle) that r reached o from, at the end of a
+        `step` in which o moved too: where it came within its fuse of the hull."""
+        end = V.mul(self.rel(r, o), -1.0)
+        move = V.sub(step, V.mul(o.seen_vel if r.wake else o.vel, self.dt))
+        start = V.sub(end, move)
+        a, b = V.dot(move, move), V.dot(start, move)
+        c = V.dot(start, start) - (o.radius + r.spec.fuse) ** 2
+        t = 0.0
+        if c > 0 and a > 0:
+            under = b * b - a * c
+            t = min(1.0, max(0.0, (-b - math.sqrt(under)) / a if under > 0 else -b / a))
+        return V.norm(V.add(start, V.mul(move, t)), V.mul(V.norm(move), -1.0))
 
     def _step_rockets(self) -> None:
         targets = None
@@ -5757,13 +5773,14 @@ class Sim:
                     break
             r.pos = V.add(p0, step)
             if hit is not None:
+                way = self._came_from(r, hit, step)
                 del self.rockets[r.id]
                 rep = r.spec.hit(self, hit, V.mul(self.rel(r, hit), -1.0), r.spec, 1.0, r.owner,
                                  r.name)
                 # Damage may remove ships or spawn replacements.
                 targets = None
                 self._effect(r.sx, r.sy, r.pos, FX.BLAST, r.spec.blast, rep,
-                             hit.seen_vel if r.wake else hit.vel, hit.id, wake=r.wake)
+                             hit.seen_vel if r.wake else hit.vel, hit.id, wake=r.wake, way=way)
                 continue
             self._wrap(r)
             if r.ttl <= 0:

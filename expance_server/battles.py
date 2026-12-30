@@ -437,6 +437,11 @@ class Recorder:
             if e.age != 0 or not sim.near(b.anchor, e.sx, e.sy):
                 continue
             r = sim.rel_to(b.anchor, e.sx, e.sy, e.pos)
+            o = sim.ships.get(e.on) if e.way is not None else None
+            if o is not None and sim.near(b.anchor, o.sx, o.sy):
+                # on the ship, on the side it was hit: the ship has moved since (or
+                # the round went on past it) by more than its own length, at speed
+                r = V.add(sim.rel_to(b.anchor, o.sx, o.sy, o.pos), V.mul(e.way, 0.6 * o.radius))
             if V.dist(r, b.centre) > BATTLE_FIELD:
                 continue
             effects.append([e.id, e.on, *_vec(r), *_vec(e.vel), e.kind, _r(e.size),

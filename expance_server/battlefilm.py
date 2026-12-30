@@ -82,8 +82,11 @@ LABEL_MIN_PX = 3.0            # ships smaller than this on screen get a marker
 TEAM_RGB = {0: R.UI_RGB[Color.CYAN], 1: R.UI_RGB[Color.RED]}
 ENGINE_RGB = {0: (255, 170, 80), 1: (255, 90, 170)}
 SHIELD_RGB = (90, 170, 255)
-SHIELD_BUBBLE = 1.3          # a shield's radius, in ship radii
+SHIELD_SKIN = 0.02           # how far off the hull a shield's flare runs, in ship radii
 FLARE_S = 0.9                # how long a shield flare lasts
+SHIELDED_BLAST = 0.2         # x its size: an explosion that a shield stops
+FLARE_BEAT = 8.0             # shapes its arcs take a second
+FLARE_REACH = (0.5, 1.7)     # how far over the hull it spreads, in ship radii: at least, at most
 FLARE_TICKS = 9.0            # (in the recording's ticks: use_rate)
 TRAIL_GLOW_S = 0.8           # a rocket's glowing trail
 
@@ -700,6 +703,58 @@ def _radius(t: Track | None) -> float:
     return float(m["radius"]) if m else 15.0
 
 
+def _axes(s: tuple) -> np.ndarray:
+    """A sampled ship's axes (sample_track): model (fwd, right, up) -> world."""
+    return np.array([s[1], np.cross(s[1], s[2]), s[2]]).T
+
+
+def skin(model: dict) -> tuple[np.ndarray, np.ndarray]:
+    """A model's triangles (n, 3 corners, xyz) and, at each corner, the way out of
+    the hull: one for all the faces that meet there, so that a larger copy of it
+    has no gaps at the edges."""
+    verts = np.array(model["verts"], float)
+    tris = np.array([[verts[f[0]], verts[f[1]], verts[f[2]]] for f in model["faces"]])
+    face = np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0])
+    # (whichever way round a face's corners are listed: out is away from the middle)
+    given = np.array([np.sum(np.array(f[7], float), axis=0) for f in model["faces"]])
+    face *= np.where(np.sum(face * given, axis=1) < 0, -1.0, 1.0)[:, None]
+    at: dict[tuple, np.ndarray] = {}
+    for tri, n in zip(tris, face):
+        for v in tri:
+            key = tuple(np.round(v, 4))
+            at[key] = at.get(key, 0.0) + n
+    out = np.array([[at[tuple(np.round(v, 4))] for v in tri] for tri in tris])
+    size = np.linalg.norm(out, axis=2, keepdims=True)
+    return tris, out / np.maximum(size, 1e-9)
+
+
+def struck(tris: np.ndarray, way: np.ndarray) -> np.ndarray:
+    """Where a shot from direction `way` (model axes) at a hull's middle meets it
+    first; if it passes through a gap, the place that sticks out most that way."""
+    n = float(np.linalg.norm(way))
+    way = way / n if n > 1e-6 else np.array((1.0, 0.0, 0.0))
+    a, e1, e2 = tris[:, 0], tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]
+    h = np.cross(way, e2)
+    det = np.sum(e1 * h, axis=1)
+    inv = 1.0 / np.where(np.abs(det) < 1e-9, np.inf, det)
+    u = -np.sum(a * h, axis=1) * inv
+    q = np.cross(-a, e1)
+    v = np.sum(q * way, axis=1) * inv
+    t = np.sum(e2 * q, axis=1) * inv
+    ok = (np.abs(det) >= 1e-9) & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > 0)
+    if ok.any():
+        return way * float(t[ok].max())
+    mid = tris.mean(axis=1)
+    along = mid @ way
+    return mid[int(np.argmax(along - 0.7 * np.linalg.norm(mid - along[:, None] * way, axis=1)))]
+
+
+def flare_reach(blast: float, radius: float) -> float:
+    """How far a flare spreads over a hull, in ship radii: a laser's is a crackle
+    round the hole it would have made, a torpedo's runs over all of a small ship."""
+    return min(FLARE_REACH[1], max(FLARE_REACH[0], (4.0 + 0.4 * blast) / radius))
+
+
 def _turn_toward(a: np.ndarray, b: np.ndarray, ang: float, t: float) -> np.ndarray:
     """Unit vector t of the way from a to b (unit vectors ang apart), slerped."""
     so = math.sin(ang)
@@ -829,6 +884,22 @@ def camera_basis(eye: np.ndarray, look: np.ndarray, prev_up: np.ndarray | None
 
 
 # -------------------------------------------------------------------- shaders
+_NOISE = """
+float hash(vec3 p) {
+    p = fract(p * 0.3183099 + 0.1);
+    p *= 17.0;
+    return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
+}
+float noise(vec3 x) {
+    vec3 i = floor(x);
+    vec3 f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(mix(hash(i), hash(i + vec3(1, 0, 0)), f.x),
+                   mix(hash(i + vec3(0, 1, 0)), hash(i + vec3(1, 1, 0)), f.x), f.y),
+               mix(mix(hash(i + vec3(0, 0, 1)), hash(i + vec3(1, 0, 1)), f.x),
+                   mix(hash(i + vec3(0, 1, 1)), hash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
+}
+"""
 _MESH_VS = """
 #version 330
 uniform mat4 proj;
@@ -890,6 +961,53 @@ void main() {
     color = vec4(lit, 1.0);
 }
 """
+# a shield soaking a hit: the hull once more, a little larger, lit round where it was struck
+_SKIN_VS = """
+#version 330
+uniform mat4 proj;
+uniform mat3 view;
+uniform mat3 rot;
+uniform vec3 offs;
+uniform float scale;
+uniform float lift;
+in vec3 in_pos;
+in vec3 in_out;              // away from the hull (shared by the faces that meet there)
+out vec3 v_p;                // on the hull, in ship radii
+void main() {
+    v_p = in_pos;
+    gl_Position = proj * vec4(view * (rot * ((in_pos + in_out * lift) * scale) + offs), 1.0);
+}
+"""
+_SKIN_FS = """
+#version 330
+uniform vec3 hit;            // where it was struck, in ship radii
+uniform vec3 rgb;
+uniform float t;             // 0..1 of its life
+uniform float reach;         // ship radii
+uniform float seed;
+uniform float beat;          // which shape the arcs have (they melt from one to the next)
+in vec3 v_p;
+out vec4 color;
+""" + _NOISE + """
+float ridge(vec3 p, float sharp) { return pow(1.0 - abs(2.0 * noise(p) - 1.0), sharp); }
+float arcs(vec3 p, float n) {
+    vec3 o = vec3(n * 3.7 + seed, n * 1.9, seed * 2.3);
+    vec3 q = p + 0.09 * (vec3(noise(p * 11.0 + o), noise(p * 11.0 + o + 9.0), noise(p * 11.0 + o + 19.0)) - 0.5);
+    return ridge(q * 5.0 + o, 20.0) + 0.6 * ridge(q * 11.0 - o, 14.0);
+}
+void main() {
+    float at = distance(v_p, hit), d = at / reach;
+    float fade = 1.0 - t;
+    float front = 0.45 + 0.55 * sqrt(t);                     // it runs out over the hull
+    float within = 1.0 - smoothstep(front * 0.35, front, d);
+    if (within <= 0.0) discard;
+    float arc = mix(arcs(v_p, floor(beat)), arcs(v_p, floor(beat) + 1.0), smoothstep(0.5, 1.0, fract(beat)));
+    float core = exp(-at * at * 60.0) * fade * fade;         // (as small for a big blast)
+    float haze = exp(-at * at * 9.0) * fade * 0.35;
+    float bolt = arc * within * fade;
+    color = vec4(rgb * (bolt * 1.7 + haze + core) + vec3(0.8, 0.92, 1.0) * (core * 1.1 + bolt * bolt * 0.5), 1.0);
+}
+"""
 _SPHERE_VS = """
 #version 330
 uniform mat4 proj;
@@ -947,17 +1065,12 @@ in vec3 i_pos;
 in float i_size;
 in vec4 i_col;               // rgb, intensity
 in vec3 i_kind;              // kind, t (0..1), seed
-in vec3 i_hit;               // shield flare: the impact's direction from the ship (world)
 out vec2 v_uv;
 flat out vec4 v_col;
 flat out vec3 v_kind;
-flat out vec3 v_hit;
 void main() {
     vec3 c = view * i_pos;
     float size = max(i_size, 2.5 * px * max(-c.z, 0.0));
-    v_hit = view * i_hit;
-    if (int(i_kind.x + 0.5) == 3)          // the bubble's near side, in front of the hull
-        c.z += min(i_size, max(-c.z - 1.0, 0.0));
     c.xy += in_corner * size;
     v_uv = in_corner;
     v_col = i_col;
@@ -970,44 +1083,8 @@ _GLOW_FS = """
 in vec2 v_uv;
 flat in vec4 v_col;
 flat in vec3 v_kind;
-flat in vec3 v_hit;
 out vec4 color;
-// distance from the centre of the hexagonal cell p is in: 0 there, 0.5 on an edge
-float hex_cell(vec2 p) {
-    const vec2 s = vec2(1.0, 1.7320508);
-    vec4 hc = floor(vec4(p, p - vec2(0.5, 1.0)) / s.xyxy) + 0.5;
-    vec4 h = vec4(p - hc.xy * s, p - (hc.zw + 0.5) * s);
-    vec2 g = abs(dot(h.xy, h.xy) < dot(h.zw, h.zw) ? h.xy : h.zw);
-    return max(dot(g, s * 0.5), g.x);
-}
-// a shield flare on one side of the bubble (normal n): hex cells lit around
-// the impact h, a ripple running out across the bubble, a hot spot at h
-float flare(vec3 n, vec3 h, vec3 t1, vec3 t2, float t) {
-    float d = acos(clamp(dot(n, h), -1.0, 1.0));             // radians from the impact
-    vec2 q = vec2(dot(n, t1), dot(n, t2)) / (1.0 + dot(n, h)) * 5.0;   // (stereographic)
-    float edge = smoothstep(0.36, 0.48, hex_cell(q));
-    float fade = 1.0 - t;
-    float wave = exp(-pow((d - 0.2 - t * 1.6) / 0.22, 2.0)) * fade * fade;
-    float spot = exp(-d * d * 9.0) * pow(fade, 1.5);
-    float near = exp(-d * d * 2.5) * fade;
-    float lit = (spot * 1.2 + wave * 0.8 + near * 0.35) * (0.08 + edge);
-    return lit * exp(-d * d * 0.5) + spot * 0.5;      // (fading out round the bubble)
-}
-float hash(vec3 p) {
-    p = fract(p * 0.3183099 + 0.1);
-    p *= 17.0;
-    return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
-}
-float noise(vec3 x) {
-    vec3 i = floor(x);
-    vec3 f = fract(x);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(mix(hash(i), hash(i + vec3(1, 0, 0)), f.x),
-                   mix(hash(i + vec3(0, 1, 0)), hash(i + vec3(1, 1, 0)), f.x), f.y),
-               mix(mix(hash(i + vec3(0, 0, 1)), hash(i + vec3(1, 0, 1)), f.x),
-                   mix(hash(i + vec3(0, 1, 1)), hash(i + vec3(1, 1, 1)), f.x), f.y), f.z);
-}
-float fbm(vec3 p) {
+""" + _NOISE + """float fbm(vec3 p) {
     float a = 0.5, s = 0.0;
     for (int i = 0; i < 4; i++) { s += a * noise(p); p *= 2.03; a *= 0.5; }
     return s;
@@ -1033,18 +1110,6 @@ void main() {
     } else if (kind == 1) {                // shock ring
         float ring = exp(-pow((r - 0.85) / 0.06, 2.0));
         outc = rgb * ring * k;
-    } else if (kind == 3) {                // shield flare across the bubble
-        vec3 h = normalize(v_hit);
-        vec3 t1 = normalize(abs(h.z) < 0.9 ? cross(h, vec3(0, 0, 1)) : cross(h, vec3(1, 0, 0)));
-        vec3 t2 = cross(h, t1);
-        float z = sqrt(max(1.0 - r * r, 0.0));
-        float lit = flare(vec3(v_uv, z), h, t1, t2, t)
-                  + 0.25 * flare(vec3(v_uv, -z), h, t1, t2, t);  // the far side, through it
-        float rim = pow(1.0 - z, 4.0) * 0.25 * (1.0 - t) * (1.0 - t);
-        float hot = exp(-pow(acos(clamp(dot(vec3(v_uv, z), h), -1.0, 1.0)), 2.0) * 9.0)
-                  * pow(1.0 - t, 2.0);
-        outc = rgb * (lit + rim) * k + vec3(0.75, 0.9, 1.0) * hot * 0.7 * k;
-        outc *= smoothstep(1.0, 0.96, r);
     } else if (kind == 4) {                // the light round a star, from its edge (t) out
         outc = rgb * pow(clamp((1.0 - r) / (1.0 - t), 0.0, 1.0), 1.6) * k;
     } else {                               // fireball
@@ -1229,6 +1294,7 @@ class Renderer:
         self.out = ctx.framebuffer([self.out_rb])
         self.rec = rec
         self.p_mesh = ctx.program(vertex_shader=_MESH_VS, fragment_shader=_MESH_FS)
+        self.p_skin = ctx.program(vertex_shader=_SKIN_VS, fragment_shader=_SKIN_FS)
         self.p_sphere = ctx.program(vertex_shader=_SPHERE_VS, fragment_shader=_SPHERE_FS)
         self.p_glow = ctx.program(vertex_shader=_GLOW_VS, fragment_shader=_GLOW_FS)
         self.p_bolt = ctx.program(vertex_shader=_BOLT_VS, fragment_shader=_BOLT_FS)
@@ -1238,6 +1304,8 @@ class Renderer:
         self.proj_far = perspective(FOV_Y, self.W / self.H, FAR_NEAR, FAR_FAR)
         self.px = 2 * math.tan(math.radians(FOV_Y) / 2) / self.H
         self.meshes: dict[object, tuple] = {}
+        self.skins: dict[int, tuple] = {}
+        self.hits: dict[tuple, np.ndarray | None] = {}
         self.quad = ctx.buffer(np.array([-1, -1, 1, -1, -1, 1, 1, 1], "f4").tobytes())
         self.strip = ctx.buffer(np.array([0, -1, 1, -1, 0, 1, 1, 1], "f4").tobytes())
         self._spheres: dict[str, object] = {}
@@ -1313,6 +1381,16 @@ class Renderer:
         self.meshes[key] = (vao, engines)
         return self.meshes[key]
 
+    def _skin(self, number: int, model: dict) -> tuple:
+        """A hull as its shield's flare is drawn on it (_SKIN_VS), and its triangles."""
+        got = self.skins.get(number)
+        if got is None:
+            tris, out = skin(model)
+            buf = self.ctx.buffer(np.concatenate([tris, out], axis=2).astype("f4").tobytes())
+            got = self.skins[number] = (self.ctx.vertex_array(
+                self.p_skin, [(buf, "3f 3f", "in_pos", "in_out")]), tris)
+        return got
+
     def _sphere_tex(self, look):
         tex = self._spheres.get(look.name)
         if tex is None:
@@ -1339,7 +1417,7 @@ class Renderer:
         ctx.blend_func = self.mgl.ONE, self.mgl.ONE
         self.fbo.depth_mask = False
         vt = np.ascontiguousarray(view.T, "f4").tobytes()
-        for p in (self.p_stars, self.p_flat, self.p_sphere, self.p_glow, self.p_bolt, self.p_mesh):
+        for p in (self.p_stars, self.p_flat, self.p_sphere, self.p_glow, self.p_bolt, self.p_mesh, self.p_skin):
             p["view"].write(vt)
         self.p_stars["proj"].write(_f4(self.proj_far))
         ctx.enable(self.mgl.PROGRAM_POINT_SIZE)
@@ -1434,6 +1512,7 @@ class Renderer:
                                       0.45 * (1 - age), 0, 0, 0))
                         break
         # explosions and shield flares
+        flares = []
         eff = self.rec.effects
         if len(eff):
             for row in eff:
@@ -1442,13 +1521,18 @@ class Renderer:
                 age = tau - row[0]
                 seed = float(int(row[1]) % 97)
                 if row[11] and 0 <= age < FLARE_TICKS:            # against a shield
-                    glows.append(self._shield_flare(row, eye, tau, seed))
+                    flares.append((row, age / FLARE_TICKS, seed))
                 if not 0 <= age < life:
                     continue
                 t01 = age / life
                 pos = row[3:6] + row[6:9] * age * TICK_S - eye
+                on = self._hit_at(row, tau) if kind != FX.DEATH else None
+                if on is not None:                   # on the hull, where it was struck
+                    pos = on - eye
                 size = float(row[10]) * (1.6 if kind == FX.DEATH else 1.2)
-                glows.append((pos, size, (1.0, 0.6, 0.2), 1.0, 2, t01, seed))
+                if row[11]:                          # a shield took it: its flare is the thing to see
+                    size *= SHIELDED_BLAST
+                glows.append((pos, size, (1.0, 0.6, 0.2), 0.7 * (1.0 - t01) ** 2 if row[11] else 1.0, 2, t01, seed))
                 if kind == FX.DEATH:
                     glows.append((pos, size * (0.6 + 2.2 * t01), (1.0, 0.75, 0.45),
                                   0.8 * (1 - t01), 1, t01, seed))
@@ -1457,6 +1541,8 @@ class Renderer:
         ctx.enable(self.mgl.BLEND)
         ctx.blend_func = self.mgl.ONE, self.mgl.ONE
         self.fbo.depth_mask = False
+        for flare in flares:
+            self._shield_flare(*flare, eye, tau, glows)
         if bolts:
             self._bolts(bolts)
         if glows:
@@ -1523,26 +1609,49 @@ class Renderer:
         p["has_atmo"].value = 1.0 if atmo else 0.0
         self._sphere_vao.render()
 
-    def _shield_flare(self, row, eye: np.ndarray, tau: float, seed: float) -> tuple:
-        """A flare across the struck ship's shield bubble: hex cells lit
-        around the impact and a ripple running out over it (glow kind 3). It
-        rides with the ship, lit where the round struck."""
-        age = tau - row[0]
-        t01 = min(1.0, age / FLARE_TICKS)
-        hit = row[3:6]
+    def _struck(self, row) -> np.ndarray | None:
+        """Where on the hull (ship radii, model axes) an effect's shot hit the ship
+        it is on; None without one, or a hull to hit."""
+        key = (float(row[0]), int(row[1]))
+        if key not in self.hits:
+            tr = self.rec.tracks.get(int(row[2]))
+            then = sample_track(tr, float(row[0])) if tr is not None else None
+            model = D.ship_model(tr.model) if tr is not None else None
+            self.hits[key] = None if then is None or model is None else struck(
+                self._skin(tr.model, model)[1], _axes(then).T @ (row[3:6] - then[0]))
+        return self.hits[key]
+
+    def _hit_at(self, row, tau: float) -> np.ndarray | None:
+        """... and where that is now."""
+        hit = self._struck(row)
+        s = sample_track(self.rec.tracks[int(row[2])], tau) if hit is not None else None
+        return None if s is None else s[0] + _axes(s) @ (hit * _radius(self.rec.tracks[int(row[2])]) * 1.03)
+
+    def _shield_flare(self, row, t01: float, seed: float, eye: np.ndarray, tau: float, glows: list) -> None:
+        """A shield soaking a hit: arcs crawling over the struck ship's hull from
+        where it was hit, and a flash there. It stays at that place on the hull as
+        the ship turns, and spreads further the bigger the blast."""
+        rgb = np.array(SHIELD_RGB) / 255.0
         tr = self.rec.tracks.get(int(row[2]))
         s = sample_track(tr, tau) if tr is not None else None
-        then = sample_track(tr, float(row[0])) if tr is not None else None
-        if s is None or then is None:         # the ship is gone: flare where it was struck
-            return (hit - eye, 30.0, np.array(SHIELD_RGB) / 255.0,
-                    1.0, 3, t01, seed, tuple(_norm(eye - hit)))
-        centre = s[0]
-        rel = hit - then[0]                   # where on the bubble, as the ship was then
-        dist = float(np.linalg.norm(rel))
-        radius = _radius(tr) * SHIELD_BUBBLE  # (the struck point only gives the side)
-        hdir = rel / dist if dist > 1e-3 else s[1]
-        return (centre - eye, radius, np.array(SHIELD_RGB) / 255.0,
-                1.3, 3, t01, seed, tuple(hdir))
+        hit = self._struck(row)
+        if s is None or hit is None:                        # the ship is gone: where it was struck
+            glows.append((row[3:6] - eye, 12.0, rgb, (1.0 - t01) ** 2, 0, 0, 0))
+            return
+        vao, _ = self._skin(tr.model, D.ship_model(tr.model))
+        radius = _radius(tr)
+        rot, off = _axes(s), s[0] - eye
+        p = self.p_skin
+        p["proj"].write(_f4(self.proj))
+        p["rot"].write(np.ascontiguousarray(rot.T, "f4").tobytes())
+        p["offs"].write(np.asarray(off, "f4").tobytes())
+        p["scale"].value, p["lift"].value = radius, SHIELD_SKIN
+        p["hit"].value, p["rgb"].value = tuple(map(float, hit)), tuple(map(float, rgb))
+        p["t"].value, p["seed"].value = float(t01), float(seed)
+        p["beat"].value = float(t01 * FLARE_S * FLARE_BEAT)
+        p["reach"].value = flare_reach(float(row[10]), radius)
+        vao.render()
+        glows.append((self._hit_at(row, tau) - eye, radius * 0.45, rgb, 1.1 * (1.0 - t01) ** 3, 0, 0, 0))
 
     def _draw_mesh(self, vao, off, rot, scale, accent, dead, hot) -> None:
         p = self.p_mesh
@@ -1557,15 +1666,14 @@ class Renderer:
     def _glows(self, glows, proj, fade: bool = True) -> None:
         # a blast right on the camera (a hit on the pilot it rides with) is
         # seen through, not as a wall of fire over the whole frame
-        data = np.array([[*g[0], g[1], *g[2], g[3] * (_near_fade(g[0], g[1]) if fade else 1.0), g[4], g[5], g[6],
-                          *(g[7] if len(g) > 7 else (0.0, 0.0, 1.0))] for g in glows], "f4")
+        data = np.array([[*g[0], g[1], *g[2], g[3] * (_near_fade(g[0], g[1]) if fade else 1.0), g[4], g[5], g[6]]
+                         for g in glows], "f4")
         inst = self.ctx.buffer(data.tobytes())
         p = self.p_glow
         p["proj"].write(_f4(proj))
         p["px"].value = self.px
         vao = self.ctx.vertex_array(p, [(self.quad, "2f", "in_corner"),
-                                        (inst, "3f 1f 4f 3f 3f/i", "i_pos", "i_size", "i_col",
-                                         "i_kind", "i_hit")])
+                                        (inst, "3f 1f 4f 3f/i", "i_pos", "i_size", "i_col", "i_kind")])
         vao.render(self.mgl.TRIANGLE_STRIP, instances=len(glows))
         vao.release()
         inst.release()
