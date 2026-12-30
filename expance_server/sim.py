@@ -4812,6 +4812,8 @@ class Sim:
             return
         self._step_power(v)
         self._reload(v)
+        if v.boss is not None:
+            PD.step(self, v)
         seen: list[tuple[float, Ship]] = []
         pids = (p.id for p in pilots.query(v, VEX_FORGET)) if pilots is not None else self.players
         for pid in pids:

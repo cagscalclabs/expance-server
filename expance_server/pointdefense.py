@@ -2,7 +2,7 @@
 
 A laser (Family.LASER: pulse, burst, beam) with the Efficiency upgrade can do
 it (Emitter.intercept). A pilot switches it on and off with
-ACTION 20; a pilots' station always does it.
+ACTION 20; a pilots' station and a boss (Sim.BOSSES and the sectors' own) always do it.
 
 * Such a gun fires by itself at the nearest round that is a threat, in its arc
   and within REACH of its range, at its usual rate, energy and heat, plus
@@ -76,9 +76,10 @@ def _threat(sim: Sim, s: Ship, r: Rocket) -> bool:
 
 
 def step(sim: Sim, s: Ship) -> None:
-    """Every step of a pilot's ship that has it on, and of a pilots' station:
+    """Every step of a pilot's ship that has it on, of a pilots' station and of a boss:
     before its other fire, once its weapons have cooled (Sim._reload)."""
-    if not sim.rockets or s.warp or s.docked is not None or s.destroyed or s.cloak_on or s.cloaked:
+    if not sim.rockets or s.warp or s.docked is not None or s.destroyed or s.cloaked \
+            or s.cloak_on and s.boss is None:            # (a boss's cloak is always on: it counts while it hides)
         return
     guns = [w for w in s.weapons if getattr(w.tech, "intercept", 0) and sim._weapon_ready(s, w)]
     if not guns:

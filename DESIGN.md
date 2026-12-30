@@ -461,8 +461,9 @@ makes them bend, and more shots miss. Rounds have hit points (`Munition.tough`:
 dart 30, rocket 90, torpedo 180, heavy ones 300), which is what balances it: a big
 enough volley gets through. More Efficiency is more range, so more shots.
 Against ships a station's turrets turn all round; against rounds each laser
-covers its own side (60 deg), so a side without one is open to missiles. The
-Vex and the Time-shifters do not have it.
+covers its own side (60 deg), so a side without one is open to missiles. Every
+boss does it too with the lasers it has, each in its own arc, also as a pilot's ally;
+ordinary Vex and the Time-shifters do not.
 
 **Shield facets.** Each section with a working emitter is a facet; emitters
 in one section pool. A hit goes to the facet whose section axis is nearest

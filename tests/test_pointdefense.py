@@ -231,3 +231,48 @@ def test_a_station_leaves_its_friends_rounds_alone():
     assert not PD._threat(sim, o, r)
     r.owner = t.id
     assert PD._threat(sim, o, r)
+
+
+BOSSES = (*S.BOSSES, S.SHADE_BOSS, S.DYNAMO_BOSS, S.MAW_BOSS)
+
+
+def a_boss(kind):
+    sim, pid, s = ship(on=False)
+    v = sim.spawn_boss(kind, s.sx, s.sy, V.add(s.pos, V.mul(s.frame.fwd, 50_000.0)))
+    v.cloaked = False
+    return sim, pid, s, v
+
+
+def lasers(v):
+    return [w for w in v.weapons if getattr(w.tech, "intercept", False)]
+
+
+@pytest.mark.parametrize("kind", BOSSES, ids=lambda b: b.key)
+def test_every_boss_does_it_with_the_lasers_it_carries(kind):
+    sim, pid, s, v = a_boss(kind)
+    assert {w.part for w in lasers(v)} == {w.part for w in v.weapons if w.part in LASERS} != set()
+    w = lasers(v)[0]
+    r = incoming(sim, v, w.tech.range * PD.REACH * 0.8, way=A.mount_axis(v.frame, w.section),
+                 faction=ContactKind.PLAYER, owner=pid)
+    sim._step_vex(v)
+    assert r.id in {b.round for b in sim.bolts.values()}
+
+
+def test_an_ordinary_vex_does_not():
+    sim, pid, s = ship(on=False)
+    v = sim.spawn_vex(s.sx, s.sy, V.add(s.pos, V.mul(s.frame.fwd, 50_000.0)))
+    incoming(sim, v, 1000.0, way=v.frame.fwd, faction=ContactKind.PLAYER, owner=pid)
+    sim._step_vex(v)
+    assert not sim.bolts
+
+
+def test_a_boss_that_hides_holds_its_fire():
+    sim, pid, s, v = a_boss(S.SHADE_BOSS)
+    v.cloak_on = v.cloaked = True
+    w = lasers(v)[0]
+    incoming(sim, v, 1000.0, way=A.mount_axis(v.frame, w.section), faction=ContactKind.PLAYER, owner=pid)
+    PD.step(sim, v)
+    assert not sim.bolts
+    v.cloaked = False                               # (still switched on: it has just fired)
+    PD.step(sim, v)
+    assert sim.bolts

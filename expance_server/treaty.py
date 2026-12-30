@@ -23,6 +23,7 @@ import textwrap
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
+from . import pointdefense as PD
 from . import protocol as P
 from . import vec as V
 from .clock import ticks
@@ -494,6 +495,8 @@ class Treaties:
         sim, p = self.sim, self.sim.ships.get(v.ally)
         sim._step_power(v)
         sim._reload(v)
+        if v.boss is not None:
+            PD.step(sim, v)
         if p is None or not p.in_space or p.warp or not sim.near(v, p.sx, p.sy):
             return                                 # (it is taken out within a second)
         t = self._quarry(v, p)
