@@ -142,9 +142,9 @@
         <ol class="steps">
           <li><strong>The CE C libraries.</strong> Download <code>clibs.8xg</code> from the <a href="https://github.com/CE-Programming/libraries/releases/latest" target="_blank" rel="noopener">CE-Programming libraries releases&nbsp;↗</a> and send it. It contains LibLoad, graphx, keypadc and fileioc, which the game needs.</li>
           <li><strong>lwIP-CE</strong>, the calculator's network stack. Get it from the <a href="https://github.com/cagscalclabs/lwip-ce/releases" target="_blank" rel="noopener">lwIP-CE releases on GitHub&nbsp;↗</a> (the <a href="https://cagscalclabs.github.io/lwip-ce/getting-started.html" target="_blank" rel="noopener">getting-started guide&nbsp;↗</a> walks through it). Send <code>lwip.8xv</code>, the installer <code>lwIPINST.8xp</code> and every <code>LWIP.*.8xv</code> file from the release, run the installer, and wait for <em>Successfully installed</em>. Use the latest release: the game checks its sign-in with lwIP-CE's built-in cryptography.</li>
-          <li><strong>ExpanCE.</strong> Download <code>EXPANCE.8xp</code> from the <a href="https://github.com/cagscalclabs/expance-client/releases/tag/expance-dev" target="_blank" rel="noopener">latest client build&nbsp;↗</a> and send it to the archive, then run <code>EXPANCE</code>. If lwIP-CE is missing, LibLoad says so and the game won't start.</li>
+          <li><strong>ExpanCE.</strong> Download <code>EXPANCE.8xp</code> from the <a href="https://github.com/cagscalclabs/expance-client/releases/latest" target="_blank" rel="noopener">latest release&nbsp;↗</a> and send it to the archive, then run <code>EXPANCE</code>. If lwIP-CE is missing, LibLoad says so and the game won't start.</li>
         </ol>
-        <div class="callout"><p>Server and client must speak the same protocol version. If the game says <em>VERSION MISMATCH</em>, download the latest client build.</p></div>
+        <div class="callout"><p>Server and client must speak the same protocol version. If the game says <em>VERSION MISMATCH</em>, download the latest release.</p></div>
 
         <h3 id="start-connect">Connecting</h3>
         <figure class="side"><img src="/assets/help/connect.png" width="320" height="240" loading="lazy" alt="The Connect screen: server address, port and callsign"><figcaption>The Connect screen, with the public server filled in.</figcaption></figure>
@@ -251,7 +251,7 @@
           <tr><td>Sell</td><td>A cart of what your hold carries, at half price, sold on <kbd>enter</kbd>.</td></tr>
           <tr><td>Vault</td><td>Your own digital storage, up to 50 t, the same one at every Waypoint and every station you own: <kbd>+</kbd> marks an item to put in, <kbd>−</kbd> one to take aboard, <kbd>enter</kbd> moves them. It is safe when your ship or a station is lost.</td></tr>
           <tr><td>Refit</td><td><kbd>enter</kbd> opens the shipyard (<kbd>clear</kbd> there comes back).</td></tr>
-          <tr><td>Station</td><td>Your own station's name, inventory, modules, pool and members: see <a href="#stations">Your own station</a>.</td></tr>
+          <tr><td>Base Inv, Base Build</td><td>Your own station's name, inventory, modules, pool and members: see <a href="#stations">Your own station</a>.</td></tr>
         </tbody></table></div>
         <div class="shots">
           <figure><img src="/assets/help/buy.png" width="320" height="240" loading="lazy" alt="The Buy tab with two titanium plates in the cart"><figcaption><strong>Buy</strong>: two plates in the cart, not paid for yet.</figcaption></figure>
@@ -620,13 +620,13 @@
       <!-- ============================================================ 12 -->
       <section class="part" id="world" aria-labelledby="world-h">
         <header><h2 id="world-h">The Vex and the world</h2><span>12</span></header>
-        <p>The alpha world is our own solar system, with the planets where they really are, the Waypoint station in high orbit over Earth, and the Moon. The <strong>Vex</strong> are raiders that hold posts around the system. A post's <strong>level</strong> scales each Vex's hull and its bounty: the further out, the tougher.</p>
+        <p>Home is our own solar system, with the planets where they really are, the Waypoint station in high orbit over Earth, and the Moon. The <strong>Vex</strong> are raiders that hold posts around the system. A post's <strong>level</strong> scales each Vex's hull and its bounty: the further out, the tougher.</p>
         {{table:vex_posts}}
         <ul>
           <li>A post starts with one Vex when you first come near. More may join while you stay, one at a time and less likely each time, up to the post's size. A destroyed Vex comes back 90 seconds later, once nobody is near.</li>
           <li>A Vex that spots you within 60 km comes to inspect you. After a few seconds it either turns hostile or leaves you alone for a while. Shooting a Vex turns it, and every Vex within 15 km of it, against you. Docking, warping away or getting 120 km clear ends a Vex's interest in you.</li>
           <li><strong>Dogfights for sport</strong>: type <strong>/spar</strong> and a callsign in chat. If that pilot answers <strong>/spar accept</strong>, your autopilot flies you to them, however far. It begins when you are 10 km apart, near a Waypoint too, and ends when one ship is destroyed. That pilot respawns, and both ships and holds are as they were when it began (damage from before stays). There are no points in it. Docking, warp, 50 km between you, 2 minutes without a hit, or anyone else joining in calls it off, and <strong>/spar reject</strong> does too.</li>
-          <li><strong>Players can fight each other</strong> in the alpha world, except within 20 km of a Waypoint and on docked ships. In that zone nobody does or takes damage (practice drones excepted) and the Vex leave you alone.</li>
+          <li><strong>Players can fight each other</strong>, except within 20 km of a Waypoint and on docked ships. In that zone nobody does or takes damage (practice drones excepted) and the Vex leave you alone.</li>
           <li><strong>No picking on one pilot</strong>: if you start a fight with the same pilot and destroy them 3 times within 24 hours, in a ship at least twice as strong as theirs, the next lock is refused: <em>Target lock rejected. That's enough. Fight someone else.</em> For 7 days you can't lock that pilot, and your fire does nothing to them. If they attack you, you can fight back. Fights they started or joined, fights in which someone helped them, fights near a starbase that belongs to either of you, and <strong>/spar</strong> don't count. Changing ships doesn't get around it, and it ends early if their ship becomes more than half as strong as yours.</li>
           <li>If you are destroyed, you respawn after 3 seconds at the nearest station with a fully repaired ship, for free.</li>
         </ul>
@@ -725,7 +725,8 @@
         <header><h2 id="stations-h">Your own station</h2><span>13</span></header>
         <div class="shots">
           <figure><img src="/assets/help/station.png" width="320" height="240" loading="lazy" alt="A player’s station with Earth behind it"><figcaption>A pilot’s own station in Earth orbit.</figcaption></figure>
-          <figure><img src="/assets/help/station-tab.png" width="320" height="240" loading="lazy" alt="A station's own tab: name, inventory and modules"><figcaption>A station's own tab. (Since then split in two: <strong>Base Inv</strong> and <strong>Base Build</strong>.)</figcaption></figure>
+          <figure><img src="/assets/help/base-inv.png" width="320" height="240" loading="lazy" alt="The Base Inv tab: the station's name, its inventory, its pool and its supply orders"><figcaption><strong>Base Inv</strong>: what is aboard your ship, and what the station holds.</figcaption></figure>
+          <figure><img src="/assets/help/base-build.png" width="320" height="240" loading="lazy" alt="The Base Build tab: the station's modules, section by section"><figcaption><strong>Base Build</strong>: a new station's modules, section by section.</figcaption></figure>
         </div>
         <ul>
           <li><strong>Found it:</strong> in open space, press <kbd>y=</kbd> with nothing in range and pick "Found a station here". It costs 50,000 credits, plus 25,000 for each station you already have (the second is 75,000, the fifth 150,000), and needs a spot 100 km from any other station. You can have up to five stations, one in each sector.</li>

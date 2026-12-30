@@ -362,7 +362,14 @@ class Session:
                         log.warning("%s: rate limit exceeded", self.peer)
                         self.close()
                         break
-                    if not self.handle_frame(msg_type, payload):
+                    try:
+                        more = self.handle_frame(msg_type, payload)
+                    except Exception:            # a bug here costs the pilot this key, not the session
+                        if self.state != self.PLAYING:
+                            raise
+                        log.exception("%s: 0x%02x failed", self.peer, msg_type)
+                        more = True
+                    if not more:
                         self.close()
                         break
                     if self.state == self.CLOSED:

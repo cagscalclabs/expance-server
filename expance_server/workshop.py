@@ -268,6 +268,8 @@ def start(sim: Sim, s: Ship, st: PlayerState, op: int, section: int, slot: int,
     if op == OP_POWER:
         key = (section, slot)
         if alloy:
+            if not _part(s, section, slot):
+                return "No part there."
             if st.offline_slots.pop(key, None) is not None:
                 st.record_dirty = True
                 switch(s, st)

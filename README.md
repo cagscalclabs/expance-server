@@ -4,7 +4,7 @@ Authoritative game server for **ExpanCE**, a multiplayer space combat /
 exploration game for the TI-84 Plus CE. The calculator client is a separate
 project, [expance-client](https://github.com/cagscalclabs/expance-client).
 
-- `PROTOCOL.md` — wire protocol 1.3 (X.Y: X = release, Y = private revision;
+- `PROTOCOL.md` — wire protocol (X.Y: X = release, Y = private revision;
   TCP 7470, little-endian framing). Source of truth; the client carries a
   byte-identical copy.
 - `DESIGN.md` — game design: continuous space, flight and warp, power,

@@ -282,8 +282,10 @@ def op(sim, pid: int, msg: P.PanelOp | P.UiAck) -> P.Ui | None:
     if s.spar and key in (PanelKey.ENTER, PanelKey.DEL, PanelKey.TEXT):
         note = "!Not during a dogfight."
         return space_panel(sim, s, note, show=False) if ui.panel == PanelId.SPACE else build(sim, pid, note)
+    if not ui.panel:
+        return None
     if panel_id != ui.panel:
-        return build(sim, pid, "!That screen is closed.") if ui.panel else None
+        return build(sim, pid, "!That screen is closed.")
     if ui.panel == PanelId.SPACE:
         return space_op(sim, pid, msg)
     if key != PanelKey.DEL:

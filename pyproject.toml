@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "expance-server"
-version = "0.1.0"
+version = "1.0.0"
 description = "Authoritative game server for ExpanCE, a TI-84 Plus CE space game"
 readme = "README.md"
 requires-python = ">=3.12"
