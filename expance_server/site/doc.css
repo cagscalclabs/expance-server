@@ -93,3 +93,7 @@ kbd{display:inline-block;min-width:1.6em;padding:1px 6px;font:12px var(--mono);l
 .part .side{float:right;width:320px;margin:4px 0 14px 26px}.part h3{clear:both}.part .tablewrap,.part .callout,.part .shots,.part .top{clear:both}
 .shots{display:flex;flex-wrap:wrap;gap:18px 22px;margin:14px 0 20px}.shots figure{width:320px;max-width:100%}.shots.small figure{width:140px}
 @media(max-width:1100px){.part .side{float:none;width:auto;max-width:320px;margin:12px 0 16px}}
+.part .tech{border-top:1px solid var(--line);padding:18px 0 4px;clear:both;scroll-margin-top:16px}.part .tech h4{margin:0 0 6px;font-size:16px;font-weight:650;color:#eef6fc}.part .tech h4 code{margin-left:6px}
+.part .tech dl{margin:0 0 12px}.part .tech dl div{display:grid;grid-template-columns:92px minmax(0,1fr);align-items:baseline;padding:1px 0}.part .tech dt{font:600 10.5px var(--mono);letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}.part .tech dd{margin:0;font-size:14px;line-height:1.55;color:#c4d4e2}
+.part .tech table td,.part .tech table.stats td{white-space:normal}.part .tech table.stats td.w{min-width:11em}.part .tech table{min-width:560px}
+.part .tech .none{color:var(--muted);font-size:14px}.part .techindex li{line-height:1.8}

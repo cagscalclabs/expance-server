@@ -292,6 +292,11 @@ def vex_posts() -> str:
     return _table(["Post", "Vex", "Level", "From the station"], rows)
 
 
-TABLES = {"parts": parts, "energy": energy_weapons, "launchers": launchers, "rounds": rounds,
+def techs() -> str:
+    from .techlist import techs as every         # (it uses what is above)
+    return every()
+
+
+TABLES = {"techs": techs, "parts": parts, "energy": energy_weapons, "launchers": launchers, "rounds": rounds,
           "shields": shields, "frames": frames, "templates": templates, "alloys": alloys,
           "items": items, "upgrades": upgrades, "upgrade_example": upgrade_example, "vex_posts": vex_posts}

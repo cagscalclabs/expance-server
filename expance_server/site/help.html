@@ -108,6 +108,20 @@
           </ol></li>
         <li><a href="#stations">13. Your own station</a></li>
         <li><a href="#pda">14. The PDA</a></li>
+        <li><a href="#techs">15. Every tech</a>
+          <ol>
+            <li><a href="#techs-power">Power</a></li>
+            <li><a href="#techs-engines">Engines</a></li>
+            <li><a href="#techs-maneuver">Steering</a></li>
+            <li><a href="#techs-weapons">Weapons</a></li>
+            <li><a href="#techs-shields">Shields</a></li>
+            <li><a href="#techs-armor">Armor</a></li>
+            <li><a href="#techs-thermal">Cooling</a></li>
+            <li><a href="#techs-sensors">Sensors</a></li>
+            <li><a href="#techs-utility">Utility</a></li>
+            <li><a href="#techs-command">Command</a></li>
+            <li><a href="#techs-more">Not modules</a></li>
+          </ol></li>
       </ol>
     </nav>
 
@@ -443,7 +457,7 @@
         <header><h2 id="modules-h">Modules</h2><span>06</span></header>
 
         <h3 id="modules-list">Every part</h3>
-        <p>Power is what a part makes (+) or the most it draws (−) at full level. HP is the module's hit points; armor plates are not modules and can't be knocked out. The four-letter code is what the HUD and the shipyard show.</p>
+        <p>Power is what a part makes (+) or the most it draws (−) at full level. HP is the module's hit points; armor plates are not modules and can't be knocked out. The four-letter code is what the HUD and the shipyard show. <a href="#techs">Every tech</a> has each part in detail, with all its upgrades.</p>
         {{table:parts}}
         <p>Turning: a ship with no working RCS turns 25°/s; RCS clusters add speed in proportion to the ship's mass, up to 120°/s. Cargo slows acceleration and turning in proportion to its mass.</p>
 
@@ -758,6 +772,20 @@
           <li><strong>Commands</strong> work in Comms as they do in the game: a line that starts with <kbd>/</kbd>, such as <code>/who</code>. Only you see the answer. <code>/help</code> lists yours.</li>
           <li><strong>Feed readers:</strong> the alerts are also an RSS feed, at <a href="/news.xml">/news.xml</a>. A reader that notifies you is the way to hear of them while the PDA is closed.</li>
         </ul>
+        <a class="top" href="#top">↑ Back to top</a>
+      </section>
+
+      <!-- ============================================================ 15 -->
+      <section class="part" id="techs" aria-labelledby="techs-h">
+        <header><h2 id="techs-h">Every tech</h2><span>15</span></header>
+        <p>Everything you can fit, one by one: what it does, what it uses, and what each upgrade makes of it. The numbers come straight from the game.</p>
+        <ul>
+          <li><strong>Upgrades</strong> are bought docked, on the module's own page (<kbd>window</kbd>, then <kbd>stat</kbd>), one level at a time. The price shown is for that level alone, so level 3 costs all three. See <a href="#modules-upgrades">Upgrades</a>.</li>
+          <li><strong>On a starbase</strong> the same upgrades go up to level 10, except those with fewer than 3 levels here. A gun's range stops growing at level 3 there too. Sensor arrays take only Range, and fusion reactors only Output.</li>
+          <li><strong>What it uses</strong> is at full power on the <a href="#flying-power">power screen</a>.</li>
+          <li><a href="#weapons-rounds">Rounds</a>, <a href="#workshop">alloys</a> and <a href="#ships-frames">hulls</a> have their own tables.</li>
+        </ul>
+        {{table:techs}}
         <a class="top" href="#top">↑ Back to top</a>
       </section>
     </div>
