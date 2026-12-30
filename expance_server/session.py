@@ -35,6 +35,7 @@ from .render_pool import RenderPool, WorldConfig
 from .sprites import SpriteCache
 from .store import PilotStore, SharedBook, account_key
 from . import stations as SN
+from . import yard as YD
 from .stations import StationBook
 
 SHIP_SAVE_TICKS = ticks(60)   # a playing pilot's ship is saved this often (and on leaving)
@@ -208,6 +209,7 @@ class Session:
         self.last_status: bytes | None = None
         self.last_status_tick = -10_000
         self.launched = False
+        self.yard = False                    # the shipyard has a station's catalog (enter_yard)
         self.last_pm_from: str | None = None   # callsign of last PM received, for /r
         self.notice_sent = False
         self.views_skipped = 0
@@ -478,8 +480,12 @@ class Session:
         elif isinstance(msg, P.SystemsOp):
             self.send(sim.systems(self.pid, msg.op, msg.section, msg.slot, msg.alloy))
         elif isinstance(msg, (P.PanelOp, P.UiAck)):
+            if self.yard:                    # (it comes back to the panel from there)
+                self.leave_yard()
             reply = sim.panel_op(self.pid, msg)
             if reply is not None:
+                if reply.flags & P.UI_F_REFIT and sim.players[self.pid].ui.yard:
+                    self.enter_yard()
                 self.send(reply)
         # a repeated HELLO after WELCOME is ignored
         return True
@@ -667,6 +673,27 @@ class Session:
             self.send(m)
         return True
 
+    def enter_yard(self) -> None:
+        """The shipyard screen is about to open for the station (yard.py)."""
+        sim = self.server.sim
+        st = YD.at(sim, self.pid)
+        if st is None:
+            return
+        self.yard = True
+        parts, frames, templates = YD.catalog(sim, self.pid, st)
+        for m in (*in_frames(parts), frames, templates):
+            self.send(m)
+
+    def leave_yard(self) -> None:
+        """It has closed: the ship's catalog again."""
+        self.yard = False
+        sim = self.server.sim
+        me, ship = sim.players[self.pid], sim.ships.get(self.pid)
+        me.catalog_dirty = False
+        for m in catalog_msgs(ship.design if ship is not None else self.server.store.get(self.key), me.credits,
+                              sim.builds(self.pid), me):
+            self.send(m)
+
     def handle_design(self, msg: P.DesignMsg) -> None:
         mode = 1 if msg.mode else 0
         st = self.server.sim.players[self.pid]
@@ -675,6 +702,13 @@ class Session:
         if refit and (ship is None or ship.docked is None or ship.destroyed):
             self.send(P.DesignResult(mode, 0, credits=st.credits,
                                      text="Dock at a station to refit."))
+            return
+        if msg.design.frame == SH.FrameId.STARBASE:
+            a = YD.design(self.server.sim, self.pid, msg.design, bool(mode))
+            if a.ok and mode:
+                YD.say(self.server.sim, self.pid, a.text)
+                log.info("%s: %r rebuilt a station: %s", self.peer, self.name, a.text)
+            self.send(design_result(mode, a.ok, a.stats, a.charge, a.credits, a.text))
             return
         saved = self.server.store.get(self.key)
         # parts that stay where they are keep the alloy they were built in
@@ -838,7 +872,9 @@ class Session:
             if self.state == self.CLOSED:
                 return
         me = sim.players[self.pid]
-        if me.catalog_dirty:                 # a blueprint home: the shipyard has a new part
+        if self.yard and ((s := sim.ships.get(self.pid)) is None or s.docked is None):
+            self.leave_yard()
+        if me.catalog_dirty and not self.yard:   # a blueprint home: the shipyard has a new part
             me.catalog_dirty = False
             for m in parts_msgs(self.server.sim.builds(self.pid), me):
                 self.send(m)
@@ -935,6 +971,10 @@ def parts_msgs(unlocked=(), st=None) -> list[P.Message]:
     wire = [P.WirePart(int(p.id), p.name, p.abbr, int(p.cat), AD.part_price(st, p.id), p.mass,
                        int(round(p.power * 10)), p.sections, p.blurb)
             for p in SH.PARTS.values() if SH.buildable(p.id, unlocked) and p.id not in SH.BASE_PARTS]
+    return in_frames(wire)
+
+
+def in_frames(wire: list[P.WirePart]) -> list[P.Message]:
     return [P.Parts(wire[i:i + PARTS_PER_FRAME], i, len(wire))
             for i in range(0, len(wire), PARTS_PER_FRAME)]
 

@@ -1,4 +1,4 @@
-"""Testing a station's defenses: the Station tab's "Test defenses, AI waves" and
+"""Testing a station's defenses: the Base Build tab's "Test defenses, AI waves" and
 "Test defenses, self".
 
 A pilot docked at their station (or one they are a member of) has it attacked,

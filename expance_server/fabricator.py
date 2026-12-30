@@ -155,8 +155,7 @@ def set_make(stn: Station, f: dict, item: int) -> None:
 def units(sim: Sim, stn: Station) -> list:
     """The fitted modules (combat.Module), in the order of Station.fabs."""
     ship = sim.ships.get(stn.ship)
-    from .stations import SITES
-    return [ship.hull.module_at(*SITES[k]) if ship is not None else None
+    return [ship.hull.module_at(*stn.site(k)) if ship is not None else None
             for k, entry in enumerate(stn.modules) if entry[0] == PartId.FABRICATOR]
 
 

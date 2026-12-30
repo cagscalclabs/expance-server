@@ -358,7 +358,7 @@ def test_a_pilot_attacks_their_own_base_and_loses_nothing():
     for r in range(p.total):
         q = key(sim, pid, PanelId.STATION, PanelKey.SELECT, r)
         assert P.encode(q) and all(len(x) <= 39 for x in q.detail.split("|"))
-    assert "station" in enter(sim, pid).title and not sim.drills.by_pilot
+    assert "build" in enter(sim, pid).title and not sim.drills.by_pilot
     sim.step()
     assert same(sim, pid, st, was)
 

@@ -61,9 +61,16 @@ def key(sim, pid, panel, k, row=0, tab=0, text=""):
 
 
 def row_of(sim, pid, text):
-    """Index of the first row of the open panel whose cells start with text."""
-    rows = PN._rows(sim, pid)
-    return next(i for i, r in enumerate(rows) if r.cells.startswith(text))
+    """Index of the first row of the open panel whose cells start with text; on a
+    station's Base Inv or Base Build, the one of them that has it is turned to."""
+    ui, s = sim.players[pid].ui, sim.ships[pid]
+    own = [i for i, (k, _) in enumerate(PN._tabs(sim, s)) if k in PN.OWN] if ui.panel == PanelId.STATION else []
+    for tab in dict.fromkeys((ui.tab, *(own if ui.tab in own else ()))):
+        ui.tab = tab
+        for i, r in enumerate(PN._rows(sim, pid)):
+            if r.cells.startswith(text):
+                return i
+    raise StopIteration(text)
 
 
 def page(sim, pid, text, tab=2):
@@ -289,9 +296,9 @@ def test_owner_and_members_dock_and_others_are_refused(world, clock):
     dock_at(world, bob, sb, st)
     assert sb.docked is None
     assert any("members only" in m.text for m in world.drain(bob) if isinstance(m, P.Msg))
-    # Ann names Bob a member (the Station tab)
+    # Ann names Bob a member (the Base Inv tab)
     p = open_station(world, pid, 2)
-    assert p.tabs == ["Vault", "Refit", "Station"]
+    assert p.tabs == ["Vault", "Refit", "Base Inv", "Base Build"]
     r = row_of(world, pid, "Add a member")
     p = key(world, pid, PanelId.STATION, PanelKey.TEXT, r, 2, "Bob")
     assert st.member("bob"), p.note
@@ -313,7 +320,7 @@ def test_a_docked_ship_saves_and_comes_back_to_its_berth(world, clock):
     assert s2.docked == s.docked and s2.berth == st.id
 
 
-# ---- the Station tab: pool, slots, modules, levels --------------------------------------
+# ---- Base Inv and Base Build: pool, slots, modules, levels --------------------------------------
 
 def test_the_pool_pays_for_slots_modules_and_ten_levels(world, clock):
     pid, s = pilot(world, credits=900_000)
@@ -852,7 +859,7 @@ def test_one_vault_at_every_waypoint_and_base_of_ones_own(world, clock):
     bob, sb = pilot(world, "Bob")
     out_in_space(world, sb)
     dock_at(world, bob, sb, st)
-    assert open_station(world, bob, 0).tabs == ["Refit", "Station"]
+    assert open_station(world, bob, 0).tabs == ["Refit", "Base Inv", "Base Build"]
     # and at a Waypoint it is the same one
     world.players[cy].vault = {ItemId.DART: 9}
     open_station(world, cy, 2)
@@ -887,15 +894,18 @@ def test_plates_kept_at_a_base_take_room(world, clock):
     assert st.steel < 5000
 
 
-def test_the_station_tab_keeps_what_belongs_together(world, clock):
+def test_the_stations_two_tabs_keep_what_belongs_together(world, clock):
     pid, s, st = owned_station(world, clock)
     s.cargo[ItemId.STEEL] = 10
     open_station(world, pid, 2)
     names = [r.cells.split("|")[0] for r in PN._rows(world, pid)]
     at = lambda text: next(i for i, n in enumerate(names) if n.startswith(text))     # noqa: E731
     assert at("Inventory") < at("Steel plate") < at("Give credits") == at("In use") - 1
-    assert at("Supply orders") == at("In use") + 1 < at("Modules")
-    assert at("Add a module") == at("Modules") + len(st.modules) + 1 < at("Members")
+    assert at("Supply orders") == at("In use") + 1 < at("Members") and "Self-tests" not in names
+    open_station(world, pid, 3)
+    names = [r.cells.split("|")[0] for r in PN._rows(world, pid)]
+    assert names[0] == "Build in the shipyard" and "Inventory" not in names
+    assert at("Modules") < at("Fore") < at("Aft") < at("Port") < at("Frame structure") < at("Self-tests")
     assert names[-3:] == ["Self-tests", "Test defenses, AI waves", "Test defenses, self"]
 
 
@@ -1072,7 +1082,10 @@ def test_menu_texts_fit_the_calculators_screen(world, clock):
     finish(world, clock, pid, s, stn)
     dock_at(world, pid, s, stn)
     stn.credits, stn.members = 1_500_000, ["Bartholomew1"]
-    walk(3)
+    walk(4)
+    world.players[pid].reach = 9                         # with Buy: five tabs
+    walk(5)
+    assert sum(8 * len(t) + 12 for t in open_station(world, pid).tabs) + 4 <= 320 + 12
 
 
 # ---- its weapons, and finding the site again ------------------------------------------------

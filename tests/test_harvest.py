@@ -177,7 +177,7 @@ def test_a_station_offers_what_its_pilot_has_reached(sim):
     stn = type("Stn", (), dict(slots=4, modules=[], credits=0, steel=0))()
 
     def offered():
-        return {r.act[1] for r in PN._rows_add(sim, s.id, stn) if r.act[:1] == ("fit",)}
+        return {r.act[1] for r in PN._rows_add(sim, s.id, stn, 0) if r.act[:1] == ("fit",)}
     assert set(SH.COLLECTORS) <= set(SN.STATION_PARTS)
     sim.players[s.id].reach = 0
     assert offered() & set(SH.COLLECTORS) == {HEAT}

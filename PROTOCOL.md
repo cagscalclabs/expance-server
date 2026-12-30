@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.37
+# ExpanCE wire protocol, version 1.38
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -51,6 +51,7 @@ here and lands in both repos together.
 | 1.35 | Pages behind a panel row: UI_ACK key 10 (STAT) and UI flag 0x08 (a page is open: STAT and CLEAR go back). Station screens: Store is now Vault, one for each pilot; a station's inventory is on its Station tab |
 | 1.36 | The PDA, the chart's fourth page: UI class 2, sub 3. A planet mission may pay in intel (its row says Intel for the credits) |
 | 1.37 | The quantum teleporter: part 39, upgrade stats 27 Scramble, 28 Intrusion, 29 Efficiency and 30 Beam range; its screen, the chart's fifth page: UI class 7, UI_ACK key 11 (ALPHA) |
+| 1.38 | Building on a player station in the shipyard: DESIGN of frame 200, with the station's PARTS, FRAMES and TEMPLATES sent first (below, TEMPLATES). Its Station tab is now two, Base Inv and Base Build; no new messages |
 
 ## Transport
 
@@ -953,6 +954,19 @@ design itself (a hardpoint fitted, a module bought or sold at Supplies), so
 the shipyard starts a refit from the ship as it is. The client replaces its
 templates and saved design with the new ones.
 
+**A station in the shipyard** (1.38). ENTER on "Build in the shipyard" (a player
+station's Base Build tab) is answered with the station's own catalog and then a UI with
+flag 0x02: PARTS are the modules the pilot may fit there (`cost` is paid from the
+station's pool, with steel on top), FRAMES is frame **200** alone, and TEMPLATES has one
+template, the station as it stands, which is also the current design. The client opens
+the shipyard as for a refit and sends DESIGN with frame 200, mode 0 to check and 1 to
+build. A part listed with `sections` 0 (the control bridge) stays where it is. The frame
+has more slots than the station may have modules; DESIGN_RESULT `text` says how many are
+open, the steel, and the shields (`shields` is 0), `credits` is the pool and `charge`
+what it pays. After a mode 1 that is `ok`, or to leave, the client opens the panel again
+(UI_ACK key 0): the server first sends the ship's PARTS, FRAMES and TEMPLATES
+again, as it does if the pilot leaves the dock meanwhile.
+
 ### DESIGN_RESULT
 
 ```
@@ -1045,7 +1059,7 @@ the owner's supply discount (ENTER spends a diplomacy point), and the owner's
 supply list (ENTER: buy, hold or sell; + / − how many a buy keeps in stock). A Fabricator's page has what it makes and how many to
 keep in stock (+ / −, the owner's), and how it is getting on.
 
-The Station tab's "Test defenses, AI waves" (server only, no new messages): while a
+The Base Build tab's "Test defenses, AI waves" (server only, no new messages): while a
 wave attacks, STATUS has flag 0x02 (docked) clear and shows the station's
 hull, shields, weapons and power for the ship's, and VIEW is of the station from outside; the
 left and right / up and down keys of INPUT turn it, and ACTION 9 ends the

@@ -64,6 +64,7 @@ from .ships import (ALLOYS, COLLECTORS, FRAMES, ITEMS, LAUNCHERS, MUNITIONS, PAR
 from . import advanced as AD
 from . import cloak as CL
 from . import fabricator as FB
+from . import shields as SD
 from .tech import ADVANCED_RANKS, StatId, level_limit, top_level, upgrade_cost
 
 log = logging.getLogger("expance.stations")
@@ -119,7 +120,7 @@ STATION_DOCK = 600.0          # m beyond its radius: docking range
 MAX_MEMBERS = 12
 NAME_MAX = 12                 # a station's name (it goes on the chart: SECTOR)
 CALLSIGN_MAX = 16
-# the daily supply run (the Station tab's "Supply orders")
+# the daily supply run (the Base Inv tab's "Supply orders")
 SUPPLY_DAY_S = 86_400         # s between runs (real time)
 SUPPLY_STEP = 500             # cr a press when the owner sets the budget
 SUPPLY_MAX = 100_000          # cr a day at most
@@ -161,14 +162,26 @@ FIRST_GENERATOR = PartId.FISSION
 SUPPLY_ITEMS = tuple(i.id for i in sorted(ITEMS.values(), key=lambda i: i.id)
                      if i.cat == ItemCat.AMMUNITION and i.stocked)
 
-# where the k-th module sits on the frame: round the six sections, so
-# shields and armor spread over it (the bridge is fore, slot 0)
+# the places for modules on the frame, (section, slot): round the six sections, so
+# that those fitted without a choice spread over it (the bridge is fore, slot 0)
 SITES = tuple((s, i) for i in range(3) for s in range(6)
               if (s, i) != (0, 0) and i < FRAMES[FrameId.STARBASE].slots[s])
 
 
 class StationError(Exception):
     """A station action refused: the text says why (<= 52 chars)."""
+
+
+@dataclass
+class Plan:
+    """Other modules for a station (Station.plan)."""
+    modules: list[list]             # as Station.modules will be
+    fabs: list[dict]                # as Station.fabs will be
+    added: list[int]                # parts to buy ...
+    gone: list[int]                 # ... and parts to take off
+    cr: int                         # from the pool (negative: back into it)
+    steel: int
+    changes: bool
 
 
 @dataclass
@@ -184,7 +197,7 @@ class Station:
     done_at: float = 0.0            # unix time it is finished (0: steel still wanted)
     steel: int = 0                  # steel plates in its stores (after it is finished)
     slots: int = STATION_SLOTS
-    modules: list[list] = field(default_factory=list)   # [part, {stat: level}] in order
+    modules: list[list] = field(default_factory=list)   # [part, {stat: level}, alloy, place (SITES)]
     members: list[str] = field(default_factory=list)
     hull: dict | None = None        # saved damage: {"sections": [[s, a]..], "keel": k, "hp": [..]}
     founded: float = 0.0
@@ -260,6 +273,33 @@ class Station:
         m = self.modules[k]
         return int(m[2]) if len(m) > 2 and int(m[2]) in ALLOYS else Alloy.STEEL
 
+    def places(self) -> list[int]:
+        """The place (index into SITES) of each module. One without (from before
+        they were chosen) has the first that is free."""
+        def own(m) -> int:
+            return m[3] if len(m) > 3 and isinstance(m[3], int) and 0 <= m[3] < len(SITES) else -1
+        taken = {own(m) for m in self.modules}
+        free = [k for k in range(len(SITES)) if k not in taken]
+        out: list[int] = []
+        for m in self.modules[:len(SITES)]:
+            k = own(m)
+            out.append(k if k >= 0 and k not in out else free.pop(0))
+        return out
+
+    def settle(self) -> None:
+        """Every module's place written down: from here on it stays there."""
+        for k, place in enumerate(self.places()):
+            m = self.modules[k]
+            self.modules[k] = [m[0], m[1], self.module_alloy(k), place]
+
+    def site(self, k: int) -> tuple[int, int]:
+        """(section, slot) of the k-th module."""
+        return SITES[self.places()[k]]
+
+    def free_places(self, section: int | None = None) -> list[int]:
+        taken = set(self.places())
+        return [k for k, (s, _) in enumerate(SITES) if k not in taken and section in (None, s)]
+
     def design(self) -> Design:
         """Its frame with the control hub and its modules (upgrades as mods)."""
         f = FRAMES[FrameId.STARBASE]
@@ -269,10 +309,10 @@ class Station:
         alloy_rows[0][0] = self.bridge_alloy
         mods = []
         any_alloy = bool(self.bridge_alloy)
-        for k, entry in enumerate(self.modules[:len(SITES)]):
-            part, levels = entry[0], entry[1]
+        for k, place in enumerate(self.places()):
+            part, levels = self.modules[k][0], self.modules[k][1]
             alloy = self.module_alloy(k)
-            s, i = SITES[k]
+            s, i = SITES[place]
             rows[s][i] = part
             alloy_rows[s][i] = alloy
             if alloy:
@@ -314,14 +354,19 @@ class Station:
         self.slots += 1
         return f"Slot {self.slots} opened: {cr:,} cr, {st} steel."
 
-    def add_module(self, part: int) -> str:
+    def add_module(self, part: int, section: int | None = None) -> str:
+        """`section`: where (None: the first free place)."""
         if part not in STATION_PARTS:
             raise StationError("A station cannot fit that.")
         if len(self.modules) >= self.slots:
             raise StationError("No free slot: buy one first.")
+        free = self.free_places(section)
+        if not free:
+            raise StationError("No room in that section.")
         cr, st = module_price(part)
         self._charge(cr, st)
-        self.modules.append([int(part), {}, Alloy.STEEL])
+        self.settle()
+        self.modules.append([int(part), {}, Alloy.STEEL, free[0]])
         if part == PartId.FABRICATOR:
             self.fabs.append(FB.blank())
         return f"Fitted a {PARTS[part].name.lower()}: {cr:,} cr, {st} steel."
@@ -341,7 +386,8 @@ class Station:
             raise StationError("Only a generator, for another kind.")
         (cr, steel), back = module_price(part), self.refund(k)
         self._charge(cr - back, steel)               # (what the old one gives goes toward it)
-        self.modules[k] = [int(part), {}, Alloy.STEEL]
+        self.settle()
+        self.modules[k] = [int(part), {}, Alloy.STEEL, self.modules[k][3]]
         return f"{PARTS[part].name} in: {cr:,} cr, {steel} steel, {back:,} cr back."
 
     def detach(self, k: int) -> str:
@@ -351,9 +397,49 @@ class Station:
         back = self.refund(k)
         if part == PartId.FABRICATOR:
             del self.fabs[self.fab_index(k)]
+        self.settle()                                # (the others stay where they are)
         del self.modules[k]
         self.credits += back
         return f"Detached the {PARTS[part].name.lower()}: {back:,} cr back."
+
+    def plan(self, rows) -> Plan:
+        """What it takes to have the modules of `rows` (a Design's slots). One that
+        stays where it is keeps its levels and alloy, and so does one that moves; the
+        rest are bought and taken off."""
+        if len(rows) != len(FRAMES[FrameId.STARBASE].slots) or any(
+                len(r) != n for r, n in zip(rows, FRAMES[FrameId.STARBASE].slots)):
+            raise StationError("That is no station.")
+        if rows[0][0] != PartId.BRIDGE:
+            raise StationError("The control bridge stays where it is.")
+        left = {k: int(rows[s][i]) for k, (s, i) in enumerate(SITES) if rows[s][i]}
+        if any(p not in STATION_PARTS for p in left.values()):
+            raise StationError("A station cannot fit that.")
+        if len(left) > self.slots:
+            raise StationError(f"{len(left)} modules, but {self.slots} slots are open.")
+        if not any(p in GENERATORS for p in left.values()):
+            raise StationError("A station needs a generator.")
+        was = self.places()
+        now = {j: k for j, k in enumerate(was) if left.get(k) == self.modules[j][0]}
+        for k in now.values():
+            del left[k]
+        for j, m in enumerate(self.modules):
+            if j not in now and (k := next((k for k, p in left.items() if p == m[0]), None)) is not None:
+                now[j] = k
+                del left[k]
+        gone = [j for j in range(len(self.modules)) if j not in now]
+        mods = [[self.modules[j][0], self.modules[j][1], self.module_alloy(j), now[j]] for j in sorted(now)]
+        mods += [[p, {}, Alloy.STEEL, k] for k, p in left.items()]
+        lost = {self.fab_index(j) for j in gone if self.modules[j][0] == PartId.FABRICATOR}
+        fabs = [f for i, f in enumerate(self.fabs) if i not in lost]
+        fabs += [FB.blank() for p in left.values() if p == PartId.FABRICATOR]
+        price = [module_price(p) for p in left.values()]
+        return Plan(mods, fabs, list(left.values()), [self.modules[j][0] for j in gone],
+                    sum(c for c, _ in price) - sum(self.refund(j) for j in gone), sum(n for _, n in price),
+                    bool(left or gone) or any(was[j] != k for j, k in now.items()))
+
+    def build(self, plan: Plan) -> None:
+        self._charge(plan.cr, plan.steel)
+        self.modules, self.fabs = plan.modules, plan.fabs
 
     def fab_index(self, k: int) -> int:
         """Which of `fabs` module k is."""
@@ -403,7 +489,8 @@ class Station:
         cargo[item] -= n
         if not cargo[item]:
             del cargo[item]
-        self.modules[k] = [part, self.modules[k][1], alloy]
+        self.settle()
+        self.modules[k][2] = alloy
         return f"Rebuilt in {ALLOYS[alloy].name.lower()}: {n} plates."
 
     def rebuild_frame(self, alloy: int, cargo: dict) -> str:
@@ -588,11 +675,15 @@ class Station:
             raise StationError("No such module.")
         return self.modules[k]
 
-    def _charge(self, cr: int, steel: int) -> None:
+    def afford(self, cr: int, steel: int) -> None:
+        """StationError if the pool or the inventory has too little."""
         if self.credits < cr:
             raise StationError(f"The pool needs {cr - self.credits:,} more cr.")
         if self.steel < steel:
             raise StationError(f"The inventory needs {steel - self.steel} more steel.")
+
+    def _charge(self, cr: int, steel: int) -> None:
+        self.afford(cr, steel)
         self.credits -= cr
         self.steel -= steel
 
@@ -603,8 +694,8 @@ class Station:
                 "built": self.built, "done_at": self.done_at, "steel": self.steel,
                 "slots": self.slots, "founded": self.founded,
                 "modules": [[m[0], {str(k): v for k, v in m[1].items()},
-                             *([] if len(m) < 3 or not m[2] else [m[2]])]
-                            for m in self.modules],
+                             self.module_alloy(k), place]
+                            for k, (m, place) in enumerate(zip(self.modules, self.places()))],
                 "members": list(self.members), "hull": self.hull, "budget": self.budget,
                 "restock_at": self.restock_at,
                 "stock": {str(k): v for k, v in self.stock.items() if v > 0},
@@ -654,7 +745,9 @@ class Station:
             raw_alloy = entry[2] if len(entry) > 2 else 0
             alloy = int(raw_alloy) if isinstance(raw_alloy, int) and not isinstance(raw_alloy, bool) \
                 and raw_alloy in ALLOYS else Alloy.STEEL
-            mods.append([p, levels, alloy])
+            place = entry[3] if len(entry) > 3 else -1
+            ok = isinstance(place, int) and not isinstance(place, bool) and 0 <= place < len(SITES)
+            mods.append([p, levels, alloy, *([place] if ok else [])])
         members = [m for m in d.get("members") or () if isinstance(m, str)
                    and 0 < len(m) <= CALLSIGN_MAX][:MAX_MEMBERS]
         name, owner = str(d["name"])[:NAME_MAX], str(d["owner"])[:CALLSIGN_MAX]
@@ -699,7 +792,7 @@ class Station:
         def _alloy(key) -> int:
             v = d.get(key)
             return int(v) if isinstance(v, int) and not isinstance(v, bool) and v in ALLOYS and v > 0 else 0
-        return cls(whole(d["id"], 1), name, owner, whole(sx, 0, 255), whole(sy, 0, 255), pos,
+        st = cls(whole(d["id"], 1), name, owner, whole(sx, 0, 255), whole(sy, 0, 255), pos,
                    whole(d.get("credits", 0)) + back, min(STATION_STEEL, whole(d.get("built", 0))),
                    float(d.get("done_at", 0.0)), whole(d.get("steel", 0)), slots,
                    mods[:slots], members, hull, float(d.get("founded", 0.0)),
@@ -708,6 +801,8 @@ class Station:
                    float(d.get("moved", 0.0)), str(d.get("faction", "")),
                    frame_alloy=_alloy("frame_alloy"), bridge_alloy=_alloy("bridge_alloy"),
                    paid=paid, orders=orders, gave=gave)
+        st.settle()
+        return st
 
 
 def upgrades_of(part: int) -> tuple[int, ...]:
@@ -993,14 +1088,31 @@ def fit_kit(st: Station, needs: dict[int, int]) -> None:
     st.slots = max(st.slots, len(st.kit) + 1)
 
 
+def stands(sim, st: Station, plan: Plan) -> None:
+    """StationError if the place it stands in calls for a module the plan takes off."""
+    if st.faction:
+        return
+    want = site_needs(sim, st.sx, st.sy, st.pos)
+    for part in set(plan.gone):
+        if part == PartId.RADIATOR:
+            heat = starlight(sim, st.sx, st.sy, st.pos)
+            short = heat > 0 and not cooled(heat, cooling(plan.modules))
+        else:
+            short = sum(1 for m in plan.modules if m[0] == part) < want.get(part, 0)
+        if short:
+            raise StationError(f"It could not stand here with fewer: {PARTS[part].name.lower()}.")
+
+
+def cooling(mods) -> float:
+    return sum(PARTS[m[0]].tech.upgraded(m[1]).cooling for m in mods if m[0] == PartId.RADIATOR)
+
+
 def needs(sim, st: Station, k: int, stat: int | None = None) -> bool:
     """Does the place it stands in call for module k (or for its last level of `stat`)?"""
     if not 0 <= k < len(st.modules) or st.faction:
         return False
     part, levels = st.modules[k][0], st.modules[k][1]
     if part == PartId.RADIATOR:
-        def cooling(mods) -> float:
-            return sum(PARTS[m[0]].tech.upgraded(m[1]).cooling for m in mods if m[0] == PartId.RADIATOR)
         less = [] if stat is None else [[part, {**levels, stat: max(0, levels.get(stat, 0) - 1)}]]
         heat = starlight(sim, st.sx, st.sy, st.pos)
         return heat > 0 and not cooled(heat, cooling(st.modules[:k] + less + st.modules[k + 1:]))
@@ -1385,6 +1497,8 @@ def step(sim, ship) -> None:
             st.foes[p.id] = sim.ticks
     for pid in [k for k in st.foes if not is_foe(sim, st, k)]:
         del st.foes[pid]
+    if not st.faction:
+        SD.station(sim, ship, [o for i in st.foes if (o := sim.ships.get(i)) is not None and o.docked is None])
     best = None
     for pid in st.foes:
         o = sim.ships.get(pid)

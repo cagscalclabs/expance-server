@@ -758,12 +758,21 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
   within 20 km ([y=] in space again). With the last plate it is finished
   **30 minutes** later (real time: a restart does not lose it), comes with a
   fission reactor and goes on the chart, the waypoint list and the World Map.
-- **Docking**: its owner and the **members** the owner names (Station tab,
+- **Docking**: its owner and the **members** the owner names (Base Inv tab,
   "Add a member") dock there; everyone else is refused. Docked, [y=] shows
-  **Vault | Refit | Station** (a member: no Vault). The Station tab has its name, its
-  inventory with the pool ("Give credits") and the supply orders, its modules (one row
-  each; [stat] opens a module's page: health, upgrades, better alloys, a fabricator's
-  orders) with "Add a module" under them, the members, the frame and the tests, in that order.
+  **Vault | Refit | Base Inv | Base Build** (a member: no Vault). Base Inv has its name, its
+  inventory with the pool ("Give credits"), the supply orders and the members. Base Build has
+  "Build in the shipyard", its modules section by section (one row each; [stat] opens a
+  module's page: health, upgrades, better alloys, a fabricator's orders) with "Add a module"
+  in each section that has room, the frame and the tests.
+- **Sections**: like a ship it has six, with room for 3 modules aft and to port and 2 in
+  each of the others (fore beside the control bridge). A module stays in the place it was put
+  in. Where it is matters for shields (a section with an emitter covers its side), armor plates
+  (only their own section) and damage and heat (shared by a section); guns fire all round from
+  anywhere. **Build in the shipyard** (`yard.py`) is a ship's refit screen for the station:
+  every change in one order, paid from the pool. Moving is free and keeps levels, alloy and a
+  fabricator's orders; what is taken off gives half back; members add and move, only the owner
+  takes off.
 - **The pool**: a station has its own credits. Members give credits and
   steel to it; slots, modules and upgrades are paid from the pool and its
   stores, never from the pilot.
@@ -786,6 +795,11 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
   blueprint weapon (the solar pulse) is offered to pilots who may build it, and so are
   the Advanced shields and the Advanced emitter: only who has unlocked one can fit it,
   but it works for the whole station, and any member can upgrade it.
+- **Its shields turn by themselves** (`shields.station`; not the Time-shifters'
+  either): charge flows from the other facets to those that face its attackers
+  within 30 km, at half the whole pool a second as with a ship's `)`, but never
+  over 100 %. With no attacker about it evens out. It takes emitters in at least
+  two sections.
 - **Advanced starbases** (`stations.buy_advanced`): 100,000 cr of the pilot's own, on the
   Refit tab once they have docked in ring 4. For good, for every station they own, now
   or later: 1.75 instead of 1.5 for weapons, shields and armor plates
@@ -853,7 +867,7 @@ A pilot can build a station of their own (`stations.py`, `panel.py`):
   are alerted when it comes under attack (again every 30 s while it lasts)
   and as its hull falls past 75, 50 and 25 %; those not on are told when
   they next launch (the latest news of each station, up to six lines).
-- **Testing the defenses** (`drill.py`): on the Station tab
+- **Testing the defenses** (`drill.py`): on the Base Build tab
   ("Test defenses, AI waves", for its owner and members) sends waves of ships at it:
   2 AI skiffs, 2 AI corvettes, 3 Raider corvettes (beam and burst lasers and
   a dart rack, guns two levels up) and 4 Siege corvettes (two plasma cannons

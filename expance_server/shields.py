@@ -17,9 +17,13 @@ moved, never made, and no facet takes more than it holds.
   emitters hold. Each % over 100 heats its section by OVER_HEAT a second; past
   combat.HEAT_LIMIT that burns the structure, and the emitter there fails and
   its charge with it. One that no longer faces a target sheds what is over.
+* A pilots' station does it by itself (station): while attackers are about the
+  charge flows to the facets that face them, at the same FLOW, and with none it
+  evens out. It never overcharges.
 """
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import TYPE_CHECKING
 
 from . import actions as A
@@ -37,6 +41,7 @@ OVER = 2.0          # x its capacity: the most a facet that faces a target takes
 OVER_HEAT = 0.25    # heat a second in its section, for each % over 100
 WARN_HEAT = 70.0    # the pilot is told once a section it heats is this hot ...
 WARN_GAP = ticks(15.0)      # ... and at most this often
+REACH = 30_000.0    # m: a station's shields turn to attackers this close (as far as a ship is locked)
 KEEP = 0.1          # a target's facet changes once another faces it this much better (cosine)
 
 
@@ -64,10 +69,10 @@ def held(s: Ship, room: dict[int, float]) -> dict[int, float]:
     return {sec: min(m * k, s.facets.get(sec, 0.0)) for sec, m in room.items()}
 
 
-def facing(sim: Sim, s: Ship, room: dict[int, float]) -> set[int]:
-    """The facets that face the ships s has locked."""
+def facing(sim: Sim, s: Ship, room: dict[int, float], ships: Iterable[Ship] | None = None) -> set[int]:
+    """The facets that face `ships` (None: those s has locked)."""
     was, s.facing = s.facing, {}
-    for t in sim.locks(s):
+    for t in sim.locks(s) if ships is None else ships:
         if not room or t.destroyed or not sim._in_sight(s, t):
             continue
         way = s.frame.to_body(V.norm(sim.rel(s, t)))
@@ -80,19 +85,39 @@ def facing(sim: Sim, s: Ship, room: dict[int, float]) -> set[int]:
     return set(s.facing.values())
 
 
-def _wanted(have: dict[int, float], room: dict[int, float], front: set[int]) -> dict[int, float]:
+def _wanted(have: dict[int, float], room: dict[int, float], front: set[int], over: float = OVER) -> dict[int, float]:
     """The charge with the facets in `front` as full as it makes them, up to
-    OVER; none of the others keeps more than it holds."""
+    `over`; none of the others keeps more than it holds."""
     total = sum(have.values())
     if not front:
         out = {k: min(room[k], v) for k, v in have.items()}
         more = share(total - sum(out.values()), {k: room[k] - out[k] for k in room})
         return {k: out[k] + more[k] for k in room}
-    out = share(total, {k: room[k] * OVER for k in front})
+    out = share(total, {k: room[k] * over for k in front})
     spare = sum(v for k, v in have.items() if k not in front)
     keep = max(0.0, total - sum(out.values())) / spare if spare > 0 else 0.0
     out.update({k: min(room[k], v * keep) for k, v in have.items() if k not in front})
     return out
+
+
+def _flow(sim: Sim, s: Ship, room: dict[int, float], have: dict[int, float], want: dict[int, float]) -> None:
+    """One step from `have` toward `want`."""
+    moving = max(sum(max(0.0, want[k] - have[k]) for k in room), sum(max(0.0, have[k] - want[k]) for k in room))
+    if moving > 1e-6:
+        part = min(1.0, FLOW * sum(room.values()) * sim.dt / moving)
+        s.facets = {k: have[k] + (want[k] - have[k]) * part for k in room}
+
+
+def station(sim: Sim, s: Ship, foes: Iterable[Ship]) -> None:
+    """Every step of a pilots' station: its charge flows to the facets that face
+    its attackers, or evens out."""
+    room = s.facet_max()
+    if len(room) < 2 or s.blackout:
+        s.facing = {}
+        return
+    front = facing(sim, s, room, [t for t in foes if sim.near(s, t.sx, t.sy) and sim.dist(s, t) <= REACH])
+    have = held(s, room)
+    _flow(sim, s, room, have, _wanted(have, room, front, 1.0) if front else share(sum(have.values()), room))
 
 
 def step(sim: Sim, s: Ship) -> None:
@@ -109,11 +134,7 @@ def step(sim: Sim, s: Ship) -> None:
     if len(room) < 2:                 # (the others are lost: it holds what it can)
         front = set()
     have = held(s, room)
-    want = _wanted(have, room, front)
-    moving = max(sum(max(0.0, want[k] - have[k]) for k in room), sum(max(0.0, have[k] - want[k]) for k in room))
-    if moving > 1e-6:
-        part = min(1.0, FLOW * sum(room.values()) * sim.dt / moving)
-        s.facets = {k: have[k] + (want[k] - have[k]) * part for k in room}
+    _flow(sim, s, room, have, _wanted(have, room, front))
     _heat(sim, s, room)
 
 

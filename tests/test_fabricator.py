@@ -139,7 +139,7 @@ def test_a_starbase_out_there_counts_as_getting_there_and_sells_the_new_goods(wo
     sim = world
     pid, s, st = owned_station(sim, clock, credits=1_000_000)
     p = sim.players[pid]
-    assert p.reach == 0 and [k for k, _ in PN._tabs(sim, s)] == ["vault", "refit", "station"]
+    assert p.reach == 0 and [k for k, _ in PN._tabs(sim, s)] == ["vault", "refit", "inv", "build"]
     st.sx, st.sy = next(iter(ring_cells(6)))
     sim.ships[st.ship].sx, sim.ships[st.ship].sy = st.sx, st.sy
     st.opened = False                                                       # (finished just now)
@@ -147,7 +147,7 @@ def test_a_starbase_out_there_counts_as_getting_there_and_sells_the_new_goods(wo
     assert p.reach == 6
     p.reach = 6
     st.sx, st.sy = sim.ships[st.ship].sx, sim.ships[st.ship].sy = s.sx, s.sy
-    assert [k for k, _ in PN._tabs(sim, s)] == ["vault", "refit", "buy", "station"]
+    assert [k for k, _ in PN._tabs(sim, s)] == ["vault", "refit", "buy", "inv", "build"]
     m = open_station(sim, pid, 2)
     assert m.rows and all("lectrum" in r.cells or r.flags & P.PANEL_ROW_HEAD for r in m.rows)
 
@@ -180,9 +180,10 @@ def test_only_who_has_the_blueprint_fits_one(world, clock):
     pid, s, st = owned_station(sim, clock)
     open_station(sim, pid, 2)
     key(sim, pid, PanelId.STATION, PanelKey.ENTER, row_of(sim, pid, "Add a module"), 2)
-    assert not any(r.act == ("fit", Pt.FABRICATOR) for r in PN._rows(sim, pid))
+    assert not any(r.act[:2] == ("fit", Pt.FABRICATOR) for r in PN._rows(sim, pid))
+    assert any(r.act[:1] == ("fit",) for r in PN._rows(sim, pid))
     sim.players[pid].unlocked.add(Pt.FABRICATOR)
-    assert any(r.act == ("fit", Pt.FABRICATOR) for r in PN._rows(sim, pid))
+    assert any(r.act[:2] == ("fit", Pt.FABRICATOR) for r in PN._rows(sim, pid))
 
 
 def test_recipes_make_no_credits_out_of_steel_and_no_mass_out_of_nothing():
@@ -287,6 +288,7 @@ def test_the_panel_sets_it_and_feeds_the_stock(world, clock):
     key(sim, pid, PanelId.STATION, PanelKey.ADD, row_of(sim, pid, "Keep"), 2)
     assert st.fabs[0]["keep"] == FB.KEEP + FB.KEEP_STEP
     key(sim, pid, PanelId.STATION, PanelKey.STAT, 0, 2)
+    row_of(sim, pid, "Inventory")
     rows = PN._rows(sim, pid)
     at = next(i for i, r in enumerate(rows) if r.act == ("take", I.ELECTRUM))
     for _ in range(12):                                                     # (all nine, no more)

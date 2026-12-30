@@ -6,11 +6,13 @@ from expance_server import protocol as P
 from expance_server import shields as SD
 from expance_server import ships as SH
 from expance_server import sim as S
+from expance_server import stations as SN
 from expance_server import vec as V
 from expance_server.galaxy import Galaxy
 from expance_server.protocol import Action
 from expance_server.ships import PartId, Section
 
+from tests import test_stations as TS
 from tests.test_sim import _facets_design, clear_vex, pilot, texts, undock
 
 FORE, AFT, PORT = Section.FORE, Section.AFT, Section.PORT
@@ -238,3 +240,90 @@ def test_nothing_moves_with_one_facet_or_none(act):
     sim.action(pid, act)
     assert "no working emitter" in texts(sim.drain(pid))[-1]
     assert not s.shield_face and P.Action(19) == Action.SHIELDS_FACE
+
+
+# ---- a pilots' station does it by itself -------------------------------------------------
+
+def base(*sections):
+    """Ann's station with an emitter in each of `sections`, no guns, nobody about."""
+    clk = TS.Clock()
+    sim = S.Sim(Galaxy(7470), stations=SN.StationBook(None, clk), seed=1)
+    pid, s, st = TS.owned_station(sim, clk)
+    st.slots = SN.STATION_MAX_SLOTS
+    st.modules = [[int(EM) if SN.SITES[k][0] in sections else int(PartId.FUSION_REACTOR), {}]
+                  for k in range(6)]
+    SN.refit(sim, st)
+    o = sim.ships[st.ship]
+    o.shield, o.shield_cd = sim.shield_max(o), 0
+    a, t = pilot(sim, _facets_design(EM, EM), "Foe")
+    undock(sim, a, t)
+    return sim, st, o, t, o.facet_max()
+
+
+def run(sim, o, seconds, cd=True):
+    for _ in range(round(seconds / sim.dt)):
+        if cd:
+            o.shield_cd = 100                                 # (no recharge: only what is moved)
+        SN.step(sim, o)
+
+
+SIDES = (Section.PORT, Section.STARBOARD, Section.DORSAL)
+
+
+def test_a_station_turns_its_shields_to_its_attacker_and_evens_out_after():
+    sim, st, o, t, room = base(*SIDES)
+    assert set(room) == set(SIDES)
+    put(o, t, 0.0, -1.0, 0.0)                                 # to port
+    o.facets = {k: 0.0 if k == PORT else v for k, v in room.items()}
+    run(sim, o, 0.1)
+    assert 0 < o.facets[PORT] <= SD.FLOW * sum(room.values()) * 0.2
+    run(sim, o, 5)
+    evened = dict(o.facets)
+    assert max(evened.values()) - min(evened.values()) < 0.5  # it is no foe yet
+    st.foes[t.id] = sim.ticks
+    run(sim, o, 5)
+    assert o.facets[PORT] == pytest.approx(room[PORT], rel=0.01)
+    assert sum(o.facets.values()) == pytest.approx(sum(evened.values()), rel=0.01)       # moved, not made
+    put(o, t, 0.0, 1.0, 0.0)                                  # round the other side
+    run(sim, o, 5)
+    assert o.facets[Section.STARBOARD] == pytest.approx(room[Section.STARBOARD], rel=0.01)
+    del st.foes[t.id]
+    run(sim, o, 5)
+    assert max(o.facets.values()) - min(o.facets.values()) < 0.5
+
+
+def test_a_stations_shields_never_overcharge():
+    sim, st, o, t, room = base(*SIDES)
+    put(o, t, 0.0, -1.0, 0.0)
+    st.foes[t.id] = sim.ticks
+    run(sim, o, 10, cd=False)
+    assert all(o.facets[k] <= room[k] + 1e-6 for k in room) and not o.shield_face
+
+
+def test_what_a_stations_shields_do_not_turn_to():
+    sim, st, o, t, room = base(*SIDES)
+    st.foes[t.id] = sim.ticks
+    put(o, t, 0.0, -1.0, 0.0)
+    t.pos = V.add(o.pos, V.mul(V.sub(t.pos, o.pos), 1.2 * SD.REACH / 3000.0))            # too far off
+    run(sim, o, 0.1)
+    assert not o.facing
+    put(o, t, 0.0, -1.0, 0.0)
+    run(sim, o, 0.1)
+    assert set(o.facing.values()) == {PORT}
+
+
+def test_one_emitter_and_the_time_shifters_are_as_they_were():
+    sim, st, o, t, room = base(PORT)
+    assert set(room) == {PORT}
+    put(o, t, 0.0, 1.0, 0.0)
+    st.foes[t.id] = sim.ticks
+    o.facets = {PORT: 5.0}
+    run(sim, o, 2)
+    assert o.facets == {PORT: pytest.approx(5.0)}
+    sim, st, o, t, room = base(*SIDES)
+    st.faction = "x"
+    put(o, t, 0.0, -1.0, 0.0)
+    st.foes[t.id] = sim.ticks
+    o.facets = {k: 0.0 if k == PORT else v for k, v in room.items()}
+    run(sim, o, 2)
+    assert o.facets[PORT] == 0.0
