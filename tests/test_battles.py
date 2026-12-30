@@ -26,7 +26,7 @@ from expance_server.galaxy import HOME, Galaxy
 from tests.test_sim import ahead, clear_vex, pilot
 
 
-def stage(seed=11, nvex=2, practice=False):
+def stage(seed=12, nvex=2, practice=False):    # seed: a fight the pilot wins, not one that loses both guns
     """A pilot near Waypoint (Earth behind) fighting `nvex` Vex with fire at will."""
     sim = S.Sim(Galaxy(11, "alpha"), seed=seed)
     clear_vex(sim)

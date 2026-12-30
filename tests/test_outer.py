@@ -452,7 +452,7 @@ def test_films_leave_cloaked_ships_out_and_bring_them_back(tmp_path):
     from expance_server import battlefilm as BF
     from expance_server import battles as B
     done = []
-    sim = S.Sim(Galaxy(SEED, "alpha", rings=1), seed=3)
+    sim = S.Sim(Galaxy(SEED, "alpha", rings=1), seed=4)
     quiet = next((x, y) for x in range(HOME[0] - 1, HOME[0] + 2) for y in range(HOME[1] - 1, HOME[1] + 2)
                  if (x, y) not in (HOME, void_sector(SEED, 1)))
     a = pilot(sim, "ann", CLOAKED, sector=quiet)

@@ -5738,7 +5738,9 @@ class Sim:
                     t, r.target = None, 0           # it has lost it: straight on
                 if t is not None and t.in_space and self.near(r, t.sx, t.sy):
                     # pure pursuit with a turn-rate limit
-                    want = self.rel(r, t)
+                    # (at where t was when r was here: ships have moved this step already,
+                    # and a fast one by more than its own length)
+                    want = V.sub(self.rel(r, t), V.mul(t.seen_vel if r.wake else t.vel, self.dt))
                     f = V.Frame(fwd)
                     f.turn_toward(want, math.radians(r.spec.turn) * self.dt)
                     fwd = f.fwd
@@ -5775,8 +5777,7 @@ class Sim:
             if hit is not None:
                 way = self._came_from(r, hit, step)
                 del self.rockets[r.id]
-                rep = r.spec.hit(self, hit, V.mul(self.rel(r, hit), -1.0), r.spec, 1.0, r.owner,
-                                 r.name)
+                rep = r.spec.hit(self, hit, way, r.spec, 1.0, r.owner, r.name)     # (not where it is now: past it)
                 # Damage may remove ships or spawn replacements.
                 targets = None
                 self._effect(r.sx, r.sy, r.pos, FX.BLAST, r.spec.blast, rep,

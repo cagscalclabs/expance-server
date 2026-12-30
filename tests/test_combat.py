@@ -199,3 +199,37 @@ def test_a_merciful_shot_spares_the_bridge_from_the_core_too():
     h.sections[Section.DORSAL].structure = h.sections[Section.DORSAL].max_structure = 500.0
     h._hurt_module(core, core.hp, C.HitReport(int(Section.DORSAL), 0), spare=True)
     assert not core.alive and bridge.hp == bridge.max_hp
+
+
+# ---- which side a round hits: the one it came from, however fast the ship flies
+SIDES = {"right": (3, (0.0, 1.0, 0.0)), "left": (2, (0.0, -1.0, 0.0)), "front": (0, (1.0, 0.0, 0.0)),
+         "behind": (1, (-1.0, 0.0, 0.0)), "above": (4, (0.0, 0.0, 1.0))}
+
+
+@pytest.mark.parametrize("item", ["ROCKET", "TORPEDO", "DART"])
+@pytest.mark.parametrize("speed", [0.0, 200.0, 600.0])
+@pytest.mark.parametrize("side", list(SIDES))
+def test_a_round_hits_the_side_it_came_from(item, speed, side):
+    from expance_server import ships as SH
+    from expance_server import sim as S
+    from expance_server import vec as V
+    from expance_server.combat import section_hit
+    from expance_server.protocol import ContactKind
+    from tests.test_shields import all_round, ship
+    section, way = SIDES[side]
+    sim, pid, s, _ = ship(all_round())
+    mun = SH.MUNITIONS[SH.ItemId[item]]
+    struck = []
+    sim.damage = lambda t, frm, *a, **k: struck.append(section_hit(s.frame.to_body(V.norm(frm)))) if t is s else None
+    s.vel = V.mul(s.frame.fwd, speed)
+    out = s.frame.to_world(way)
+    # flying with the ship, as a round fired from alongside does, and closing
+    r = S.Rocket(sim._alloc_id(), 0, ContactKind.HOSTILE, s.sx, s.sy, V.add(s.pos, V.mul(out, 600.0)),
+                 V.sub(s.vel, V.mul(out, mun.max_speed)), s.vel, s.id, spec=mun)
+    sim.rockets[r.id] = r
+    for _ in range(int(6 / sim.dt)):
+        s.pos = V.add(s.pos, V.mul(s.vel, sim.dt))       # (ships move before rounds do)
+        sim._step_rockets()
+        if struck:
+            break
+    assert struck == [section]
