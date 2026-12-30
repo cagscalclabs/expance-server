@@ -69,6 +69,7 @@ VIEWS_PER_SEC = TICK_RATE    # a VIEW every tick
 SHED_STEPS = ((0.80, 8), (0.90, 4), (0.95, 1))     # (load share, views a second)
 SHED_HYSTERESIS = 0.05
 MAIL_AT_LAUNCH = 5           # private messages told as a pilot launches; the rest are on the PDA
+AWAY_S = 30.0                # a pilot gone this long has signed out: back sooner, nothing is said of it
 LOAD_SAMPLE_TICKS = ticks(1.0)   # read the cgroup once a second
 VIEW_ACK_TIMEOUT = ticks(1.0)    # without an ack, then one VIEW is forced
 SLOW_TICK_LOG_S = 10.0       # after a slow-tick warning, the next waits this long (and counts)
@@ -664,6 +665,9 @@ class Session:
                 if s.pid != self.pid:
                     s.send(P.Msg(P.Channel.ALERT, text))
             self.server.news.post(text, "join")
+            self.server.away.pop(self.key, None)
+        else:
+            self.server.signed_in(self)
         flags = P.WelcomeFlags.HAS_DESIGN if saved else P.WelcomeFlags.NONE
         self.send(P.Welcome(P.PROTO_MAJOR, P.PROTO_MINOR, self.pid, self.server.rate,
                             int(flags), self.server.motd))
@@ -1102,6 +1106,7 @@ class GameServer:
         self.admins = admins                   # the admins' pilot keys
         self.blocks = CMD.Blocks(f"{data_dir}/bans.json" if data_dir else None)
         self.commands = CMD.Commands(self)
+        self.away: dict[str, tuple[str, float]] = {}     # just left: key -> callsign, when that is said
         self.web_talk = WC.WebChat(self, data_dir)       # the website's chat box
         self.pda = Pda(self, data_dir)                   # the pilots' web app
         self.last_ip: dict[str, str] = {}      # pilot key -> address, since the start only
@@ -1212,7 +1217,26 @@ class GameServer:
             if session.delays.count:
                 log.info("player %r views: %s", session.name, session.delays)
             self.sim.remove_player(session.pid)
+            self.away[session.key] = (session.name, time.monotonic() + AWAY_S)
             log.info("player %r (id %d) left", session.name, session.pid)
+
+    # ---- who comes and goes, in the chat
+    def signed_in(self, session: Session) -> None:
+        """Tell the others, unless it is only a lost connection come back."""
+        if self.away.pop(session.key, None) is None:
+            self._note(session.name, "signed in", but=session)
+
+    def _signed_out(self) -> None:
+        """Those who have been gone for AWAY_S have signed out."""
+        now = time.monotonic()
+        for key in [k for k, (_, due) in self.away.items() if due <= now]:
+            self._note(self.away.pop(key)[0], "signed out")
+
+    def _note(self, name: str, text: str, but: Session | None = None) -> None:
+        for s in self.playing():
+            if s is not but:
+                s.send(P.Chat(P.CHAT_NOTE, name, text))
+        self.chat_feed.add(name, text, note=True)
 
     # ---- lifecycle
     async def start(self, host: str = "0.0.0.0", port: int = P.DEFAULT_PORT) -> int:
@@ -1393,6 +1417,8 @@ class GameServer:
             log.warning("the white hole: starting again")
             self.restart_text = EG.OVER_TEXT
             self.restart_asked.set()
+        if self.away:
+            self._signed_out()
         if self.sim.every(STATION_SAVE_TICKS):
             self.save_stations()
         if self.recorder is not None:

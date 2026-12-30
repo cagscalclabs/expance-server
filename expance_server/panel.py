@@ -66,7 +66,7 @@ from . import treaty as TY
 from .protocol import PanelId, PanelKey, UiClass, UiSub, UiKey, UiMask, UI_F_BACK, UI_F_SEL, UI_F_REFIT
 from .ships import (ALLOYS, BASE_PARTS, BLUEPRINT_PAY, GENERATORS, ITEMS, MODULE_ITEM, OUTER_PARTS, PARTS, PERSONAL, PartId, print_name,
                     PRACTICE_ITEM, STATION_MODULES, ItemCat, ItemId, build_plates, buildable,
-                    SECTION_NAMES, cargo_kg, fit_module)
+                    SECTION_NAMES, amount, cargo_kg, fit_module)
 from .store import POINTS
 from .tech import STATS
 
@@ -91,7 +91,7 @@ _KEYMASK = {
                            UiMask.ENTER | UiMask.DEL | UiMask.SECOND | UiMask.TYPE),
     UiClass.CARGO:     int(UiMask.SELECT | UiMask.TAB | UiMask.ENTER | UiMask.DEL | UiMask.SECOND),
     UiClass.SENSORS:   int(UiMask.SELECT | UiMask.SECOND),
-    UiClass.TRANSPORT: int(UiMask.SELECT | UiMask.SECOND),
+    UiClass.TRANSPORT: int(UiMask.SELECT | UiMask.ENTER | UiMask.SECOND),
 }
 
 
@@ -373,7 +373,10 @@ def build(sim, pid: int, note: str = "", flags: int = 0) -> P.Ui:
     elif ui.panel == PanelId.TRANSPORT:
         tabs = []
         title, cols, heads = "Transporter", [80, 60, 0], "Ship|Dist|State"
-        keys = "[^][v] select  [2nd] beam/intrude  [alpha] trade/pacify"
+        keys = "[2nd] intrude  [alpha] send cargo"
+        if ui.page:
+            cols, heads = [104, 0], "Your hold|Qty|Power, each"
+            keys = "[enter] send 1  [2nd] send 10|[clear] back"
     elif ui.panel == PanelId.CARGO:
         tabs = ["Systems", "Cargo"]
         title, cols, heads = "Cargo hold", [104, 0], "Item|Qty|kg"
@@ -395,7 +398,7 @@ def build(sim, pid: int, note: str = "", flags: int = 0) -> P.Ui:
         mods = s.hull.working(_PId.QTEL)
         tech = mods[0].tech if mods else None
         rng_km = f"{tech.range_m / 1000:.0f} km" if tech else "-"
-        pool_str = f"pool {s.active_intrusion['pool']}" if s.active_intrusion else "ready"
+        pool_str = f"{s.active_intrusion['pool']} uses left" if s.active_intrusion else "ready"
         corner, info = rng_km, pool_str
     else:
         corner, info = _header(sim, pid, ui)
@@ -405,7 +408,7 @@ def build(sim, pid: int, note: str = "", flags: int = 0) -> P.Ui:
     detail = rows[ui.sel].detail if rows else ""
     class_, sub = _ui_class_sub(sim, s, ui)
     km = _KEYMASK.get(class_, int(UiMask.SELECT | UiMask.ENTER))
-    ui_flags = UI_F_SEL | (UI_F_BACK if ui.panel == PanelId.STATION and ui.page else 0)
+    ui_flags = UI_F_SEL | (UI_F_BACK if ui.panel in (PanelId.STATION, PanelId.TRANSPORT) and ui.page else 0)
     if flags & P.PANEL_REFIT:
         ui_flags |= UI_F_REFIT
     return P.Ui(class_, sub, ui.tab, tabs, min(255, ui.sel), ui_flags, km, title[:26],
@@ -553,22 +556,23 @@ def _rows_invasion(sim) -> list[Row]:
 
 
 def _rows_transport(sim, pid: int, s) -> list[Row]:
-    """Ships in QTEL beam range: target list for intrusion / trade / beam."""
+    """Ships in QTEL beam range, or (a page) what of the hold can go to one."""
     from . import transport as TR
-    from . import vec as V
     from .ships import PartId as _PId
     mods = s.hull.working(_PId.QTEL)
     if not mods:
         return [Row(DIM, "No working teleporter.", (), "Install a Quantum Teleporter.")]
     tech = mods[0].tech
+    if (page := sim.players[pid].ui.page):
+        to = sim.players.get(page[1])
+        rows = [Row(0, f"{ITEMS[i].name}|{s.cargo[i]:,}|{TR.beam_cost(i, 1, tech):.0f} PU", ("beam", page[1], i),
+                    f"To {to.name if to else 'nobody'}.|[enter] sends 1, [2nd] 10.") for i in TR.sendable(s)]
+        return rows or [Row(DIM, "Nothing in the hold to send.", ())]
     rows = []
     for other_pid, other in sim.ships.items():
-        if other_pid == pid or other.destroyed:
+        if not TR.reaches(sim, s, other, tech):
             continue
-        dist_m = V.dist(s.pos, other.pos)
-        if dist_m > tech.range_m:
-            continue
-        dist_km = dist_m / 1000.0
+        dist_km = sim.dist(s, other) / 1000.0
         shields_up = bool(other.facets)
         name = sim.players[other_pid].name if other_pid in sim.players else other.name
         state = "shielded" if shields_up else ("ACTIVE" if s.active_intrusion
@@ -632,32 +636,28 @@ def _rows_missions(sim, pid: int, s) -> list[Row]:
     return rows
 
 
-def _act_transport(sim, pid: int, s, st, row: Row, key: int) -> str:
-    """Handle SECOND (beam/intrude) and ALPHA (trade/pacify) on a transport row."""
+def _act_transport(sim, pid: int, s, ui: UiState, row: Row, key: int) -> str:
+    """[2nd] on a ship breaks into it, [alpha] opens the hold to send a pilot
+    something; there [enter] and [2nd] send."""
     from . import transport as TR
-    if not row.act or row.act[0] != "transport":
+    if not row.act:
         return ""
+    if row.act[0] == "beam":
+        if key not in (PanelKey.ENTER, PanelKey.SECOND):
+            return ""
+        _, to, item = row.act
+        n, why = TR.beam_cargo(sim, pid, to, item, 10 if key == PanelKey.SECOND else 1)
+        return f"!{why}" if why else f"Sent {amount(item, n)}."
     target_pid: int = row.act[1]
     if key == PanelKey.SECOND:
-        # beam/intrude: if target has no shields, start intrusion; otherwise beam cargo (qty=1 auto)
-        t = sim.ships.get(target_pid)
-        if t is None:
-            return "!Target gone."
-        if bool(t.facets):
-            return "!Target has shields up."
         err = TR.begin_intrusion(sim, pid, target_pid)
         return f"!{err}" if err else "Intrusion started."
     if key == PanelKey.ALPHA:
-        # request trade if player, or pacify if NPC
-        t = sim.ships.get(target_pid)
-        if t is None:
-            return "!Target gone."
         if target_pid in sim.players:
-            err = TR.request_trade(sim, pid, target_pid)
-            return f"!{err}" if err else "Trade request sent."
-        else:
-            err = TR.pacify(sim, pid, target_pid)
-            return f"!{err}" if err else "Diplomacy: ceasefire offered."
+            _open(sim, pid, ui, ("beam", target_pid))
+            return ""
+        err = TR.pacify(sim, pid, target_pid)
+        return f"!{err}" if err else "Diplomacy: ceasefire offered."
     return ""
 
 
@@ -1118,7 +1118,7 @@ def _act(sim, pid: int, ui: UiState, row: Row, key: int, text: str) -> str:
     if ui.panel in (PanelId.CARGO, PanelId.INTEL, PanelId.PDA):
         return ""
     if ui.panel == PanelId.TRANSPORT:
-        return _act_transport(sim, pid, s, st, row, key)
+        return _act_transport(sim, pid, s, ui, row, key)
     if ui.panel == PanelId.MISSIONS:
         return _act_missions(sim, pid, ui, row, key) if row.act else ""
     kind = _tabs(sim, s)[ui.tab][0]

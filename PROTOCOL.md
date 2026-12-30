@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.39
+# ExpanCE wire protocol, version 1.40
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -53,6 +53,7 @@ here and lands in both repos together.
 | 1.37 | The quantum teleporter: part 39, upgrade stats 27 Scramble, 28 Intrusion, 29 Efficiency and 30 Beam range; its screen, the chart's fifth page: UI class 7, UI_ACK key 11 (ALPHA) |
 | 1.38 | Building on a player station in the shipyard: DESIGN of frame 200, with the station's PARTS, FRAMES and TEMPLATES sent first (below, TEMPLATES). Its Station tab is now two, Base Inv and Base Build; no new messages |
 | 1.39 | Point defense: ACTION 20 |
+| 1.40 | CONTACTS kinds 9 (ally) and 10 (a pilot who attacked you); kind 1 is any other pilot. CHAT flag 0x04: a note, "KAI signed in". Panel 7: ALPHA sends cargo to a pilot (a page), in place of the trade |
 
 ## Transport
 
@@ -345,6 +346,10 @@ flag 0x01, `from` WEB or the handle the visitor chose; one longer than 64
 characters comes as several CHATs. The website shows pilots' lines as bubbles at
 their markers on its map (which runs two minutes behind the game). The
 server logs every line.
+With flag 0x04 (1.40) `text` is not said by `from` but of them: "signed in" or
+"signed out", shown as `KAI signed in`, without the colon. A pilot who is back
+within 30 s of a lost connection has done neither, and the very first time is an ALERT ("KAI has
+joined the server!") in its place.
 
 A line that starts with `/` is a command: it is not sent on, and the server
 answers its sender with system MESSAGEs. A private message (`/msg`) reaches
@@ -861,11 +866,14 @@ u8 count            // at most 16, nearest first
 count × { u16 id, u8 kind, i8 rx, i8 ry, i8 rz, u32 range, u8 bearing, u8 hull }
 ```
 
-Kinds: 1 ally (a player ship), 2 enemy (hostile to you), 3 neutral, 4
+Kinds: 1 a pilot, 2 enemy (hostile to you), 3 neutral, 4
 rocket, 6 station (id 0), 8 a player's station (a ship id: it can be
-locked, approached and attacked). (Kind 7, a credit cache, is no longer sent.) The kind is per viewer: a Vex is 2 while
-it is hostile to you and 3 otherwise; a player ship is 2 for 60 s after it
-hit you and 1 otherwise; a player's station is 2 while it is shooting at
+locked, approached and attacked). 9 an ally, 10 a pilot who attacked you (both 1.40). (Kind 7, a credit cache, is no longer sent.) The kind is per viewer: a Vex is 2 while
+it is hostile to you and 3 otherwise; a pilot's ship is 10 for 10 minutes after it
+attacked you (a spar is no attack; also for 60 s after you noticed it scan
+you), else 9 if you made its pilot a member of a station of yours, and 1
+otherwise; a Vex that flies with a pilot by treaty is 9 to that pilot, and to others what
+its pilot is; a player's station is 2 while it is shooting at
 you (for 60 s after you hit it) and 8 otherwise.
 `rx, ry, rz` (−63..63) form a radar plot in the ship's frame: right, forward,
 up, on a square-root range scale (63 = 12 km and beyond). `range` is in
@@ -1114,7 +1122,8 @@ Panel 7 (1.37) is the chart's fifth page, the transporter: UI class 7 (UI_ACK su
 for a ship with a working quantum teleporter; with the ship's own shields up it opens with
 a note to lower them. One row for each ship in beam range (its name, distance, and whether its shields are
 up). Key 7 (SECOND) starts an intrusion on the selected ship if its shields are down; key 11
-(ALPHA) asks a pilot to trade. ALPHA has no bit in `keymask`.
+(ALPHA) on a pilot opens a page (UI flag 0x08, left with STAT) of what the hold has to send them (1.40):
+there ENTER sends 1 and SECOND 10. ALPHA has no bit in `keymask`.
 
 Within 20 km of a Waypoint there is no combat: no damage is done to or by
 a ship there (training and practice drones excepted), and the Vex leave

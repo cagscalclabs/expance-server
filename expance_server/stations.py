@@ -871,6 +871,10 @@ class StationBook:
         """All a pilot's stations, building sites too, oldest first."""
         return sorted((s for s in self.stations.values() if s.owned_by(name)), key=lambda s: s.id)
 
+    def has_member(self, owner: str, name: str) -> bool:
+        """Has `owner` made `name` a member of a station of theirs?"""
+        return any(s.member(name) for s in self.owned(owner))
+
     def unfinished(self, name: str) -> list[Station]:
         """Those of them being built or moved."""
         now = self.now()

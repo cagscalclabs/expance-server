@@ -271,9 +271,10 @@ a quarter of its rating in open space (`harvest.py`; numbers in SHIPS.md).
 - the current sector chart (SECTOR bodies, your position and heading, contacts
   by range and bearing) with a body list; [enter] sets a course to a body;
 - **Tactical** mode ([←]/[→] switch it with the celestial chart): ships
-  within 20 × sensor range (minimum 30 km), labelled ally (players),
-  enemy (a Vex hostile to you, or a player who hit you in the last 60 s) or
-  neutral. [alpha] locks the selected ship (TARGET); [enter] sets an
+  within 20 × sensor range (minimum 30 km), labelled enemy (hostile to you), neutral, player or ally (a
+  pilot you made a member of a starbase of yours, or who flies with you by
+  treaty); a pilot who attacked you in the last 10 minutes is a player in
+  another red (`Sim.standing`; a spar does not count). [alpha] locks the selected ship (TARGET); [enter] sets an
   **intercept**: the autopilot chases it and stops 2.5 km off, matching its
   speed; [X,T,θ,n] locks it and **engages** it (below);
 - the **gravity line** (both charts): from the ship toward the pull on it,

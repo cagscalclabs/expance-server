@@ -29,9 +29,8 @@ def test_every_part_is_there_with_every_upgrade(p):
         cells = [plain(c).strip() for c in re.findall(r"<td.*?>(.*?)</td>", r)]
         top = T.top_level(p.tech, s)
         assert len(cells) == 6
-        if "no effect yet" not in cells[1]:
-            real = cells[2:3 + top]
-            assert len(set(real)) == top + 1 and "—" not in real, (p.name, cells)     # each level changes something
+        real = cells[2:3 + top]
+        assert len(set(real)) == top + 1 and "—" not in real, (p.name, cells)     # each level changes something
         assert cells[3 + top:] == ["—"] * (3 - top)
     if any(s not in T.POINT_STATS for s in p.tech.upgrades):
         for n in range(1, 3):

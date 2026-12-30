@@ -334,7 +334,8 @@ TRAINING_DISTANCE = 3500.0
 # ---- sensors / messages / economy
 RADAR_RANGE = 12000.0
 SHIP_DETECT = 20.0                # ships (drive signatures) show this many sensor ranges out
-FOE_MEMORY = ticks(60)            # a player who shot at you stays "hostile" in CONTACTS
+FOE_MEMORY = ticks(60)            # a player who shot at you counts as hostile ...
+GRUDGE = ticks(600)               # ... and shows as one who attacked you (CONTACTS)
 INTERCEPT_STOP = 2500.0           # m: an intercept course ends this close to the ship
 FOLLOW_DIST = 2000.0              # m: follow mode paces the locked ship at most this far back,
 FOLLOW_DIST_MIN = 800.0           # at least this far (no ramming), and in between at
@@ -3569,9 +3570,28 @@ class Sim:
         """How far out other ships show on sensors (tactical)."""
         return max(TARGET_RANGE, self.sensor_range(s) * SHIP_DETECT)
 
+    def standing(self, viewer: Ship, o: Ship) -> int:
+        """How `o` shows on `viewer`'s sensors (CONTACTS). A pilot is a PLAYER; a
+        FRIEND once the viewer has made them a member of a starbase of theirs; a
+        FOE for GRUDGE after they attacked (a spar is no attack). Who flies with a
+        pilot by treaty shows as that pilot does, and to that pilot as a FRIEND."""
+        who = o.ally or (o.id if o.is_player else 0)
+        if not who:
+            return self.disposition(viewer, o)
+        if who == viewer.id:
+            return P.ContactKind.FRIEND
+        st, them = self.players.get(viewer.id), self.players.get(who)
+        if st is not None and self.ticks - max(st.attacked_by.get(o.id, -GRUDGE - 1),
+                                               st.attacked_by.get(who, -GRUDGE - 1)) <= GRUDGE \
+                or self.pvp and self.intel.resents(viewer.id, who):
+            return P.ContactKind.FOE
+        if st is not None and them is not None and self.book.has_member(st.name, them.name):
+            return P.ContactKind.FRIEND
+        return PLAYER
+
     def disposition(self, viewer: Ship, o: Ship) -> int:
-        """How `o` shows on `viewer`'s sensors: HOSTILE (enemy), NEUTRAL or
-        PLAYER (ally)."""
+        """Whose side `o` is on for `viewer`, as far as a fight goes: HOSTILE,
+        NEUTRAL or PLAYER (what the pilot is shown: standing)."""
         if o.ally:
             st = self.players.get(viewer.id)
             return HOSTILE if st is not None and o.ally != viewer.id and self.ticks - max(
@@ -4134,7 +4154,7 @@ class Sim:
         for d, cid, kind, rel, ship in heapq.nsmallest(P.MAX_CONTACTS, cands, key=lambda c: c[0]):
             hull = 100 if kind == ContactKind.STATION else 0
             if ship is not None:
-                kind = self.disposition(s, ship)
+                kind = self.standing(s, ship)
                 hull = P.HULL_ERR if VD.garbled(self, s, cid) else \
                     int(round(ship.hull.integrity * 100))
             elif kind == ContactKind.STATION:

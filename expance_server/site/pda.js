@@ -58,8 +58,8 @@
     if (!lines.length) return;
     const box = $('chat'), stick = first || atEnd(box);
     for (const x of lines) {
-      line(box, x, x.web ? 'web' : x.from === 'SERVER' ? 'server' : x.from === me ? 'own' : '', x.from);
-      if (!first && tab !== 'chat' && x.from !== me) freshChat++;
+      line(box, x, x.note ? 'note' : x.web ? 'web' : x.from === 'SERVER' ? 'server' : x.from === me ? 'own' : '', x.from);
+      if (!first && tab !== 'chat' && x.from !== me && !x.note) freshChat++;
     }
     if (stick) box.scrollTop = box.scrollHeight;
   }

@@ -11,6 +11,9 @@ MAX_CHAT characters, single spaces) and rate limited: per pilot here, per
 network address and in total on the website (webchat.py). Every line is logged
 (the server log is where an operator reviews chat).
 
+That a pilot signed in or out is a line too, marked as a note (`note`, CHAT flag
+0x04): "KAI signed in", said of them, not by them (GameServer.signed).
+
 The website only ever sees pilots' lines, never where they are: a bubble
 is drawn at the pilot's marker on the map, which runs DELAY seconds behind
 the game (webmap.py).
@@ -81,7 +84,8 @@ class ChatFeed:
             try:
                 raw = json.loads(self.path.read_text())
                 got = [{"id": int(x["id"]), "t": float(x["t"]), "from": str(x["from"]),
-                        "text": str(x["text"]), "web": bool(x["web"])} for x in raw["lines"]]
+                        "text": str(x["text"]), "web": bool(x["web"]),
+                        **({"note": True} if x.get("note") else {})} for x in raw["lines"]]
                 self.next_id = int(raw["next"])
                 self.history.extend(got)
             except (OSError, ValueError, KeyError, TypeError) as e:
@@ -99,10 +103,11 @@ class ChatFeed:
         now = self.clock()
         return [x for x in self.history if x["id"] > after and now - x["t"] < LOG_AGE]
 
-    def add(self, sender: str, text: str, web: bool = False) -> None:
+    def add(self, sender: str, text: str, web: bool = False, note: bool = False) -> None:
         """A line said: a pilot's goes to the feed too, the website's
-        (web) only to the history."""
-        line = {"id": self.next_id, "t": round(self.clock(), 1), "from": sender, "text": text}
+        (web) only to the history. note: not said by them, but of them."""
+        line = {"id": self.next_id, "t": round(self.clock(), 1), "from": sender, "text": text,
+                **({"note": True} if note else {})}
         self.next_id += 1
         self.history.append({**line, "web": web})
         self.dirty = True

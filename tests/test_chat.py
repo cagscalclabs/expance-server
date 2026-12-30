@@ -1,4 +1,5 @@
 """Chat (chat.py): in game (CHAT 0x1A / 0x9C) and from the website (web.py)."""
+import asyncio
 import json
 import urllib.parse
 
@@ -197,3 +198,37 @@ def test_web_chat_json_and_off():
     with pytest.raises(W.HttpError):
         off.handle(W.Request("GET", "/chat.json", "", {}, b"", "1.2.3.4"))
     assert s.handle(W.Request("POST", "/map", "", {}, b"", "1.2.3.4")).status == 405
+
+
+# ---------------------------------------------------------------- who comes and goes
+def test_signing_in_and_out_is_said_in_the_chat(monkeypatch):
+    from expance_server import session as SS
+    monkeypatch.setattr(SS, "AWAY_S", 0.4)
+
+    async def t(server, port):
+        a, b = await Client.connect(port), await Client.connect(port)
+        await a.play("ACE")
+        await b.play("BOB")                              # the first time: an ALERT, as ever
+        m, _ = await a.until(lambda m: isinstance(m, P.Msg) and "joined" in m.text)
+        assert m.text == "BOB has joined the server!"
+
+        def notes():
+            return [(x["from"], x["text"]) for x in json.loads(server.chat_json(0))["lines"] if x.get("note")]
+        assert notes() == []
+        b.send(P.Bye())
+        m, _ = await a.until(lambda m: isinstance(m, P.Chat))
+        assert (m.flags, m.sender, m.text) == (P.CHAT_NOTE, "BOB", "signed out")
+        b = await Client.connect(port)
+        await b.play("BOB")
+        m, _ = await a.until(lambda m: isinstance(m, P.Chat))
+        assert (m.flags, m.sender, m.text) == (P.CHAT_NOTE, "BOB", "signed in")
+        assert notes() == [("BOB", "signed out"), ("BOB", "signed in")]
+        assert [x.get("note") for x in server.chat_feed.since()] == [True, True]      # the PDA and the History too
+        monkeypatch.setattr(SS, "AWAY_S", 60.0)
+        b.send(P.Bye())                                  # a lost connection, back at once: not a word
+        await asyncio.sleep(0.2)
+        b = await Client.connect(port)
+        await b.play("BOB")
+        await asyncio.sleep(0.3)
+        assert len(notes()) == 2 and not server.away
+    run(t)

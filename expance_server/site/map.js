@@ -457,7 +457,7 @@
       const j = await r.json();
       histLines.replaceChildren();
       for (const l of j.lines) {
-        const li = html('li', l.web ? 'web' : '', histLines);
+        const li = html('li', l.note ? 'note' : l.web ? 'web' : '', histLines);
         const tm = html('time', '', li, hhmm(l.t)); tm.dateTime = new Date(l.t * 1000).toISOString();
         html('b', '', li, l.from); html('span', '', li, l.text);
       }

@@ -10,6 +10,7 @@ import pytest
 from expance_server import protocol as P
 from expance_server import ships as SH
 from expance_server import sim as S
+from expance_server import stations as SN
 from expance_server import vec as V
 from expance_server.combat import Damage
 from expance_server.galaxy import Galaxy
@@ -107,7 +108,7 @@ def test_training_drone_is_hostile_from_the_start():
 
 # ---- contacts -------------------------------------------------------------------
 
-def test_players_are_allies_until_they_shoot():
+def test_players_are_players_until_they_shoot():
     sim = S.Sim(Galaxy(7470, "alpha"))
     clear_vex(sim)
     a, sa = pilot(sim, name="A")
@@ -119,10 +120,43 @@ def test_players_are_allies_until_they_shoot():
     sb.pos = V.add(sb.pos, (1e9, 0, 0))
     assert kind_of(sim, a, b) == ContactKind.PLAYER
     sim.damage(sa, sim.rel(sa, sb), Damage(kinetic=3), b)
-    assert kind_of(sim, a, b) == ContactKind.HOSTILE
+    assert kind_of(sim, a, b) == ContactKind.FOE and sim.disposition(sa, sb) == ContactKind.HOSTILE
     assert kind_of(sim, b, a) == ContactKind.PLAYER          # only the victim minds
     sim.ticks += S.FOE_MEMORY + 1
+    assert kind_of(sim, a, b) == ContactKind.FOE and sim.disposition(sa, sb) == ContactKind.PLAYER
+    sim.ticks += S.GRUDGE
     assert kind_of(sim, a, b) == ContactKind.PLAYER
+
+
+def test_a_member_of_my_starbase_is_an_ally_to_me():
+    sim = S.Sim(Galaxy(7470, "alpha"))
+    clear_vex(sim)
+    a, sa = pilot(sim, name="A")
+    b, sb = pilot(sim, name="B")
+    for s in (sa, sb):
+        s.docked = None
+    sb.pos = ahead(sa, 3_000)
+    st = SN.Station(id=1, owner="A", name="Base", sx=sa.sx, sy=sa.sy, pos=sa.pos)
+    sim.book.stations[st.id] = st
+    assert kind_of(sim, a, b) == ContactKind.PLAYER
+    st.members.append("b")
+    assert kind_of(sim, a, b) == ContactKind.FRIEND
+    assert kind_of(sim, b, a) == ContactKind.PLAYER          # (B has not chosen A)
+    sim.players[a].attacked_by[b] = sim.ticks
+    assert kind_of(sim, a, b) == ContactKind.FOE
+
+
+def test_a_spar_makes_nobody_a_foe():
+    sim = S.Sim(Galaxy(7470, "alpha"))
+    clear_vex(sim)
+    a, sa = pilot(sim, name="A")
+    b, sb = pilot(sim, name="B")
+    for s in (sa, sb):
+        s.docked = None
+    sb.pos = ahead(sa, 3_000)
+    sa.spar, sb.spar = b, a
+    sim.damage(sa, sim.rel(sa, sb), Damage(kinetic=3), b)
+    assert not sim.players[a].attacked_by and kind_of(sim, a, b) == ContactKind.PLAYER
 
 
 def test_ships_show_far_beyond_radar(space):

@@ -18,7 +18,7 @@ from . import clock
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 39
+PROTO_MINOR = 40
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = clock.TICK_RATE   # ticks (and VIEWs) a second
@@ -60,6 +60,7 @@ MAX_NOTICE = 600          # NOTICE body text
 MAX_CHAT = 64             # CHAT text
 CHAT_WEB = 0x01           # CHAT flags: from the website
 CHAT_OWN = 0x02           #   your own message, echoed back
+CHAT_NOTE = 0x04          #   not said by them, but of them: "KAI signed in" (1.40)
 ASSET_MAGIC = b"ExpanCEASSETS"
 MAX_PRIMS = 120           # VIEW primitive count
 MAX_SLIDES = 24           # VIEW slide runs
@@ -220,6 +221,8 @@ class ContactKind(IntEnum):
     STATION = 6
     CACHE = 7            # a credit cache (salvage) to fly through
     STARBASE = 8         # a pilot-built station (an entity: lockable, attackable)
+    FRIEND = 9           # an ally: a member of your starbase, or who flies with you by treaty (1.40)
+    FOE = 10             # a pilot who attacked you lately (1.40)
 
 
 class StatusFlags(IntFlag):
@@ -1775,7 +1778,7 @@ class PanelKey(IntEnum):
     TEXT = 8          # text typed for the row (a row with PANEL_ROW_TEXT)
     CLOSE = 9         # the pilot left the screen
     STAT = 10         # [stat]: the page behind the row, or back from it (1.35)
-    ALPHA = 11        # [alpha]: secondary action (QTEL trade / pacify, 1.37)
+    ALPHA = 11        # [alpha]: secondary action (QTEL: send cargo, 1.40)
 
 
 PANEL_SEL = 0x01      # PANEL flags: jump to row `sel`

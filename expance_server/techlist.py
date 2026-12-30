@@ -125,7 +125,8 @@ WHAT = {
     P.QTEL: lambda t: "Beams into a ship whose shields are down, from its own page of the map (your own shields must be "
         f"down too). Every {num(seconds(TR.INTRUSION_TICK))} seconds it either steals 1 to 3 of something in the hold or "
         "turns one of the ship's systems down by 1 to 3. A pilot you do it to may trace the beam back to you: their "
-        "sensors help them, a cloak that is on helps you.",
+        "sensors help them, a cloak that is on helps you. It works only where you could also shoot at the ship. "
+        "It also sends cargo to another pilot in range (alpha), when both have their shields down.",
 }
 
 # modules that take power only for what they do: (what the shipyard's sum counts is in the facts)
@@ -144,7 +145,8 @@ USES = {
     P.QI_DRIVE: lambda t: f"{num(t.energy)} PU a jump, all at once, so it needs several capacitor banks.",
     P.FABRICATOR: lambda t: f"{num(-PARTS[P.FABRICATOR].power)} PU/s while it works, and materials from the station's "
         f"inventory: {_recipe(ItemId.TITANIUM)}, {_recipe(ItemId.ROCKET)}, {_recipe(ItemId.TORPEDO)}.",
-    P.QTEL: lambda t: "Nothing. An intrusion lasts until its uses are gone.",
+    P.QTEL: lambda t: f"{num(t.intrusion_draw)} PU/s from the capacitor during an intrusion, "
+        f"and 1 PU for every {t.efficiency_divisor} kg of cargo sent (at least 1).",
     P.THERMAL_REACTOR: lambda t: "Starlight. No gas.",
     P.INDUCTION_CORE: lambda t: "Electric and magnetic fields. No gas.",
     P.GRAVITY_REACTOR: lambda t: "Gravity. No gas.",
@@ -258,10 +260,10 @@ UPGRADES = {
     S.RESIST: ("Scans of your ship fail more often.", lambda t: f"+{t.resist:g}"),
     S.TARGETING: ("Lock several ships at once (<kbd>apps</kbd>).", lambda t: many(t.locks, "target")),
     S.GAIN: ("More free levels for what it feeds.", lambda t: f"+{t.gain}"),
-    S.QTEL_SCRAMBLE: ("Meant to make the beam harder to trace. <strong>It has no effect yet.</strong>", lambda t: "—"),
-    S.QTEL_INTRUSION: ("More uses in each intrusion.", lambda t: many(t.intrusion_pool, "use")),
-    S.QTEL_EFFICIENCY: ("Meant to make sending cargo take less power, which the teleporter can't do yet. "
-                        "<strong>It has no effect yet.</strong>", lambda t: "—"),
+    S.QTEL_SCRAMBLE: ("Makes the beam harder to trace: added to your roll, 1 to 100, against theirs.", lambda t: f"+{t.scramble_bonus}"),
+    S.QTEL_INTRUSION: ("More uses in each intrusion, which takes more power.",
+                       lambda t: f"{many(t.intrusion_pool, 'use')}, {num(t.intrusion_draw)} PU/s"),
+    S.QTEL_EFFICIENCY: ("Sending cargo takes less power.", lambda t: f"{t.efficiency_divisor:,} kg a PU"),
     S.QTEL_RANGE: ("Reaches ships further away.", lambda t: f"{num(t.range_m / 1000)} km"),
 }
 
