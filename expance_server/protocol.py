@@ -2008,14 +2008,16 @@ class Ui(Message):
         tail = Writer()
         tail.str(self.detail[:104]).str(self.note[:52]).str(self.keys[:120])
         room = MAX_FRAME - 1 - len(w.buf) - 3 - len(tail.buf)
-        rows = []
-        for r in self.rows[:MAX_PANEL_ROWS]:
-            n = 2 + len(r.cells[:PANEL_CELL])
-            if n > room:
-                break
-            rows.append(r)
-            room -= n
-        w.u8(self.total).u8(self.first).u8(len(rows))
+        # as many rows as fit the frame: those farthest from the selected one go
+        rows, first = self.rows[:MAX_PANEL_ROWS], self.first
+        size = [2 + len(r.cells[:PANEL_CELL]) for r in rows]
+        while rows and sum(size) > room:
+            if self.sel - first > first + len(rows) - 1 - self.sel:
+                del rows[0], size[0]
+                first += 1
+            else:
+                del rows[-1], size[-1]
+        w.u8(self.total).u8(first).u8(len(rows))
         for r in rows:
             w.u8(r.flags).str(r.cells[:PANEL_CELL])
         w.buf += tail.buf

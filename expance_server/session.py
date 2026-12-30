@@ -219,6 +219,7 @@ class Session:
         self.views_unacked: deque[int] = deque()
         self.outbuf = bytearray()        # frames queued this event-loop pass
         self.contacts_due = self.power_due = False
+        self.power_asked = False         # a level was just set: its POWER does not wait
         self.instruments = None          # tick since when STATUS, CONTACTS and POWER wait for a VIEW
         self.view_due: asyncio.TimerHandle | None = None   # a VIEW is being drawn: what is queued goes with it
         self.flush_soon = False
@@ -469,6 +470,7 @@ class Session:
                 sim.action(self.pid, msg.action)
         elif isinstance(msg, P.PowerSet):
             sim.set_power(self.pid, msg.system, msg.level)
+            self.power_asked = True          # (shown with the next tick, whatever the views are at)
         elif isinstance(msg, P.Course):
             sim.set_course(self.pid, msg.sx, msg.sy, msg.body)
         elif isinstance(msg, P.Scan):
@@ -479,12 +481,14 @@ class Session:
         elif isinstance(msg, P.Trade):
             self.send(sim.trade(self.pid, msg.item, msg.count))
         elif isinstance(msg, P.SystemsOp):
+            self._view_came()                # (a key waits for this: not for a VIEW nobody looks at)
             self.send(sim.systems(self.pid, msg.op, msg.section, msg.slot, msg.alloy))
         elif isinstance(msg, (P.PanelOp, P.UiAck)):
             if self.yard:                    # (it comes back to the panel from there)
                 self.leave_yard()
             reply = sim.panel_op(self.pid, msg)
             if reply is not None:
+                self._view_came()
                 if reply.flags & P.UI_F_REFIT and sim.players[self.pid].ui.yard:
                     self.enter_yard()
                 self.send(reply)
@@ -899,6 +903,9 @@ class Session:
         elif sim.ticks - self.instruments >= INSTRUMENTS_WAIT:
             self.instruments = sim.ticks     # (paused: on another screen, perhaps)
             self._instruments()
+        if self.power_asked:
+            self.power_asked = self.power_due = False
+            self.send(sim.power_msg(self.pid))
         self.save_dirty()
         if sim.every(SHIP_SAVE_TICKS, self.pid):
             self.save_ship(leaving=False)

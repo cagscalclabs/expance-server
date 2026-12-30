@@ -1044,9 +1044,13 @@ str keys (<= 120)   // key hints, lines '|'-separated
 Row flags: `0x01` a heading (not selectable), `0x02` dim, `0x04` green
 (in a cart, upgraded), `0x08` orange, `0x10` a text row: ENTER types a
 line, sent as PANEL_OP key 8. The rows sent are a window of the list
-around `sel` (the server sends 10; the encoder drops rows that would not
-fit the frame). A client keeps showing the window it has and asks for
-another by selecting a row (key 1).
+around `sel` (the server sends 16; the encoder drops rows that would not
+fit the frame, those farthest from `sel` first). A client moves its cursor
+at once within the window it has and asks for another by selecting a row
+(key 1). An answer to an earlier key may carry an older `sel`: the client
+counts its keys and takes `sel` only from the answer to its last one.
+The server also sends a screen that changed by itself; one whose `sel` is not
+the row last selected is not the answer to that key.
 
 PANEL_OP keys: 0 open (`panel`; `tab` 0xFF starts on the first tab), 1
 select `row`, 2 show tab `tab`, 3 + (add / more / upgrade), 4 − (remove /

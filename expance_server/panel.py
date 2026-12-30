@@ -121,7 +121,8 @@ POINT_HELP = {"diplomacy": "Share blueprints, help the attacked.|Hostiles may sp
               "combat": "Beat a pilot (each one once a week), or|help destroy a boss, once for each.",
               "stealth": "Destroy the Umbra in void space.|A cloak level costs one."}
 SCAN_FLAGS = {"head": P.PANEL_ROW_HEAD, "ok": 0, "warn": P.PANEL_ROW_WARN, "lost": P.PANEL_ROW_DIM}
-WINDOW = 10                  # rows sent at a time (what the calculator shows)
+WINDOW = 16                  # rows sent at a time: the 10 the calculator shows, and where its cursor
+                             # gets to while the answer is on its way
 GIVE_STEP = 1_000            # cr a press when giving credits to a station
 STEEL_STEP = 10              # plates a press, into a station's inventory or out of it
 VAULT_KG = 50_000            # what a pilot's vault holds
