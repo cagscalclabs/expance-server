@@ -261,7 +261,7 @@ def upgrades() -> str:
                 effects.append(f"{spec.name} +{num(spec.step)}")
             elif spec.mode == "less":
                 effects.append(f"{LESS_NAMES.get(s, spec.name)} −{num(spec.step * 100)} %"
-                               + (f" and range +{num(EFFICIENCY_RANGE * 100)} % (Efficiency)"
+                               + (f" and range +{num(EFFICIENCY_RANGE * 100)} %, and lasers can do point defense (Efficiency)"
                                   if s == StatId.EFFICIENCY else ""))
             else:
                 effects.append(f"{spec.name} +{num(spec.step * 100)} %"

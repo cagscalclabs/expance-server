@@ -449,6 +449,21 @@ on one of them, each at its own; a weapon that bears on several takes them in
 turn (`Sim._share`), so single-target is still the way to concentrate fire. ATK Z80
 turns the ship to one target, so it is not available with more than one locked.
 
+**Point defense** (`pointdefense.py`). A laser (pulse, burst or beam) with
+Efficiency 1 or more can shoot down rounds; [.] switches it on and off, and a
+player station always does it. Such a gun fires by itself at the nearest round
+that homes on the ship or will pass close, in its arc and within half its range,
+at its usual rate, energy and heat plus 1 PU, before the pilot's own fire. No
+chance is involved: the bolt flies straight to where the round would be if it kept
+its course (`pointdefense.meet`) and hits if it passes through it. Rounds come
+straight at a ship that flies steadily, so nearly every shot hits; one that dodges
+makes them bend, and more shots miss. Rounds have hit points (`Munition.tough`:
+dart 30, rocket 90, torpedo 180, heavy ones 300), which is what balances it: a big
+enough volley gets through. More Efficiency is more range, so more shots.
+Against ships a station's turrets turn all round; against rounds each laser
+covers its own side (60 deg), so a side without one is open to missiles. The
+Vex and the Time-shifters do not have it.
+
 **Shield facets.** Each section with a working emitter is a facet; emitters
 in one section pool. A hit goes to the facet whose section axis is nearest
 its direction (ties to the stronger), so one emitter covers the ship and two

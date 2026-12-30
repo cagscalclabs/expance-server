@@ -191,10 +191,9 @@ def emit_bolt(sim: Sim, s: Ship, section: int, e, name: str = "laser") -> None:
     if best is not None:
         rel = sim.rel(s, best)
         d = V.length(rel)
-        k = 0.0 if d <= e.full else min(1.0, (d - e.full) / max(1.0, e.range - e.full))
         bolt.target = best.id
         bolt.offset = V.mul(V.norm(rel), -best.radius * 0.6)    # the near side
-        bolt.amount = e.damage - (e.damage - e.damage_far) * k
+        bolt.amount = e.damage_at(d)
         if e.gain is not None:
             bolt.amount *= e.gain(sim, s)
         # the bolt first moves next tick, the target once before that

@@ -57,6 +57,7 @@ from .clock import fticks, ticks
 from .fights import FIGHT_QUIET, Fight
 from .combat import DK_SHIELDED, GENERATOR_SCRAM_HEAT, HEAT_BASE_DISSIPATION, Damage, HitReport, Hull, section_hit
 from . import physics as PH
+from . import pointdefense as PD
 from .galaxy import (FINAL_RING, HEAT_CLEAR, HOME, LS, SECTOR_HALF, SECTOR_M, STAR_NAMES, VOID, Galaxy, SBody,
                      SectorInfo, ring_of)
 from .protocol import (Action, AssetFormat, AssetTag, BodyKind, Channel, Color, ContactKind,
@@ -541,6 +542,7 @@ class Ship:
     multi: bool = False         # multi-target: lock as many as the sensors keep (lock_max)
     extra: list[int] = field(default_factory=list)   # ... those besides `target` (_step_locks)
     aim: int = 0                # ... the one the shot being fired is for (_fire)
+    point_defense: bool = False  # ACTION 20: its lasers shoot at incoming rounds (pointdefense.py)
     third_person: bool = True
     docked: int | None = None
     orbit: Orbit | None = None
@@ -729,6 +731,10 @@ class Rocket:
     side: int = 0                   # an ally's: the pilot it flies with (treaty.py)
     wake: int = 0                   # fired at warp: the pilot whose wake it flies in (wake.py)
     ref: int = -1                   # the body it moves with (its launcher's)
+    hp: float = 0.0                 # left before point defense has it (pointdefense.py)
+
+    def __post_init__(self) -> None:
+        self.hp = self.hp or self.spec.tough
 
 
 @dataclass(eq=False)
@@ -754,6 +760,7 @@ class Bolt:
     section: int = SEC_FORE         # the mount it left (views draw it from there: _bolt_seen)
     reach: float = 0.0              # m to what it was aimed at (a miss: its range)
     wake: int = 0                   # as Rocket's
+    round: int = 0                  # point defense: the round it will hit (target: 0)
 
     @property
     def vel(self) -> V.Vec:
@@ -966,6 +973,7 @@ class PlayerState:
     # lost by switching jobs
     repair_credit: dict = field(default_factory=dict)
     last_incoming: int = -10_000        # tick of the last incoming-round alert
+    last_shot_down: int = -10_000       # ... and of the last word of one its point defense got
     # for the render workers (render_pool.py): who this is, and when their
     # custom assets or the client's sprite pool last changed
     serial: int = field(default_factory=lambda: next(_PLAYER_SERIAL))
@@ -2281,6 +2289,7 @@ class Sim:
             "shield": min(shield, h.stats.shields),
             "capacitor": cap,
             "gas": GA.saved(s),
+            "pd": s.point_defense,
         }
         if st.jobs:
             state["work"] = {"at": self.book.now(), "jobs": WS.save_jobs(st)}
@@ -2350,6 +2359,7 @@ class Sim:
         s.frame = V.Frame(fwd, up)
         s.vel, s.fall, s.set_speed = V.ZERO, V.ZERO, 0.0   # back at rest, out of warp
         s.docked, s.berth = docked, 0
+        s.point_defense = saved.get("pd") is True
         if docked is not None and docked >= len(self.galaxy.sector(sx, sy).bodies):
             # a player station's berth: still there, finished and theirs?
             berth = saved.get("berth")
@@ -2405,6 +2415,7 @@ class Sim:
         ship = self._make_ship(pid, PLAYER, old.name, old.sx, old.sy, old.pos, design)
         ship.frame, ship.docked, ship.cargo = old.frame, old.docked, old.cargo
         ship.target, ship.third_person, ship.multi = old.target, old.third_person, old.multi
+        ship.point_defense = old.point_defense and PD.able(ship)
         self._arm(ship, old.loadout)           # launchers that stay keep their rounds' kind
         for w in ship.weapons:
             w.mag = 0
@@ -2702,6 +2713,8 @@ class Sim:
             self.send(s.id, P.Msg(Channel.SYSTEM, f"Mode {COMBAT_MODES[s.combat_mode]}."))
         elif action == Action.MULTI_TARGET:
             self._toggle_multi(s)
+        elif action == Action.POINT_DEFENSE:
+            PD.toggle(self, s)
         elif action in (Action.SHIELDS_EQUAL, Action.SHIELDS_FACE):
             SD.order(self, s, action == Action.SHIELDS_FACE)
         elif action == Action.TOGGLE_CAMERA:
@@ -4652,6 +4665,8 @@ class Sim:
             if s.dock_req is not None:
                 self._step_dock_request(s)
         self._reload(s)
+        if s.point_defense:
+            PD.step(self, s)
         self._fit_cargo(s)
         st = self.players.get(s.id)
         if st is not None:
@@ -5639,6 +5654,8 @@ class Sim:
         turn = math.radians(BOLT_TRACK_DEG_S) * self.dt
         for b in list(self.bolts.values()):
             if b.id not in self.bolts:       # (an earlier hit ended a test: drill.py)
+                continue
+            if b.round and PD.fly(self, b):
                 continue
             step = b.spec.speed * self.dt
             t = self.ships.get(b.target) if b.target else None

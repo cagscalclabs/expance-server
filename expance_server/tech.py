@@ -34,6 +34,7 @@ from enum import IntEnum
 from typing import Callable, ClassVar
 
 from . import actions as A
+from . import pointdefense as PD
 from .clock import fticks, seconds, ticks
 
 C = 299_792_458.0             # m/s
@@ -644,6 +645,7 @@ class Emitter(Mount):
     bank: int = 3                       # shots in a fire-at-will volley
     hit: Callable = A.hit_laser         # (sim, target, from_world, tech, amount, attacker, name)
     gain: Callable | None = None        # (sim, ship) -> x its damage where the ship is
+    intercept: bool = False             # a laser with Efficiency: it can do point defense (pointdefense.py)
     BOOST: ClassVar = {StatId.DAMAGE: (("damage", "damage_far"), False),
                        StatId.RATE: (("cooldown",), False),
                        StatId.EFFICIENCY: (("energy",), False),
@@ -655,7 +657,13 @@ class Emitter(Mount):
         if n <= 0:
             return t
         k = 1.0 + EFFICIENCY_RANGE * n
-        return dataclasses.replace(t, full=self.full * k, range=self.range * k)
+        return dataclasses.replace(t, full=self.full * k, range=self.range * k,
+                                   intercept=self.family == Family.LASER)
+
+    def damage_at(self, d: float) -> float:
+        """What a shot does from `d` m away."""
+        k = 0.0 if d <= self.full else min(1.0, (d - self.full) / max(1.0, self.range - self.full))
+        return self.damage - (self.damage - self.damage_far) * k
 
     # the pre-1.13 name of `damage`, for the balance notes and old tests
     @property
@@ -673,7 +681,8 @@ class Emitter(Mount):
                 ("Cooldown", f"{seconds(self.cooldown):.1f} s"), ("Energy", f"{self.energy:.1f} PU"),
                 ("Arc", f"{self.arc:.0f} deg"), ("Volley", f"{self.bank} shots"),
                 *([("Starlight", f"x{A.STAR_GAIN_MIN:g} to x{A.STAR_GAIN_MAX:g}")]
-                  if self.gain is not None else [])]
+                  if self.gain is not None else []),
+                *([("Point def.", f"to {_fmt_m(self.range * PD.REACH)}")] if self.intercept else [])]
 
 
 @dataclass(frozen=True)
@@ -712,6 +721,8 @@ class Munition:
     blast: float                        # m: the explosion's size
     style: int                          # look (fx.MOTOR_RGB)
     hit: Callable = A.hit_warhead
+    tough: float = 90.0                 # its hit points, and
+    size: float = 6.0                   # m from its middle that a bolt still hits it (pointdefense.py)
 
     @property
     def guided(self) -> bool:

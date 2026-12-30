@@ -370,16 +370,16 @@ MUNITIONS: dict[int, Munition] = {m.item: m for m in (
     Munition(ItemId.SALVO_ROCKET, Family.ROCKET, 14.0, 22.0, 120.0, 260.0, 900.0, 0.0, ticks(6), ticks(9),
              20.0, 0.0, 24.0, 0, A.hit_warhead),
     Munition(ItemId.TORPEDO, Family.TORPEDO, 30.0, 140.0, 43.0, 65.0, 378.0, 25.0, ticks(30), ticks(35),
-             40.0, 12000.0, 70.0, 1, A.hit_warhead),
+             40.0, 12000.0, 70.0, 1, A.hit_warhead, 180.0, 8.0),
     Munition(ItemId.HEAVY_TORPEDO, Family.TORPEDO, 45.0, 260.0, 32.0, 43.0, 270.0, 15.0, ticks(36),
-             ticks(45), 50.0, 14000.0, 110.0, 1, A.hit_warhead),
+             ticks(45), 50.0, 14000.0, 110.0, 1, A.hit_warhead, 300.0, 10.0),
     Munition(ItemId.TEMPORAL, Family.TORPEDO, 40.0, 320.0, 40.0, 55.0, 330.0, 20.0, ticks(34),
-             ticks(42), 50.0, 14000.0, 130.0, 1, A.hit_temporal),
+             ticks(42), 50.0, 14000.0, 130.0, 1, A.hit_temporal, 300.0, 10.0),
     # a heavy torpedo's yield, but part of it goes straight to the ship (A.hit_grav)
     Munition(ItemId.GRAV_TORPEDO, Family.TORPEDO, 45.0, 260.0, 32.0, 43.0, 270.0, 15.0, ticks(36),
-             ticks(45), 50.0, 14000.0, 110.0, 1, A.hit_grav),
+             ticks(45), 50.0, 14000.0, 110.0, 1, A.hit_grav, 300.0, 10.0),
     Munition(ItemId.DART, Family.DART, 3.0, 9.0, 120.0, 300.0, 900.0, 180.0, ticks(5), ticks(7),
-             15.0, 5000.0, 14.0, 2, A.hit_warhead),
+             15.0, 5000.0, 14.0, 2, A.hit_warhead, 30.0, 4.0),
 )}
 
 

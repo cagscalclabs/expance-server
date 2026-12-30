@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.38
+# ExpanCE wire protocol, version 1.39
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -52,6 +52,7 @@ here and lands in both repos together.
 | 1.36 | The PDA, the chart's fourth page: UI class 2, sub 3. A planet mission may pay in intel (its row says Intel for the credits) |
 | 1.37 | The quantum teleporter: part 39, upgrade stats 27 Scramble, 28 Intrusion, 29 Efficiency and 30 Beam range; its screen, the chart's fifth page: UI class 7, UI_ACK key 11 (ALPHA) |
 | 1.38 | Building on a player station in the shipyard: DESIGN of frame 200, with the station's PARTS, FRAMES and TEMPLATES sent first (below, TEMPLATES). Its Station tab is now two, Base Inv and Base Build; no new messages |
+| 1.39 | Point defense: ACTION 20 |
 
 ## Transport
 
@@ -162,6 +163,7 @@ ACTION codes:
 | 17 | multi-target: one lock, or as many as the sensors keep (below, 1.32) |
 | 18 | shields: share the charge equally between the facets (below, 1.33) |
 | 19 | shields: keep the charge on the facets facing the locked ships (below, 1.33) |
+| 20 | point defense on / off (below, 1.39) |
 
 **Cloak** (ACTION 15). A ship with a working cloaking device is hidden: no
 other pilot's VIEW draws it, and CONTACTS lists it only for a ship whose
@@ -292,6 +294,18 @@ faces a locked ship charges up to 200 % of its capacity; each % over 100 heats
 its section by 0.25 a second, and one that faces none sheds what is over. Both are
 answered with a MESSAGE; STATUS `shield` shows the result. (Before
 2026-12-28 ACTION 19 filled the facets hit in the last 5 s, once.)
+
+**Point defense** (ACTION 20, the client's `.`, 1.39) is switched on and off,
+answered with a MESSAGE; with no laser that can do it, it stays off and the
+MESSAGE says so. While it is on, every laser (pulse, burst, beam) with the
+Efficiency upgrade (stat 3) fires by itself at rounds on their way to the ship,
+in its arc and within half its range, before the pilot's own fire. Each shot
+costs 1 PU more than usual. A bolt flies straight to where the round would be if
+it kept its course, and hits only if it passes through it: one that speeds up or
+turns meanwhile is missed. A round has 30 (dart), 90 (rocket), 180 (torpedo) or
+300 (heavy, temporal and grav torpedo) hit points. It holds its fire docked, at warp and
+under cloak. The setting is kept with the ship. A player station always does it,
+each laser on its own side. Its shots are ordinary bolts in VIEW.
 
 ACTION 9 (the client's [y=]) is the only way to dock; nothing docks by
 itself. Within a station's ring + 600 m and out of warp, it sets the speed to

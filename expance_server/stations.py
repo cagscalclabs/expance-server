@@ -64,6 +64,7 @@ from .ships import (ALLOYS, COLLECTORS, FRAMES, ITEMS, LAUNCHERS, MUNITIONS, PAR
 from . import advanced as AD
 from . import cloak as CL
 from . import fabricator as FB
+from . import pointdefense as PD
 from . import shields as SD
 from .tech import ADVANCED_RANKS, StatId, level_limit, top_level, upgrade_cost
 
@@ -1479,6 +1480,8 @@ def step(sim, ship) -> None:
         _place_feels(sim, st, ship)
         if ship.id not in sim.ships:
             return
+    if not st.faction and st.opened and not _blind(sim, ship):
+        PD.step(sim, ship)
     calm = sim.ticks - ship.last_hit >= STATION_CALM_S * TICK_RATE
     if calm:
         ship.hull.repair_step(STATION_REPAIR * sim.dt, sim.dt)

@@ -18,7 +18,7 @@ from . import clock
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 38
+PROTO_MINOR = 39
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = clock.TICK_RATE   # ticks (and VIEWs) a second
@@ -175,6 +175,7 @@ class Action(IntEnum):
     MULTI_TARGET = 17    # one lock at a time, or as many as the sensors keep (1.32)
     SHIELDS_EQUAL = 18   # share the shields' charge equally between the facets (1.33)
     SHIELDS_FACE = 19    # ... or keep it on those that face the locked ships, until 18
+    POINT_DEFENSE = 20   # lasers with Efficiency shoot down incoming rounds, on / off (1.39)
 
 
 class System(IntEnum):
