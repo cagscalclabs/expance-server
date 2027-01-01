@@ -65,6 +65,27 @@ def test_numpy_is_the_default():
 
 
 @pytest.mark.skipif(not accel.AVAILABLE, reason="numba not installed")
+def test_numba_filters_and_picks_colours_exactly_as_numpy():
+    rng = np.random.default_rng(3)
+    for i in range(120):
+        f = (1, 2, 2, 3)[i % 4]
+        h, w = rng.integers(1, 50, 2)
+        rgb = (rng.random((h * f, w * f, 3)) * 300).astype(np.float32)
+        cov = rng.random((h * f, w * f)) < rng.random()
+        results = []
+        for backend in ("numpy", "numba"):
+            R.use(backend)
+            try:
+                out, alpha = R._downsample(rgb, cov, f)
+                sprite = R.quantize_sprite(R.RGBA(out, alpha, 0, 0, 0), D.PALETTE)
+            finally:
+                R.use("numpy")
+            results.append((out.dtype, out.tobytes(), alpha.dtype, alpha.tobytes(),
+                            sprite and (sprite.colors, sprite.nib.tobytes())))
+        assert results[0] == results[1]
+
+
+@pytest.mark.skipif(not accel.AVAILABLE, reason="numba not installed")
 def test_numba_draws_the_same_pixels(sprite_calls):
     want, got = render_all(sprite_calls, "numpy"), render_all(sprite_calls, "numba")
     for a, b in zip(want, got):

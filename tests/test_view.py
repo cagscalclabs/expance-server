@@ -6,6 +6,8 @@ from expance_server import vec as V
 from expance_server import view as VW
 from expance_server import raster as R
 from expance_server.sprites import SpriteCache
+import random
+
 import numpy as np
 
 FWD = V.Frame((1.0, 0.0, 0.0))
@@ -156,6 +158,17 @@ def test_mesh_straddling_the_camera_is_clipped_not_dropped_to_lines():
     assert [p.op for p in dl.prims] == [P.Op.SPRITE]
     img, mask = _sprite_image(cache, dl.prims[0])
     assert mask.mean() > 0.5                 # the near face fills most of it
+
+
+def test_a_detail_edge_cut_at_the_near_plane_can_always_be_projected():
+    """Rounding used to leave the cut end just behind the plane now and then,
+    where project() has no answer, and the whole VIEW failed."""
+    rng = random.Random(1)
+    for _ in range(3000):
+        behind = (rng.uniform(-9, 9), rng.uniform(-9, 9), VW.NEAR - rng.uniform(1e-9, 20))
+        ahead = (1.0, 2.0, VW.NEAR + rng.uniform(0, 20))
+        for ends in ((behind, ahead), (ahead, behind)):
+            assert all(VW.project(p) is not None for p in VW._clip_near(*ends))
 
 
 def test_mesh_without_sprite_cache_falls_back_to_outlines():

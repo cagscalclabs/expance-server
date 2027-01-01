@@ -133,8 +133,23 @@ def model_from_wire(wm: P.WireModel) -> dict:
             "faces": faces}
 
 
+_SCALED: dict[tuple[int, float], tuple[dict, dict]] = {}
+
+
 def scaled(model: dict, radius: float) -> dict:
-    """A copy of a render model scaled so its radius is `radius` m."""
+    """A copy of a render model scaled so its radius is `radius` m. The same
+    copy each time (every view asks for every ship's): don't change it."""
+    hit = _SCALED.get((id(model), radius))
+    if hit is not None and hit[0] is model:
+        return hit[1]
+    if len(_SCALED) >= 512:                  # custom models come and go with players
+        _SCALED.clear()
+    out = _scaled(model, radius)
+    _SCALED[id(model), radius] = (model, out)    # holding `model` keeps its id unique
+    return out
+
+
+def _scaled(model: dict, radius: float) -> dict:
     k = radius / model["radius"]
     return {"radius": radius,
             "verts": [(v[0] * k, v[1] * k, v[2] * k) for v in model["verts"]],
@@ -530,7 +545,9 @@ def draw_model(dl: DrawList, cam: Camera, model: int | dict, pos: V.Vec, frame: 
         return None
     size_px = FOCAL * m["radius"] / c[2]
     if size_px < grow_to:
-        m = scaled(m, m["radius"] * grow_to / size_px)
+        k = m["radius"] * grow_to / size_px / m["radius"]    # (as scaled(), for this view only)
+        m = dict(m, vert_array=_vert_array(m) * k,
+                 engines=[(e[0] * k, e[1] * k, e[2] * k) for e in m["engines"]])
         size_px = grow_to
     if size_px < min_px:
         dl.flush_meshes()
@@ -542,16 +559,16 @@ def draw_model(dl: DrawList, cam: Camera, model: int | dict, pos: V.Vec, frame: 
         dl.flush_meshes()
         dl.texture(texture, centre[0], centre[1], size_px, obj=obj)
         return centre
-    # every vertex at once (numpy); the per-line code below works on lists
+    # every vertex at once (numpy); the per-line code works on lists (_points)
     A, t = cam.model_xform(pos, frame)
-    pnp = np.asarray(m["verts"], np.float64).reshape(-1, 3) @ A + t
-    pts = [tuple(p) for p in pnp.tolist()]
+    pnp = _vert_array(m) @ A + t
     faces = m.get("faces") or []
     fa = _face_arrays(faces) if faces else None
-    front = _front_faces(fa, pnp, A) if faces else None
+    side = _face_sides(fa, pnp, A) if faces else None
+    front = fa.two | (side < 0.0) if faces else None
     sprite = None
     if faces and dl.sprites is not None:
-        sprite = _mesh_sprite(dl, m, fa, pnp, pts, front, A, base, sect_heat, sect_struct,
+        sprite = _mesh_sprite(dl, m, fa, pnp, side, front, A, base, sect_heat, sect_struct,
                               tick, centre, obj if obj is not None else ("mesh", id(faces)))
     if callable(sprite):
         share = dl._slide / P.SLIDE_ONE          # (drawn later: as it is now)
@@ -559,17 +576,17 @@ def draw_model(dl: DrawList, cam: Camera, model: int | dict, pos: V.Vec, frame: 
         def finish(data):
             with dl.sliding(share):
                 _emit_model(dl, sprite(data), cam, m, pos, frame, base, sect_heat, sect_struct,
-                            thrust, tick, size_px, pts, faces, front)
+                            thrust, tick, size_px, pnp, faces, front)
         dl.meshes.add(finish)
     else:
         dl.flush_meshes()
         _emit_model(dl, sprite, cam, m, pos, frame, base, sect_heat, sect_struct,
-                    thrust, tick, size_px, pts, faces, front)
+                    thrust, tick, size_px, pnp, faces, front)
     return centre
 
 
 def _emit_model(dl, sprite, cam, m, pos, frame, base, sect_heat, sect_struct,
-                thrust, tick, size_px, pts, faces, front):
+                thrust, tick, size_px, pnp, faces, front):
     if thrust:                               # over the hull: added first
         for e in m["engines"]:
             p = project(cam.to_cam(V.add(pos, frame.to_world(e))))
@@ -579,6 +596,8 @@ def _emit_model(dl, sprite, cam, m, pos, frame, base, sect_heat, sect_struct,
     if sprite is not None:
         dl.sprite(sprite)
         return
+    pts = _points(pnp)
+    front = front.tolist() if faces else None
     if faces:                                # no sprite: the visible face outlines
         seen = set()
         for i, f in enumerate(faces):
@@ -599,10 +618,22 @@ def _emit_model(dl, sprite, cam, m, pos, frame, base, sect_heat, sect_struct,
         dl.add(line3(pts[a], pts[b], col))
 
 
+def _vert_array(m: dict) -> np.ndarray:
+    """A model's vertices as an (n, 3) array (kept with the model)."""
+    v = m.get("vert_array")
+    if v is None:
+        v = m["vert_array"] = np.asarray(m["verts"], np.float64).reshape(-1, 3)
+    return v
+
+
+def _points(pnp: np.ndarray) -> list[V.Vec]:
+    return [tuple(p) for p in pnp.tolist()]
+
+
 class _FaceArrays:
     """A face list as arrays: corner indices, model-space normals, corner
     normals and the two-sided flags (built once per model)."""
-    __slots__ = ("idx", "fn", "corner", "two", "i0", "indices")
+    __slots__ = ("idx", "fn", "corner", "two", "i0", "indices", "faces", "looks")
 
     def __init__(self, faces) -> None:
         self.idx = np.array([f[:3] for f in faces], np.intp).reshape(-1, 3)
@@ -611,6 +642,21 @@ class _FaceArrays:
         self.fn = np.array([f[6] for f in faces], np.float64).reshape(-1, 3)
         self.corner = np.array([f[7] for f in faces], np.float64).reshape(-1, 3, 3)
         self.two = np.array([bool(f[5]) for f in faces], bool)
+        self.faces = faces
+        self.looks: dict[tuple, tuple[np.ndarray, np.ndarray]] = {}
+
+    def look(self, base: int, tints: tuple | None) -> tuple[np.ndarray, np.ndarray]:
+        """Every face's material, in a base colour and the sections' _tint()s:
+        its number (_material_id) and its row (raster.material_rows)."""
+        hit = self.looks.get((base, tints))
+        if hit is None:
+            if len(self.looks) >= 64:
+                self.looks.clear()
+            mats = [_material(f[4], base, tints[f[3]] if tints is not None and f[3] is not None
+                              else 0) for f in self.faces]
+            hit = self.looks[base, tints] = (np.array([_material_id(m) for m in mats], np.int64),
+                                             R.material_rows(mats))
+        return hit
 
 
 _FACE_ARRAYS: dict[int, tuple[list, _FaceArrays]] = {}
@@ -627,12 +673,11 @@ def _face_arrays(faces) -> _FaceArrays:
     return fa
 
 
-def _front_faces(fa: _FaceArrays, pts: np.ndarray, A: np.ndarray) -> list[bool]:
-    """Per face: does its outward side face the camera? (Two-sided faces
-    always do.) The model-space normal is carried into camera space as a
-    direction, which keeps it outward whatever the frame's handedness."""
-    n = fa.fn @ A
-    return (fa.two | ((n * pts[fa.i0]).sum(1) < 0.0)).tolist()
+def _face_sides(fa: _FaceArrays, pts: np.ndarray, A: np.ndarray) -> np.ndarray:
+    """Per face: negative if its outward side faces the camera, positive if
+    it is turned away. The model-space normal is carried into camera space
+    as a direction, which keeps it outward whatever the frame's handedness."""
+    return ((fa.fn @ A) * pts[fa.i0]).sum(1)
 
 
 def _clip_tri(vs: list) -> list:
@@ -677,8 +722,18 @@ def _material(col, base: int, tint: int) -> R.Material:
     return mat
 
 
-def _mesh_sprite(dl: DrawList, m: dict, fa: _FaceArrays, pnp: np.ndarray, pts: list,
-                 front: list, A: np.ndarray, base: int, sect_heat, sect_struct, tick: int,
+_MATERIAL_IDS: dict[R.Material, int] = {}
+
+
+def _material_id(mat: R.Material) -> int:
+    """A number for a material: equal materials have the same one, for good
+    (sprite keys hold them). There are only so many: the built-in models'
+    and the UI colours, times the tints."""
+    return _MATERIAL_IDS.setdefault(mat, len(_MATERIAL_IDS))
+
+
+def _mesh_sprite(dl: DrawList, m: dict, fa: _FaceArrays, pnp: np.ndarray, side: np.ndarray,
+                 front: np.ndarray, A: np.ndarray, base: int, sect_heat, sect_struct, tick: int,
                  centre, obj):
     """Render the visible faces (smooth-lit, z-buffered, anti-aliased) and
     detail edges into a sprite. The cache key is the projected shape at
@@ -696,102 +751,85 @@ def _mesh_sprite(dl: DrawList, m: dict, fa: _FaceArrays, pnp: np.ndarray, pts: l
     ax, ay = int(round(centre[0])), int(round(centre[1]))
     lamp = dl.lamp
     light = _KEY_LIGHT if lamp is None else lamp.rows
-    faces = m["faces"]
-    tints = ([_tint(h, sect_struct[k] if sect_struct is not None else None, tick)
-              for k, h in enumerate(sect_heat)] if sect_heat is not None else None)
-    shown = [i for i, f in enumerate(front) if f]
-    mats = []
-    for i in shown:
-        sec = faces[i][3]
-        mats.append(_material(faces[i][4], base,
-                              tints[sec] if tints is not None and sec is not None else 0))
-    nface = len(mats)
+    tints = (tuple(_tint(h, sect_struct[k] if sect_struct is not None else None, tick)
+                   for k, h in enumerate(sect_heat)) if sect_heat is not None else None)
+    shown = np.flatnonzero(front)
+    nface = len(shown)
+    mat_ids, mat_rows = fa.look(base, tints)
 
     def camera_normals():
         cn = fa.corner @ A
-        flip = ((fa.fn @ A) * pnp[fa.i0]).sum(1) > 0.0
-        cn[flip] *= -1.0                     # light the side facing the viewer
+        cn[side > 0.0] *= -1.0               # light the side facing the viewer
         return cn
 
-    def triangles() -> list:
-        proj = list(zip(px.tolist(), py.tolist()))
-        normals = camera_normals().tolist()
-        tris = []
-        for j, i in enumerate(shown):
-            f = faces[i]
-            ns = tuple(tuple(n) for n in normals[i])
-            mat = mats[j]
-            if not clip or all(pts[k][2] >= NEAR for k in f[:3]):
-                tris.append((tuple(proj[k] + (pts[k][2],) for k in f[:3]), ns, mat))
-            else:
-                for t in _clip_tri([(pts[k], ns[c]) for c, k in enumerate(f[:3])]):
-                    pr = [project(q) for q, _ in t]
-                    if None in pr:
-                        continue
-                    tris.append((tuple(pr[c] + (q[2],) for c, (q, _) in enumerate(t)),
-                                 tuple(n for _, n in t), mat))
-        return tris
+    def triangles() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        idx, normals = fa.idx[shown], camera_normals()[shown]
+        if not clip:
+            return np.stack((px, py, zs), 1)[idx], normals, mat_rows[shown]
+        corners, ns, rows = [], [], []
+        for p, n, row in zip(pnp[idx].tolist(), normals.tolist(), mat_rows[shown]):
+            vs = list(zip(p, n))
+            for t in [vs] if all(c[2] >= NEAR for c in p) else _clip_tri(vs):
+                corners.append([(*project(c), c[2]) for c, _ in t])
+                ns.append([n for _, n in t])
+                rows.append(row)
+        T = len(rows)
+        return (np.array(corners, np.float64).reshape(T, 3, 3),
+                np.array(ns, np.float64).reshape(T, 3, 3),
+                np.array(rows, np.float64).reshape(T, 5))
 
-    lines = []
+    lines, line_cols = [], []
+    if m["edges"]:
+        pts, facing = _points(pnp), front.tolist()
     for e in m["edges"]:
-        if len(e) > 4 and e[4] and not any(front[i] for i in e[4]):
+        if len(e) > 4 and e[4] and not any(facing[i] for i in e[4]):
             continue
         col = e[3] if len(e) > 3 and e[3] else base
         if sect_heat is not None and e[2] is not None:
             col = edge_color(col, sect_heat[e[2]], sect_struct[e[2]], tick)
         a, b = pts[e[0]], pts[e[1]]
         if a[2] < NEAR or b[2] < NEAR:
-            if a[2] < NEAR and b[2] < NEAR:
-                continue
             seg = _clip_near(a, b)
             if seg is None:
                 continue
             a, b = seg
         lines.append(((project(a) + (a[2],), project(b) + (b[2],)), R.UI_RGB[col]))
-        mats.append(col)
+        line_cols.append(col)
     if clip:   # the key and the size come from what is actually drawn
         tris = triangles()
-        if not tris and not lines:
+        drawn = np.concatenate((tris[0][:, :, :2].reshape(-1, 2),
+                                np.array([p[:2] for ln in lines for p in ln[0]],
+                                         np.float64).reshape(-1, 2)))
+        if not len(drawn):
             return None
-        drawn = [p[:2] for t in tris for p in t[0]] + [p[:2] for ln in lines for p in ln[0]]
-        xs = [p[0] for p in drawn]
-        ys = [p[1] for p in drawn]
-        x0, y0, x1, y1 = min(xs), min(ys), max(xs), max(ys)
+        sx, sy = drawn[:, 0], drawn[:, 1]
     else:
         if not nface and not lines:
             return None
         tris = None
-        x0, y0 = float(px.min()), float(py.min())
-        x1, y1 = float(px.max()), float(py.max())
+        sx, sy = px, py
+    x0, y0 = float(sx.min()), float(sy.min())
+    x1, y1 = float(sx.max()), float(sy.max())
     extent = R.clipped_extent(x0, y0, x1, y1, P.VIEW_W, P.VIEW_H)
     s = 1 << R.pick_scale(extent, MESH_SPRITE_PX)
     whole = x0 >= -2 and y0 >= -2 and x1 <= P.VIEW_W + 2 and y1 <= P.VIEW_H + 2
     q = 2.0 / s                              # half-pixel steps at sprite resolution
-    if clip:
-        shape = tuple((int(round((p[0] - ax) * q)), int(round((p[1] - ay) * q)))
-                      for p in drawn)
-    else:
-        shape = tuple(zip(np.rint((px - ax) * q).astype(np.int64).tolist(),
-                          np.rint((py - ay) * q).astype(np.int64).tolist()))
-    key = ("mesh", id(faces), s, shape, tuple(mats), lamp and lamp.key,
-           *(() if whole else (ax, ay)))
+    shape = np.rint(np.concatenate((sx - ax, sy - ay)) * q).astype(np.int64).tobytes()
+    key = ("mesh", id(fa.faces), s, shape, mat_ids[shown].tobytes(), tuple(line_cols),
+           lamp and lamp.key, *(() if whole else (ax, ay)))
 
     def render():
         return R.mesh_rgba(tris if tris is not None else triangles(), lines,
                            light, P.VIEW_W, P.VIEW_H, MESH_SPRITE_PX)
 
     batch = dl.meshes
-    if batch is not None and not clip and not lines and batch.gpu.fits(len(px), len(faces)):
+    if batch is not None and not clip and not lines and batch.gpu.fits(len(px), len(fa.faces)):
         unpack = None
         if key not in dl.sprites.by_key and dl.sprites.sent < dl.sprites.budget:
-            def materials():
-                return (_material(f[4], base, tints[f[3]] if tints is not None
-                                  and f[3] is not None else 0) for f in faces)
-
             # Keep the CPU's exact visibility and normal rounding. The shader
             # fetches each corner through the resident model's vertex indices.
-            model_key = fa, base, tuple(tints or ())
-            unpack = batch.tile(model_key, fa, materials, shown, px, py, zs, camera_normals(),
+            model_key = fa, base, tints or ()
+            unpack = batch.tile(model_key, fa, mat_rows, shown, px, py, zs, camera_normals(),
                                 light, MESH_SPRITE_PX)
 
         def finish(data):
@@ -986,10 +1024,12 @@ def _clip_near(a: V.Vec, b: V.Vec) -> tuple[V.Vec, V.Vec] | None:
         return None
     if a[2] < NEAR:
         t = (NEAR - a[2]) / (b[2] - a[2])
-        a = V.add(a, V.mul(V.sub(b, a), t))
+        x = V.add(a, V.mul(V.sub(b, a), t))
+        a = (x[0], x[1], NEAR)               # exactly on the plane (see _clip_tri)
     elif b[2] < NEAR:
         t = (NEAR - b[2]) / (a[2] - b[2])
-        b = V.add(b, V.mul(V.sub(a, b), t))
+        x = V.add(b, V.mul(V.sub(a, b), t))
+        b = (x[0], x[1], NEAR)
     return a, b
 
 

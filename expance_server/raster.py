@@ -174,8 +174,12 @@ def quantize_sprite(img: RGBA, pal: Palette, threshold: float = 0.5) -> Sprite4 
         cent = np.array(q.getpalette()[:3 * SPRITE_COLORS], np.int32).reshape(-1, 3)
         uniq = np.unique(pal.nearest(cent))
     cand = pal.rgb[uniq].astype(np.float32)
-    d = (((px[:, None, :] - cand[None]) ** 2) * np.array([3, 4, 2], np.float32)).sum(-1)
-    pick = np.argmin(d, axis=1)
+    if _numba() and px.dtype == np.float32:
+        pick = np.empty(len(px), np.uint8)
+        accel.pick(px, cand, pick)
+    else:
+        d = (((px[:, None, :] - cand[None]) ** 2) * np.array([3, 4, 2], np.float32)).sum(-1)
+        pick = np.argmin(d, axis=1)
     nib = np.zeros(mask.shape, np.uint8)
     nib[mask] = pick
     used = np.unique(pick)                       # drop candidates nobody uses
@@ -345,6 +349,11 @@ def _downsample(rgb: np.ndarray, cov: np.ndarray, f: int) -> tuple[np.ndarray, n
     """Box-filter an f x supersampled image: colour averaged over covered
     samples, alpha = covered fraction."""
     h, w = cov.shape[0] // f, cov.shape[1] // f
+    if _numba() and rgb.dtype == np.float32:
+        out, alpha = np.empty((h, w, 3), np.float32), np.empty((h, w), np.float32)
+        accel.downsample(np.ascontiguousarray(rgb), np.ascontiguousarray(cov, np.bool_), f,
+                         out, alpha)
+        return out, alpha
     c = cov[:h * f, :w * f].reshape(h, f, w, f).astype(np.float32)
     n = c.sum((1, 3))
     s = (rgb[:h * f, :w * f] * c.reshape(h * f, w * f, 1)).reshape(h, f, w, f, 3).sum((1, 3))
@@ -360,6 +369,11 @@ class Material:
     rgb: tuple[int, int, int]
     spec: float = 0.25        # specular strength
     emit: float = 0.0         # 1 = unlit (lights, engine glow)
+
+
+def material_rows(mats) -> np.ndarray:
+    """Materials as the mesh rasterisers take them: (n, 5) r, g, b, spec, emit."""
+    return np.array([(*m.rgb, m.spec, m.emit) for m in mats], np.float64).reshape(-1, 5)
 
 
 AMBIENT = 0.22
@@ -495,22 +509,24 @@ class MeshBatch:
         self.consume()
 
 
-def mesh_rgba(tris: list, lines: list, light: np.ndarray, view_w: int, view_h: int,
+def mesh_rgba(tris: tuple, lines: list, light: np.ndarray, view_w: int, view_h: int,
               target: int) -> RGBA | None:
     """Rasterise projected triangles with a z-buffer, 2x2 supersampled,
     lighting every sample from its interpolated normal (smooth shading
     within creases, flat across them).
 
     light: a lamp(), or a direction
-    tris:  ((x, y, z) x 3 screen pixels + depth, (n) x 3 camera-space unit
-            normals, Material)
+    tris:  three arrays, a row each: (T, 3, 3) x, y (screen pixels) and depth
+            of the corners, (T, 3, 3) their camera-space unit normals, and
+            (T, 5) material_rows()
     lines: ((x, y, z) x 2, rgb), drawn over the faces they lie on
     """
-    pts = [p for t in tris for p in t[0]] + [p for ln in lines for p in ln[0]]
-    if not pts:
+    tv, tn, tm = tris
+    ends = [p for ln in lines for p in ln[0]]
+    if not len(tv) and not ends:
         return None
-    xs = [p[0] for p in pts]
-    ys = [p[1] for p in pts]
+    xs = tv[:, :, 0].ravel().tolist() + [p[0] for p in ends]
+    ys = tv[:, :, 1].ravel().tolist() + [p[1] for p in ends]
     x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
     k = pick_scale(clipped_extent(x0, y0, x1, y1, view_w, view_h), target)
     s = 1 << k
@@ -523,13 +539,9 @@ def mesh_rgba(tris: list, lines: list, light: np.ndarray, view_w: int, view_h: i
     def grid(p):
         return ((p[0] - gx0) * f, (p[1] - gy0) * f, p[2])
 
+    tv = np.stack(((tv[:, :, 0] - gx0) * f, (tv[:, :, 1] - gy0) * f, tv[:, :, 2]), 2)
     gpu = _gpu_ctx()
     if gpu is not None or _numba():
-        T = len(tris)
-        tv = np.array([[grid(p) for p in t[0]] for t in tris], np.float64).reshape(T, 3, 3)
-        tn = np.array([t[1] for t in tris], np.float64).reshape(T, 3, 3)
-        tm = np.array([(*t[2].rgb, t[2].spec, t[2].emit) for t in tris],
-                      np.float64).reshape(T, 5)
         lv = _lamp(light)
         hv = lv[0] + np.array([0.0, 0.0, -1.0])
         hv = hv / max(float(np.linalg.norm(hv)), 1e-6)
@@ -540,17 +552,16 @@ def mesh_rgba(tris: list, lines: list, light: np.ndarray, view_w: int, view_h: i
         rgb = np.zeros((H, W, 3), np.float32)
         zb = np.full((H, W), np.inf, np.float32)
         accel.mesh_tris(tv, tn, tm, lv, hv, rgb, zb)
-        tris = []                                # done: on to the lines
+        tv = tv[:0]                              # done: on to the lines
     else:
         rgb = np.zeros((H, W, 3), np.float32)
         zb = np.full((H, W), np.inf, np.float32)
 
-    if tris:
+    if len(tv):
         # The camera, light and pixel centres are constant across the mesh.
         hv = _half_vector(_lamp(light)[0].astype(np.float32))
         centres = np.arange(max(W, H), dtype=np.float32) + 0.5
-    for (pa, pb, pc), (na, nb, nc), mat in tris:
-        a, b, c = grid(pa), grid(pb), grid(pc)
+    for (a, b, c), (na, nb, nc), (*col, spec, emit) in zip(tv.tolist(), tn.tolist(), tm.tolist()):
         area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
         if abs(area) < 1e-9:
             continue
@@ -577,8 +588,8 @@ def mesh_rgba(tris: list, lines: list, light: np.ndarray, view_w: int, view_h: i
         n = (w0[sel, None] * np.asarray(na, np.float32) + w1[sel, None] * np.asarray(nb, np.float32)
              + w2[sel, None] * np.asarray(nc, np.float32))
         n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-6)
-        base = np.asarray(mat.rgb, np.float32)
-        rgb[by0:by1 + 1, bx0:bx1 + 1][sel] = shade(base, n, light, mat.spec, mat.emit, hv)
+        base = np.asarray(col, np.float32)
+        rgb[by0:by1 + 1, bx0:bx1 + 1][sel] = shade(base, n, light, spec, emit, hv)
 
     for (pa, pb), col in lines:
         a, b = grid(pa), grid(pb)

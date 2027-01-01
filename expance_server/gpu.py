@@ -362,8 +362,7 @@ class Gpu:
                 old.release()
             static = np.empty((len(faces), 3, 6), np.float32)
             static[..., 0] = faces
-            static[..., 1:] = np.asarray([(*m.rgb, m.spec, m.emit) for m in materials()],
-                                         np.float32)[:, None, :]
+            static[..., 1:] = materials.astype(np.float32)[:, None, :]
             buf = ctx.buffer(static)
             vao = ctx.vertex_array(prog, [(buf, "1f 3f 2f", "vertex", "base", "mat"),
                                           (self.normals, "3f", "nrm")], self.indices)

@@ -68,6 +68,43 @@ def _mesh_tris(tv, tn, tm, light, hv, rgb, zb):
                     rgb[py, px, c] = v
 
 
+def _downsample(rgb, cov, f, out, alpha):
+    """raster._downsample into out (h, w, 3) and alpha (h, w), both float32.
+    The samples of a pixel are added in numpy's order (row by row), so
+    the sums round the same."""
+    h, w = alpha.shape
+    for y in range(h):
+        for x in range(w):
+            n = 0
+            r = g = b = np.float32(0.0)
+            for j in range(y * f, y * f + f):
+                for i in range(x * f, x * f + f):
+                    if cov[j, i]:
+                        n += 1
+                        r += rgb[j, i, 0]
+                        g += rgb[j, i, 1]
+                        b += rgb[j, i, 2]
+            d = np.float32(max(n, 1))
+            out[y, x, 0], out[y, x, 1], out[y, x, 2] = r / d, g / d, b / d
+            alpha[y, x] = np.float32(n) / np.float32(f * f)
+
+
+def _pick(px, cand, out):
+    """raster.quantize_sprite's choice: for each colour in px (n, 3) the
+    index of the nearest in cand (m, 3), the first of equals. All float32."""
+    wr, wg, wb = np.float32(3.0), np.float32(4.0), np.float32(2.0)
+    for i in range(px.shape[0]):
+        best = np.float32(np.inf)
+        at = 0
+        for c in range(cand.shape[0]):
+            r, g, b = px[i, 0] - cand[c, 0], px[i, 1] - cand[c, 1], px[i, 2] - cand[c, 2]
+            d = r * r * wr + g * g * wg + b * b * wb
+            if d < best:
+                best = d
+                at = c
+        out[i] = at
+
+
 def _rle4_rows(nib, mask, out):
     """The rows part of raster.encode_rle4 into `out` (big enough: h *
     (1 + 3 w)). Returns the length, or -1 if a row has over 255 segments."""
@@ -129,6 +166,7 @@ def _rle4_rows(nib, mask, out):
     return o
 
 
+_KERNELS = (_mesh_tris, _rle4_rows, _downsample, _pick)
 _compiled = None
 
 
@@ -137,9 +175,9 @@ def _kernels():
     if _compiled is None:
         if AVAILABLE:
             from numba import njit
-            _compiled = (njit(cache=True)(_mesh_tris), njit(cache=True)(_rle4_rows))
+            _compiled = tuple(njit(cache=True)(f) for f in _KERNELS)
         else:                                    # pragma: no cover - optional
-            _compiled = (_mesh_tris, _rle4_rows)
+            _compiled = _KERNELS
     return _compiled
 
 
@@ -158,6 +196,16 @@ def rle4_rows(nib, mask, out) -> int:
     return _kernels()[1](nib, mask, out)
 
 
+def downsample(rgb, cov, f, out, alpha):
+    """_downsample, compiled."""
+    _kernels()[2](rgb, cov, f, out, alpha)
+
+
+def pick(px, cand, out):
+    """_pick, compiled."""
+    _kernels()[3](px, cand, out)
+
+
 def warm_up() -> None:
     """Compile (or load from numba's cache) before the first real sprite,
     so no player's frame waits for the compiler."""
@@ -171,3 +219,6 @@ def warm_up() -> None:
     mesh_tris(tv, tn, tm, np.zeros((3, 3)), np.zeros(3), np.zeros((2, 2, 3), np.float32),
               np.full((2, 2), np.inf, np.float32))
     rle4_rows(np.zeros((1, 2), np.uint8), np.ones((1, 2), np.bool_), np.zeros(8, np.uint8))
+    downsample(np.zeros((2, 2, 3), np.float32), np.ones((2, 2), np.bool_), 2,
+               np.zeros((1, 1, 3), np.float32), np.zeros((1, 1), np.float32))
+    pick(np.zeros((1, 3), np.float32), np.zeros((1, 3), np.float32), np.zeros(1, np.uint8))
