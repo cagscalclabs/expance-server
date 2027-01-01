@@ -87,6 +87,10 @@ noscript p{padding:20px;border:1px solid var(--line);background:rgba(5,11,19,.9)
 .chat-sent{min-height:22px;margin:0 16px 10px;font:12px var(--mono);color:#58f0a8;opacity:0;transition:opacity .4s ease}
 .chat-sent.on{opacity:1}.chat-sent.err{color:var(--orange)}
 .chat-sent q{color:var(--fg);quotes:"\201C" "\201D"}
+.gal-wrap{padding:12px 14px}.gal-wrap svg{display:block;width:100%;height:auto;image-rendering:pixelated}
+.gcell{fill:rgba(101,232,239,.09)}.gcell.gc-act{fill:rgba(101,232,239,.28)}.gcell.gc-home{fill:rgba(101,232,239,.48)}.gcell.gc-cur{stroke:var(--cyan);stroke-width:.1}
+.gc-pip{fill:var(--cyan);pointer-events:none}
+g[tabindex="0"]:hover .gcell,g[tabindex="0"]:focus .gcell{fill:rgba(101,232,239,.55)}g[tabindex="0"]{cursor:pointer}
 @media(max-width:1000px){.map-grid{grid-template-columns:1fr}}
 @media(max-width:750px){.shell{width:min(100% - 28px,var(--max))}.nav{height:auto;min-height:75px;flex-wrap:wrap;row-gap:4px;padding:14px 0 10px}.brand-name{font-size:19px}.brand-sub{font-size:8px}.navlinks{gap:16px}.navlinks a{font-size:10px;letter-spacing:.1em}.page{padding-top:26px}.page-head{display:block}.live{margin-top:16px}th,td{padding:8px 10px}table{font-size:11px}td{white-space:nowrap}#sys .sub{display:none}#sys .lbl{font-size:24px}#sys .ship .nm{font-size:22px}#sys .ring-l{font-size:19px}#sys .cnt{font-size:16px}}
 .films{margin-top:24px}

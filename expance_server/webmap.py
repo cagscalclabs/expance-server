@@ -92,6 +92,7 @@ def snapshot(sim: Sim, world: str, now: float, with_ships: bool = True) -> dict:
     return {
         "v": 1, "world": world, "updated": int(now), "delay": DELAY, "poll": POLL,
         "pending": not with_ships,
+        "rings": sim.galaxy.rings,
         "sectors": sectors,
         "ships": [{"id": s.id, "kind": _ship_kind(s), "name": s.name, "sx": s.sx, "sy": s.sy,
                    "x": round(s.pos[0]), "y": round(s.pos[1]), "z": round(s.pos[2]),

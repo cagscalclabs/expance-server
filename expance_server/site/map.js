@@ -374,6 +374,43 @@
     return i < 0 ? HOME_ZOOM : Math.min(i, HOME_ZOOM);
   }
 
+  // ---------------------------------------------------------- galaxy grid
+  function drawGalaxy() {
+    const svg = $('galaxy'); svg.replaceChildren();
+    if (!data || data.rings == null) return;
+    const r = data.rings, n = r * 2 + 1;
+    svg.setAttribute('viewBox', `0 0 ${n} ${n}`);
+    $('gal-sub').textContent = `Ring ${r} · ${n}×${n}`;
+    const home = data.sectors.find(s => s.home);
+    if (!home) return;
+    const hx = home.sx, hy = home.sy;
+    const knownKeys = new Set(data.sectors.map(s => `${s.sx},${s.sy}`));
+    const pilotSectors = new Set(data.ships.filter(s => s.kind === 'pilot').map(s => `${s.sx},${s.sy}`));
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        const sx = hx + dx, sy = hy + dy;
+        const x = dx + r, y = dy + r;
+        const isKnown = knownKeys.has(`${sx},${sy}`);
+        const isHome = dx === 0 && dy === 0;
+        const isCur = sector && sector.sx === sx && sector.sy === sy;
+        const hasPilot = pilotSectors.has(`${sx},${sy}`);
+        const g = el('g', isKnown ? { tabindex: 0, role: 'button' } : {}, svg);
+        el('rect', { x: x + .06, y: y + .06, width: .88, height: .88,
+                     class: ['gcell', isKnown && 'gc-act', isHome && 'gc-home', isCur && 'gc-cur'].filter(Boolean).join(' ') }, g);
+        if (hasPilot) el('circle', { cx: x + .5, cy: y + .5, r: .19, class: 'gc-pip' }, g);
+        if (isKnown) {
+          const pick = () => jumpTo(sx, sy);
+          g.addEventListener('click', pick);
+          g.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
+        }
+      }
+    }
+  }
+  function jumpTo(sx, sy) {
+    sel = { kind: 'sector', sx, sy };
+    zoom = HOME_ZOOM; manualZoom = false; setHash(); draw();
+  }
+
   // ------------------------------------------------------------ the lists
   function where(s) {
     const sec = data.sectors.find(q => q.sx === s.sx && q.sy === s.sy);
@@ -537,12 +574,16 @@
   function draw() {
     if (!data) return;
     const s = selected();
-    if (sel.kind !== 'home' && !s) { sel = { kind: 'home' }; zoom = HOME_ZOOM; manualZoom = false; setHash(); }
-    sector = (s && data.sectors.find(q => q.sx === s.sx && q.sy === s.sy)) || homeSector();
+    if (sel.kind !== 'home' && sel.kind !== 'sector' && !s) { sel = { kind: 'home' }; zoom = HOME_ZOOM; manualZoom = false; setHash(); }
+    if (sel.kind === 'sector') {
+      sector = data.sectors.find(q => q.sx === sel.sx && q.sy === sel.sy) || homeSector();
+    } else {
+      sector = (s && data.sectors.find(q => q.sx === s.sx && q.sy === s.sy)) || homeSector();
+    }
     $('title').textContent = data.world === 'alpha' ? 'The Sol system' : `Sector ${sector.sx}.${sector.sy}`;
     $('kicker').textContent = `World map // ${data.world} // live`;
     $('sys-sector').textContent = `Sector ${sector.sx}.${sector.sy}`;
-    drawSystem(); drawLocal(); drawRoster(); drawPosts(); placeBubbles();
+    drawSystem(); drawLocal(); drawRoster(); drawPosts(); drawGalaxy(); placeBubbles();
   }
   function animate() {
     draw();
@@ -556,12 +597,15 @@
     setHash(); draw();
   }
   function setHash() {
-    const h = sel.kind === 'pilot' ? '#pilot=' + encodeURIComponent(sel.name) : '';
+    const h = sel.kind === 'pilot' ? '#pilot=' + encodeURIComponent(sel.name)
+            : sel.kind === 'sector' ? `#sector=${sel.sx},${sel.sy}` : '';
     if (location.hash !== h) history.replaceState(null, '', h || location.pathname + location.search);
   }
   function fromHash() {
     const m = /^#pilot=(.+)$/.exec(location.hash);
-    if (m) sel = { kind: 'pilot', name: decodeURIComponent(m[1]) };
+    if (m) { sel = { kind: 'pilot', name: decodeURIComponent(m[1]) }; return; }
+    const m2 = /^#sector=(\d+),(\d+)$/.exec(location.hash);
+    if (m2) sel = { kind: 'sector', sx: +m2[1], sy: +m2[2] };
   }
 
   // ------------------------------------------------------------- the feed
