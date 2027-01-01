@@ -3697,8 +3697,12 @@ class Sim:
         weapons = []
         for w in o.weapons[:P.MAX_WEAPONS]:
             m = h.modules[w.module_index]
-            if not m.online:
+            if not m.alive:
                 state = WeaponState.OFFLINE
+            elif m.off:
+                state = WeaponState.OFF
+            elif m.scrambled > 0:
+                state = WeaponState.SCRAMBLED
             elif h.sections[m.section].overheated:
                 state = WeaponState.OVERHEATED
             elif m.efficiency < 1.0:
@@ -3740,7 +3744,9 @@ class Sim:
                 | (s.combat_mode << P.MODE_SHIFT)),
             *self._grav_status(s), *self._patrol_status(st), self._shield_sections(o),
             GA.status(s), self.lock_max(s) if s.multi else 0,
-            tuple(t.id for t in self.locks(s) if t.id != s.target and self._in_sight(s, t))[:P.MAX_EXTRA])
+            tuple(t.id for t in self.locks(s) if t.id != s.target and self._in_sight(s, t))[:P.MAX_EXTRA],
+            int((P.Orders.SHIELDS_FACE if s.shield_face else 0)
+                | (P.Orders.POINT_DEFENSE if s.point_defense else 0)))
 
     @staticmethod
     def _shield_sections(s: Ship) -> tuple[int, ...]:

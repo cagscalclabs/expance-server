@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.40
+# ExpanCE wire protocol, version 1.41
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -54,6 +54,7 @@ here and lands in both repos together.
 | 1.38 | Building on a player station in the shipyard: DESIGN of frame 200, with the station's PARTS, FRAMES and TEMPLATES sent first (below, TEMPLATES). Its Station tab is now two, Base Inv and Base Build; no new messages |
 | 1.39 | Point defense: ACTION 20 |
 | 1.40 | CONTACTS kinds 9 (ally) and 10 (a pilot who attacked you); kind 1 is any other pilot. CHAT flag 0x04: a note, "KAI signed in". Panel 7: ALPHA sends cargo to a pilot (a page), in place of the trade |
+| 1.41 | STATUS weapon states 4 (switched off by the pilot) and 5 (scrambled); 2 is now only a weapon knocked out. STATUS `orders` at its end. Palette entries 47, 103, 159 and 215 are the client's |
 
 ## Transport
 
@@ -613,7 +614,8 @@ u8    weapon_sel    // index into weapons of the selected group, 0xFF = none (no
                     // weapons, or ATK eZ80 with nothing bearing)
 u8    nweapons      // at most 8
 nweapons × { u8 part_id, u8 section, u8 state, u8 ammo, u8 ready, u16 reserve }
-                    // state 0 ok, 1 damaged, 2 offline, 3 overheated;
+                    // state 0 ok, 1 damaged, 2 offline (knocked out), 3 overheated,
+                    // 4 switched off (SYSTEMS_OP 9), 5 scrambled (1.41);
                     // ammo: ready rounds in the launcher's magazine, 255 = n/a;
                     // ready 0..100 (cooldown progress);
                     // reserve: rounds of its ammo in the cargo hold, 0xFFFF = n/a
@@ -642,6 +644,8 @@ u8    gas           // (1.26) 0..100 % of the reactor tank, + 0x80 while collect
                     // 255 = no reactor that burns gas
 u8    multi         // (1.32) multi-target on: ships it can lock at once; 0 = off
 2 × u16 extra       // (1.32) ids of the ships locked besides target_id, 0 = none
+u8    orders        // (1.41) 0x01 the shields keep their charge toward the locked ships
+                    // (ACTION 19; else shared equally), 0x02 point defense on
 ```
 
 **Shield sections** (1.24). Each section with a working emitter is a facet,
@@ -788,7 +792,7 @@ Colours are palette indices: 0 space, 1 white, 2 dim, 3 grey, 4 yellow,
 | index | colour |
 |---|---|
 | 0–19 | (0,0,10), (255,255,255), (70,74,96), (150,156,176), (255,224,72), (255,140,24), (240,48,48), (72,224,104), (96,208,255), (48,96,220), (150,72,220), (12,20,48), (110,16,24), (24,96,48), (140,96,56), (230,96,200), (16,36,88), (24,96,128), (150,200,255), (60,24,96) |
-| 20–255 | the **art palette**, set by PALETTE; 33, 61, 75, 89, 117, 131, 145, 173, 187 and 201 are the glow's (VIEW): the client sets them, and only the halo's sprite uses them |
+| 20–255 | the **art palette**, set by PALETTE; 33, 61, 75, 89, 117, 131, 145, 173, 187 and 201 are the glow's (VIEW): the client sets them, and only the halo's sprite uses them. 47, 103, 159 and 215 are the client's too (1.41), for its HUD: no sprite uses them, and it ignores what PALETTE says of them |
 
 Sprite pixels use the art palette. The server sends its default art
 palette after WELCOME (16 ramps of 14 shades plus 12 greys), or the
@@ -1349,7 +1353,7 @@ cannon (thermal and explosive, and heats the section it hits), the
 disruptor bank (kinetic; half of it passes through shields, and it jolts
 the modules of the section it hits), the solar pulse (mostly heat,
 stronger near a star) and the arc cannon (part 31; mostly electric, which
-takes modules offline for some seconds: their weapons are in state 2, and
+takes modules offline for some seconds: their weapons are in state 5, and
 MESSAGE says which).
 
 When a pilot's fight goes quiet (10 s without a shot fired or taken), the

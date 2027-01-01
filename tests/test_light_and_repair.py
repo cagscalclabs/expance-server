@@ -66,7 +66,8 @@ def test_the_glow_travels_in_the_view_and_no_sprite_wears_its_colours(sim):
     assert (v.glow.x, v.glow.y, v.glow.r0, v.glow.r) == (0, 0, 0, 0)       # nothing for the client to paint
     assert len(P.encode(P.View(1, 0, []))) == len(P.encode(P.View(1, 0, [], glow=v.glow))) - P.GLOW_SIZE
     lut = sim.players[s.id].palette.lut
-    assert not set(P.GLOW_COLORS) & set(lut.tolist())
+    assert not set(P.GLOW_COLORS + P.HUD_COLORS) & set(lut.tolist())
+    assert not set(P.GLOW_COLORS) & set(P.HUD_COLORS)
     assert len(P.GLOW_COLORS) == P.GLOW_RINGS + 1 == len(P.GLOW_WEIGHTS) + 1
 
 

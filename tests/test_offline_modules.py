@@ -119,6 +119,11 @@ def test_a_weapon_off_draws_nothing_and_does_not_fire():
     sim._step_player(s)
     assert s.req[P.System.WEAPONS] == pytest.approx(draw * (n - 1) / n)
     assert not sim._weapon_ready(s, w)
+    assert sim.status_msg(pid).weapons[0].state == P.WeaponState.OFF
+    gun = s.hull.modules[w.module_index]
+    gun.off, gun.scrambled = False, 3.0
+    assert sim.status_msg(pid).weapons[0].state == P.WeaponState.SCRAMBLED
+    gun.hp = 0.0
     assert sim.status_msg(pid).weapons[0].state == P.WeaponState.OFFLINE
 
 
@@ -156,3 +161,14 @@ def test_a_bad_record_is_ignored():
     for raw in (None, 3, "x", [[1, 2]], [[1, "a", 3]], [[1, 2, 300]], [[True, 0, 1]]):
         store.data["kai"] = {"design": None, "offline": raw}
         assert store.offline_slots("Kai") == {}
+
+
+def test_status_tells_the_standing_orders():
+    sim, pid, s = fitted()
+    assert sim.status_msg(pid).orders == 0
+    s.shield_face = True
+    assert sim.status_msg(pid).orders == P.Orders.SHIELDS_FACE
+    s.shield_face, s.point_defense = False, True
+    m = sim.status_msg(pid)
+    assert m.orders == P.Orders.POINT_DEFENSE
+    assert P.decode_frame(P.encode(m)).orders == m.orders

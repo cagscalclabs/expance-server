@@ -18,7 +18,7 @@ from . import clock
 # X.Y versioning: X (major) only changes on a formal release, Y (minor) on
 # every private revision. Until release, peers require an exact X.Y match.
 PROTO_MAJOR = 1
-PROTO_MINOR = 40
+PROTO_MINOR = 41
 PROTO_VERSION = (PROTO_MAJOR, PROTO_MINOR)
 DEFAULT_PORT = 7470
 TICK_RATE = clock.TICK_RATE   # ticks (and VIEWs) a second
@@ -249,6 +249,13 @@ class StatusFlags2(IntFlag):
     CLOAK_WAIT = 0x80    # switched on, but shown until the guns are cold
 
 
+class Orders(IntFlag):
+    """STATUS `orders` (its last byte, 1.41): what the pilot has switched on."""
+    NONE = 0
+    SHIELDS_FACE = 0x01  # shields kept toward the locked ships (ACTION 19), not shared equally
+    POINT_DEFENSE = 0x02
+
+
 HULL_ERR = 255           # CONTACTS `hull`, STATUS `target_hull`: the reading fails (1.26)
 SCAN_ERR = 255           # LONGSCAN `vex`: the same
 COST_POINTS = 1 << 31    # PART upgrade `cost`: the rest is stealth points, not credits (1.26)
@@ -302,8 +309,10 @@ class Channel(IntEnum):
 class WeaponState(IntEnum):
     OK = 0
     DAMAGED = 1
-    OFFLINE = 2
+    OFFLINE = 2          # knocked out
     OVERHEATED = 3
+    OFF = 4              # switched off by the pilot
+    SCRAMBLED = 5        # back in some seconds
 
 
 class Op(IntEnum):
@@ -1086,6 +1095,7 @@ class Status(Message):
     gas: int = 255          # % of the tank, 0x80 collecting; 255: no reactor that burns gas (1.26)
     multi: int = 0          # multi-target on: ships it can lock at once; 0: off (1.32)
     extra: tuple = ()       # ... those locked besides target_id (at most MAX_EXTRA)
+    orders: int = 0         # Orders (1.41)
 
     def write(self, w):
         if len(self.sections) != NSECT or len(self.shield_sections) != NSECT \
@@ -1112,6 +1122,7 @@ class Status(Message):
         w.u8(self.gas).u8(self.multi)
         for k in range(MAX_EXTRA):
             w.u16(self.extra[k] if k < len(self.extra) else 0)
+        w.u8(int(self.orders))
 
     @classmethod
     def read(cls, r):
@@ -1133,6 +1144,7 @@ class Status(Message):
         m.shield_sections = tuple(r.u8() for _ in range(NSECT))
         m.gas, m.multi = r.u8(), r.u8()
         m.extra = tuple(t for t in [r.u16() for _ in range(MAX_EXTRA)] if t)
+        m.orders = r.u8()
         return m
 
 
@@ -1291,6 +1303,7 @@ def slide_runs(slides: list[int]) -> list[tuple[int, int]]:
 GLOW_RINGS = 9
 GLOW_WEIGHTS = (234, 191, 152, 116, 84, 56, 33, 15, 3)      # /256 of the way from the ambient colour to the core's,
 #                                                the innermost ring first
+HUD_COLORS = (47, 103, 159, 215)     # palette entries the client keeps for its HUD (1.41)
 GLOW_COLORS = (33, 61, 75, 89, 117, 131, 145, 173, 187, 201)  # the client's own palette entries for it (the ambient
 #                                                 one, then the rings): no sprite uses them
 GLOW_R_MAX = 800
