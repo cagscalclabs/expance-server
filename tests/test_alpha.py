@@ -297,7 +297,7 @@ def test_salvage_stops_at_a_full_hold(alpha):
     kill(alpha, v, a, sa)
     assert S.cargo_kg(sa.cargo) <= alpha.hold_capacity(sa)
     gained = {k: n - s0.get(k, 0) for k, n in sa.cargo.items() if n != s0.get(k, 0)}
-    assert all(k in (SH.ItemId.STEEL, SH.ItemId.DURASTEEL) for k in gained)
+    assert all(k in (SH.ItemId.STEEL, SH.ItemId.TITANIUM, SH.ItemId.DURASTEEL) for k in gained)
     assert any("hold full" in t for t in texts(alpha.drain(a)))
 
 

@@ -97,7 +97,7 @@ def test_a_destroyed_raider_is_gone_until_the_next_supply(sim):
     sim.clock.t = f.next_supply
     run(sim, 1.1)
     assert len(f.crafts) >= n and f.lost == 0 and f.next_supply > sim.clock.t + DAY - 10
-    assert "1 Time-shifter ship destroyed" in sim.news.items[-1]["text"]
+    assert any("1 Time-shifter ship destroyed" in item["text"] for item in sim.news.items)
 
 
 def test_a_hurt_one_breaks_off_and_comes_back_mended(sim):

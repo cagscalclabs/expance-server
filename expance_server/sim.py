@@ -58,8 +58,8 @@ from .fights import FIGHT_QUIET, Fight
 from .combat import DK_SHIELDED, GENERATOR_SCRAM_HEAT, HEAT_BASE_DISSIPATION, Damage, HitReport, Hull, section_hit
 from . import physics as PH
 from . import pointdefense as PD
-from .galaxy import (FINAL_RING, HEAT_CLEAR, HOME, LS, SECTOR_HALF, SECTOR_M, STAR_NAMES, VOID, Galaxy, SBody,
-                     SectorInfo, ring_of)
+from .galaxy import (FINAL_RING, MAX_RINGS, HEAT_CLEAR, HOME, LS, SECTOR_HALF, SECTOR_M, STAR_NAMES, VOID, Galaxy,
+                     SBody, SectorInfo, ring_of)
 from .protocol import (Action, AssetFormat, AssetTag, BodyKind, Channel, Color, ContactKind,
                        Controls, CreditReason, EventKind, StatusFlags, StatusFlags2, System,
                        WarpDrop,
@@ -369,7 +369,15 @@ BOUNTY = 400                      # mean credits a destroyed Vex pays its killer
 BOUNTY_SPREAD = 200               # +- (uniform)
 # salvage from a destroyed Vex, straight into the killer's hold:
 # (alloy, chance, fewest, most) plates
-VEX_SALVAGE = ((Alloy.STEEL, 0.85, 2, 6), (Alloy.DURASTEEL, 0.08, 1, 2))
+def _vex_salvage(ring: int) -> tuple:
+    """Drop table for a Vex at this ring: (alloy, base_chance, lo, hi).
+    Steel dominates near home; titanium and durasteel odds climb each ring out."""
+    t = min(ring, MAX_RINGS) / MAX_RINGS
+    return (
+        (Alloy.STEEL,     0.90 - 0.30 * t, 2, 5),
+        (Alloy.TITANIUM,  0.08 + 0.42 * t, 1, 2 + ring // 3),
+        (Alloy.DURASTEEL, 0.02 + 0.28 * t, 1, 1 + ring // 4),
+    )
 VEX_LEVEL_MIN, VEX_LEVEL_MAX = 0.2, 9.0   # garrison levels (galaxy.Garrison.level)
 SAFE_ZONE = 20_000.0              # m around a station: no player-vs-player damage
 VEX_RESPAWN_CLEAR = 100_000.0     # m: one-sector worlds respawn a garrison once no
@@ -6023,7 +6031,7 @@ class Sim:
         if killer in self.players and not target.unpaid:
             amount = round((BOUNTY + self.rng.randint(-BOUNTY_SPREAD, BOUNTY_SPREAD)) * target.level
                            * ring_pay(target.sx, target.sy))
-            got = self._salvage(killer, target.level)
+            got = self._salvage(killer, target.sx, target.sy, target.level)
             self.pay(killer, amount, CreditReason.BOUNTY,
                      f"{target.name} destroyed: {amount} cr{got}.")
             self._credit_kill(killer, target)
@@ -6073,17 +6081,19 @@ class Sim:
                 self.send(pid, P.Msg(Channel.SYSTEM, f"{st.name} destroyed the {boss.name}."))
         log.info("boss %s destroyed by %s", boss.name, st.name)
 
-    def _salvage(self, pid: int, level: float = 1.0) -> str:
+    def _salvage(self, pid: int, sx: int, sy: int, level: float = 1.0) -> str:
         """Alloy plates from a Vex wreck into the killer's hold, as far as it
         has room (more from a stronger Vex: counts times its level, the
-        durasteel chance too). Returns the text for the kill message."""
+        titanium and durasteel chances too). Returns the text for the kill message."""
         s = self.ships.get(pid)
         if s is None:
             return ""
         found, left = [], 0
-        for alloy, chance, lo, hi in VEX_SALVAGE:
-            if alloy == Alloy.DURASTEEL:
-                chance = min(0.5, chance * level)
+        for alloy, chance, lo, hi in _vex_salvage(ring_of(sx, sy)):
+            if alloy == Alloy.TITANIUM:
+                chance = min(0.75, chance * level)
+            elif alloy == Alloy.DURASTEEL:
+                chance = min(0.50, chance * level)
             if self.rng.random() >= chance:
                 continue
             n = max(1, round(self.rng.randint(lo, hi) * level))
