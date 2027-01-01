@@ -59,7 +59,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .clock import TICK_RATE
-from .ships import (ALLOYS, COLLECTORS, FRAMES, ITEMS, LAUNCHERS, MUNITIONS, PARTS, SELL_RATE, WEAPON_PARTS, Alloy,
+from .ships import (ALLOYS, COLLECTORS, FRAMES, HOLDS, ITEMS, LAUNCHERS, MUNITIONS, PARTS, SELL_RATE, WEAPON_PARTS, Alloy,
                     Design, FrameId, GENERATORS, ItemCat, ItemId, PartId, build_plates)
 from . import advanced as AD
 from . import cloak as CL
@@ -156,7 +156,7 @@ MAX_NOTICES = 6               # kept a pilot while they are away
 # who may build them (panel.py)
 STATION_PARTS = (PartId.FISSION, PartId.FUSION_REACTOR, *COLLECTORS, PartId.LIGHT_SHIELD, PartId.SHIELD,
                  PartId.HEAVY_SHIELD, *WEAPON_PARTS, PartId.FUSION_DRIVE, PartId.SENSOR, PartId.CAPACITOR,
-                 PartId.RADIATOR, PartId.ARMOR, PartId.CARGO_HOLD, PartId.FABRICATOR,
+                 PartId.RADIATOR, PartId.ARMOR, *HOLDS, PartId.FABRICATOR,
                  PartId.ADVANCED_SHIELDS, PartId.ADVANCED_EMITTER)
 FIRST_GENERATOR = PartId.FISSION
 # what a supply run buys: the rounds (what a ship needs to fight)
@@ -1278,13 +1278,13 @@ def _when(sim) -> str:
     return time.strftime("%H:%M UTC", time.gmtime(sim.book.now()))
 
 
-def tell_friends(sim, st: Station, text: str, away: str = "", key: str = "") -> None:
-    """ALERT `text` to its owner and members who are on; `away` (if given)
+def tell_friends(sim, st: Station, text: str, away: str = "", key: str = "", alert: bool = True) -> None:
+    """ALERT `text` (alert False: a line in the log, no banner) to its owner and members who are on; `away` (if given)
     is kept for those who are not, for when they next launch."""
     from .protocol import Channel, Msg
     for pid, p in sim.players.items():
         if st.friend(p.name):
-            sim.send(pid, Msg(Channel.ALERT, text))
+            sim.send(pid, Msg(Channel.ALERT if alert else Channel.SYSTEM, text))
     if away:
         tell_away(sim, st, away, key)
 
@@ -1374,13 +1374,14 @@ def take_stock(sim, st: Station, pid: int, want: dict[int, int]) -> str:
     return f"!{what} (not all)." if short else what + "."
 
 
-def _warn(sim, st: Station, key: str, bad: bool, text: str) -> None:
+def _warn(sim, st: Station, key: str, bad: bool, text: str, alert: bool = True) -> None:
     """Tell its friends once that something is wrong with it, until it is right again."""
     if sim.drills.at(st) is not None:
         return                                   # (only a test)
     if bad and key not in st.trouble:
         st.trouble.add(key)
-        tell_friends(sim, st, f"{st.name} {text}", f"{st.name} {text} ({_when(sim)})", f"{st.name} {text[:12]}")
+        tell_friends(sim, st, f"{st.name} {text}", f"{st.name} {text} ({_when(sim)})", f"{st.name} {text[:12]}",
+                     alert)
     elif not bad:
         st.trouble.discard(key)
 

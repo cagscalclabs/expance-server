@@ -54,7 +54,7 @@ here and lands in both repos together.
 | 1.38 | Building on a player station in the shipyard: DESIGN of frame 200, with the station's PARTS, FRAMES and TEMPLATES sent first (below, TEMPLATES). Its Station tab is now two, Base Inv and Base Build; no new messages |
 | 1.39 | Point defense: ACTION 20 |
 | 1.40 | CONTACTS kinds 9 (ally) and 10 (a pilot who attacked you); kind 1 is any other pilot. CHAT flag 0x04: a note, "KAI signed in". Panel 7: ALPHA sends cargo to a pilot (a page), in place of the trade |
-| 1.41 | STATUS weapon states 4 (switched off by the pilot) and 5 (scrambled); 2 is now only a weapon knocked out. STATUS `orders` at its end. Palette entries 47, 103, 159 and 215 are the client's |
+| 1.41 | STATUS weapon states 4 (switched off by the pilot) and 5 (scrambled); 2 is now only a weapon knocked out. STATUS `orders` at its end. Palette entries 47, 103, 159 and 215 are the client's. PARTS up to 48 parts; parts 41 Large hold, 42 Freight hold and 43 Bulk hold |
 
 ## Transport
 
@@ -662,7 +662,7 @@ runs into the surface of a planet, moon or star and full braking would
 stop it short of that with less than 5 s in hand (with no drive to brake:
 less than 30 s to impact); it clears with 8 s in hand or off that course.
 Not on an autopilot course to a place or an intercept (the autopilot slows
-near surfaces itself). The client shows "Collision!" on the HUD; the
+near surfaces itself). The client shows a warning sign on the HUD; the
 server also sends an ALERT ("Collision: Earth ahead! Slow down."), again
 every 10 s while it lasts.
 
@@ -949,8 +949,8 @@ The client keeps the rows of each frame at `first`.
 The catalog is the pilot's own: parts that need a blueprint are left out until
 the pilot has unlocked it or any pilot has shared it at a Waypoint, and DESIGN
 refuses them until then. When it grows the
-server sends all of PARTS again, mid-game, from `first` 0. It holds at most 40
-parts (32 before 1.34). The blueprints of parts 33 and 34 come with a heavy ship
+server sends all of PARTS again, mid-game, from `first` 0. It holds at most 48
+parts (40 before 1.41, 32 before 1.34). The blueprints of parts 33 and 34 come with a heavy ship
 and unlock the part for that pilot only, at a Waypoint too.
 
 ### FRAMES

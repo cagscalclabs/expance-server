@@ -724,8 +724,8 @@ of it are saved with the pilot (`Errand.to_json`).
 
 ## What a ring opens
 
-Some things are first sold a way out: Auto-repair and the Antimatter core (ring 1), the Induction core
-(ring 2), the Quantum drive (ring 3), the Gravity reactor (ring 4), Advanced training I and II (rings 3 and 6), Advanced starbases (ring 4)
+Some things are first sold a way out: Auto-repair, the Antimatter core and the Large hold (ring 1), the Induction core
+(ring 2), the Quantum drive and the Freight hold (ring 3), the Gravity reactor (ring 4), the Bulk hold (ring 6), Advanced training I and II (rings 3 and 6), Advanced starbases (ring 4)
 and electrum plate (ring 6). A pilot gets them by docking at any
 station in that ring once, or by owning a finished starbase there. From then on
 **every** station sells them to that pilot, in every ring (`advanced.reached`,

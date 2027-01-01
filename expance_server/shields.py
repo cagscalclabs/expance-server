@@ -29,7 +29,6 @@ from typing import TYPE_CHECKING
 from . import actions as A
 from . import protocol as P
 from . import vec as V
-from .clock import ticks
 from .protocol import Channel
 from .ships import SECTION_NAMES
 
@@ -39,8 +38,7 @@ if TYPE_CHECKING:                                   # pragma: no cover
 FLOW = 0.5          # of the ship's whole pool, a second
 OVER = 2.0          # x its capacity: the most a facet that faces a target takes
 OVER_HEAT = 0.25    # heat a second in its section, for each % over 100
-WARN_HEAT = 70.0    # the pilot is told once a section it heats is this hot ...
-WARN_GAP = ticks(15.0)      # ... and at most this often
+WARN_HEAT = 70.0    # the pilot is told once a section it heats is this hot (Sim.warn_heat)
 REACH = 30_000.0    # m: a station's shields turn to attackers this close (as far as a ship is locked)
 KEEP = 0.1          # a target's facet changes once another faces it this much better (cosine)
 
@@ -145,9 +143,8 @@ def _heat(sim: Sim, s: Ship, room: dict[int, float]) -> None:
         if over <= 1e-6:
             continue
         s.hull.add_heat(k, over * OVER_HEAT * sim.dt)
-        if s.hull.sections[k].heat >= WARN_HEAT and sim.ticks - s.over_warned >= WARN_GAP:
-            s.over_warned = sim.ticks
-            sim.send(s.id, P.Msg(Channel.ALERT, f"Heat: {SECTION_NAMES[k].lower()} shield overcharged. ( eases it."))
+        if s.hull.sections[k].heat >= WARN_HEAT:
+            sim.warn_heat(s, "shield", f"Heat: {SECTION_NAMES[k].lower()} shield overcharged. ( eases it.")
 
 
 def order(sim: Sim, s: Ship, face: bool) -> None:

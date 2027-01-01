@@ -198,7 +198,8 @@ def _next(sim: Sim, stn: Station, f: dict, tech) -> bool:
         f["why"] = "Done: enough in stock."
         return False
     now, lack = plan(stn, f, item, tech.material)
-    _warn(sim, stn, "fab", bool(lack), f"fabricator stopped: it needs {ITEMS[lack or I.STEEL].name.lower()}.")
+    _warn(sim, stn, "fab", bool(lack), f"fabricator stopped: it needs {ITEMS[lack or I.STEEL].name.lower()}.",
+          alert=False)                                   # (work, not danger)
     if lack:
         f["why"] = f"Needs {ITEMS[lack].name.lower()}."
         return False

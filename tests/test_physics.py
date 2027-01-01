@@ -327,6 +327,29 @@ def test_warping_at_the_sun_goes_through_its_heat_to_the_well_with_a_warning():
     assert V.length(s.pos) == pytest.approx(sim.warp_edges(s)[sun], rel=1e-3) and not s.destroyed
 
 
+def test_one_alert_for_a_spell_of_heat():
+    sim, pid, s = sol()
+    info, sun = idx(sim, "Sun")
+    at = (info.safe[sun] * 0.9, 0.0, 0.0)
+
+    def lit(seconds):
+        n = 0
+        for _ in range(ticks(seconds)):
+            sim.ticks += 1
+            sim._starlight(s, info)
+            for sec in s.hull.sections:
+                sec.heat = 0.0
+            n += sum(t.startswith("Heat:") for t in texts(sim.drain(pid)))
+        return n
+    place(s, at)
+    assert PH.exposure(PH.flux(info.bodies[sun].lum, V.length(at))) > 0
+    assert lit(90) == 1
+    sim.ticks += ticks(20)                          # out of it for a moment: the same spell
+    assert lit(5) == 0
+    sim.ticks += ticks(61)
+    assert lit(5) == 1
+
+
 def rated(monkeypatch, sim, factor):
     monkeypatch.setattr(sim, "warp_rating", lambda s: factor)
 

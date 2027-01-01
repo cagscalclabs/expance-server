@@ -232,9 +232,13 @@ def test_steel_becomes_titanium_and_titanium_torpedoes(world, clock):
     assert st.steel == 90 and FB.says(f).startswith("Done")                # as many as it was told to keep
     f["keep"], st.steel = 5, 2
     texts(sim, pid)
+    other = sim.add_player("Passer")
+    sim.drain(other)
     work(sim, st, 5)
     assert FB.says(f) == "Needs steel plate." and st.steel == 2
-    assert sum("fabricator stopped" in t for t in texts(sim, pid)) == 1     # told once
+    got = [m for m in sim.drain(pid) if isinstance(m, P.Msg) and "fabricator stopped" in m.text]
+    assert [m.channel for m in got] == [P.Channel.SYSTEM]                  # told once, a line and no banner
+    assert not any("fabricator" in t for t in texts(sim, other))           # and nobody else
 
 
 def test_an_electrum_plate_takes_titanium_and_four_pieces(world, clock):

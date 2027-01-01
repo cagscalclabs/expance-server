@@ -127,6 +127,40 @@ def test_a_weapon_off_draws_nothing_and_does_not_fire():
     assert sim.status_msg(pid).weapons[0].state == P.WeaponState.OFFLINE
 
 
+def test_the_selection_passes_weapons_switched_off():
+    sim, pid, s = fitted(SH.PartId.ROCKET_POD, SH.PartId.TORPEDO_TUBE)
+    sim._arm(s)
+    kinds = list(dict.fromkeys(w.part for w in s.weapons))
+    assert len(kinds) >= 3
+
+    def power(part, on):
+        for w in s.weapons:
+            if w.part == part:
+                sim.systems(pid, WS.OP_POWER, w.section, w.slot, on)
+
+    def selected():
+        return s.weapons[s.weapon_sel].part
+
+    def seen():
+        got = set()
+        for _ in range(2 * len(s.weapons)):
+            sim.action(pid, P.Action.NEXT_WEAPON)
+            got.add(selected())
+        return got
+    assert seen() == set(kinds)
+    power(kinds[1], 0)
+    assert seen() == set(kinds) - {kinds[1]}
+    gone = selected()
+    power(gone, 0)                                      # the selected type: on to the next
+    left = set(kinds) - {kinds[1], gone}
+    assert selected() in left and seen() == left
+    for k in left:
+        power(k, 0)
+    sim.action(pid, P.Action.NEXT_WEAPON)               # none on: nothing to pass to
+    power(kinds[1], 1)
+    assert selected() == kinds[1]
+
+
 def test_the_cloak_drops_and_the_teleporter_is_refused():
     sim, pid, s = fitted(SH.PartId.CLOAK, SH.PartId.QTEL)
     CL.toggle(sim, s)

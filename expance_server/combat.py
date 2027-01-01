@@ -40,7 +40,7 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass, field
 
-from .ships import (ALLOYS, AMPLIFIERS, FRAMES, NSECT, PARTS, Alloy, Design,
+from .ships import (ALLOYS, AMPLIFIERS, FRAMES, HOLDS, NSECT, PARTS, Alloy, Design,
                     ADJACENT_PAIRS, PartId, Section, Stats, adjacent, derive, resist)
 from .clock import TICK
 from .tech import Tech
@@ -445,7 +445,7 @@ class Hull:
             return
         rep.lost.append(m)
         rep.flags |= DK_MODULE_LOST
-        if m.part == PartId.CARGO_HOLD and self.volatile:
+        if m.part in HOLDS and self.volatile:
             self._blast(m.section, HOLD_BLAST, rep, spare=spare)
         if (blast := getattr(m.tech, "blast", 0.0)) > 0:
             self._blast(m.section, blast, rep, spare=spare)

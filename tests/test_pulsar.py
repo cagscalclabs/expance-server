@@ -117,6 +117,15 @@ def test_warp_and_docked_are_spared(sim):
     assert [sec.heat for sec in s.hull.sections] == pytest.approx(heat_before, abs=0.1)
 
 
+def test_only_the_first_pass_of_the_beam_is_told(sim):
+    s = near_pulsar(sim)
+    told = []
+    for _ in range(3):
+        next_beam_hit(sim, s)
+        told += [t for t in texts(sim, s) if "Pulsar beam!" in t]
+    assert len(told) == 1
+
+
 # ---- warning
 
 def test_player_is_warned_before_the_beam_arrives(sim):

@@ -115,6 +115,9 @@ draws.
 | Armor plate | 300 | 15 t | 0 | any | — | +20 armor on its section |
 | Radiator | 400 | 4 t | −0.5 | any | 12 | removes 8 heat/s from the hottest section |
 | Cargo hold | 400 | 6 t | 0 | any | 15 | carries 10 t of cargo; detonates when destroyed while it carries ammo |
+| Large hold | 1,500 | 8 t | 0 | any | 18 | carries 16 t, else like a Cargo hold; **sold once you have docked in ring 1** |
+| Freight hold | 3,500 | 11 t | 0 | any | 22 | carries 24 t; **sold once you have docked in ring 3** |
+| Bulk hold | 7,000 | 13 t | 0 | any | 26 | carries 32 t; **sold once you have docked in ring 6** |
 | Shield emitter | 1,800 | 8 t | −3 | any | 15 | 40-point shield that absorbs damage first |
 | Heavy shield | 4,200 | 16 t | −7 | any | 20 | 100-point shield, faster recharge |
 | Light shield | 700 | 4 t | −1.5 | any | 10 | 15-point shield; **station module**, not in the shipyard (see below) |
@@ -146,6 +149,8 @@ a shield emitter.
 The Quantum drive (28 t) is a Corona drive's coil and a cryostat for its core.
 The Antimatter core (32 t) is a fusion core (25 t) that makes antimatter of its gas, and
 the magnetic traps and shielding that hold it.
+The bigger holds are the Cargo hold's box (6 t for 10 t) scaled up: the walls grow with the
+skin and the load with the volume, so 8 t for 16 t, 11 t for 24 t and 13 t for 32 t.
 The Thermal reactor (18 t) has no core and no shielding, but absorber panels, a heat
 engine and its cold side: a little under a fission reactor (20 t). The Induction core
 (21 t) is superconducting pickup coils and their cryostat. The Gravity reactor (32 t)
@@ -289,7 +294,8 @@ every part, frame and item has one.
 | Electrum plate | 75 kg | 600 cr, from ring 6 | 300 cr | repairs, rebuilds | the same plate, a quarter of its weight electrum: 6 g/cm³ |
 | Freight crate | 250 kg | not sold | — | planet missions | a loaded pallet box: a 1.2 m × 1 m pallet carries up to about 1.5 t, a mixed load a few hundred kilograms. It belongs to the planet that sent it |
 
-- Cargo lives in **Cargo holds** (10 t each, any section). Capacity counts
+- Cargo lives in **Cargo holds** (10 t each, any section; the Large, Freight and Bulk hold
+  16, 24 and 32 t, before upgrades). Capacity counts
   only working holds; when a hold is knocked out, cargo beyond what the rest
   carry is lost (heaviest items first).
 - Cargo is bought and sold at a docked Waypoint station (PANEL: the

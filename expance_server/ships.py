@@ -132,6 +132,9 @@ class PartId(IntEnum):
     GRAVITY_REACTOR = 38     # sold from ring 4 outward (OUTER_PARTS)
     QTEL = 39             # quantum teleporter: beam cargo, run intrusions (transport.py); sold from ring 2
     ANTIMATTER_CORE = 40  # sold from ring 1 outward (OUTER_PARTS)
+    LARGE_HOLD = 41       # bigger cargo holds, sold from rings 1, 3 and 6 outward
+    FREIGHT_HOLD = 42
+    BULK_HOLD = 43
 
 
 class ItemId(IntEnum):
@@ -273,6 +276,14 @@ PARTS: dict[int, Part] = {p.id: p for p in (
          "Dumps 8 heat/s.", Radiator(8.0)),
     Part(P_.CARGO_HOLD, "Cargo hold", "HOLD", Cat.UTILITY, 400, 6, 0.0, ALL, 15,
          "Holds 10 t. Ammo is volatile.", Hold(10_000.0)),
+    # the same box, bigger: its walls grow with its skin, the load with its volume, so
+    # its mass goes as the load to the power of 2/3 (6 t for 10 t)
+    Part(P_.LARGE_HOLD, "Large hold", "LHLD", Cat.UTILITY, 1500, 8, 0.0, ALL, 18,
+         "Holds 16 t. Sold in ring 1+", Hold(16_000.0)),
+    Part(P_.FREIGHT_HOLD, "Freight hold", "FHLD", Cat.UTILITY, 3500, 11, 0.0, ALL, 22,
+         "Holds 24 t. Sold in ring 3+", Hold(24_000.0)),
+    Part(P_.BULK_HOLD, "Bulk hold", "BHLD", Cat.UTILITY, 7000, 13, 0.0, ALL, 26,
+         "Holds 32 t. Sold in ring 6+", Hold(32_000.0)),
     Part(P_.SHIELD, "Shield emitter", "SHLD", Cat.SHIELD, 1800, 8, -3.0, ALL, 15,
          "40 pt shield, 3 PU/s.", Shield(40.0, 4.0, 3.0)),
     Part(P_.HEAVY_SHIELD, "Heavy shield", "HSLD", Cat.SHIELD, 4200, 16, -7.0, ALL, 20,
@@ -336,7 +347,8 @@ BASE_PARTS = frozenset({PartId.FABRICATOR})     # only starbases fit them (stati
 # parts only sold to pilots who have docked this many rings out (PlayerState.reach); from then
 # on every station sells them (session.handle_design)
 OUTER_PARTS = {PartId.AUTO_REPAIR: 1, PartId.ANTIMATTER_CORE: 1, PartId.INDUCTION_CORE: 2,
-               PartId.QTEL: 2, PartId.QUANTUM_DRIVE: 3, PartId.GRAVITY_REACTOR: 4}
+               PartId.QTEL: 2, PartId.QUANTUM_DRIVE: 3, PartId.GRAVITY_REACTOR: 4,
+               PartId.LARGE_HOLD: 1, PartId.FREIGHT_HOLD: 3, PartId.BULK_HOLD: 6}
 
 
 def sold_further_out(old: Design | None, new: Design, ring: int) -> int | None:
@@ -400,6 +412,7 @@ ENGINES: dict[int, Drive] = {p.id: p.tech for p in PARTS.values() if isinstance(
 GENERATORS = tuple(p.id for p in PARTS.values() if isinstance(p.tech, Generator))
 GAS_BURNERS = tuple(p.id for p in PARTS.values() if isinstance(p.tech, Generator) and p.tech.radiation)
 COLLECTORS = tuple(p.id for p in PARTS.values() if isinstance(p.tech, Collector))
+HOLDS = tuple(p.id for p in PARTS.values() if isinstance(p.tech, Hold))
 WEAPON_PARTS = tuple(EMITTERS) + tuple(LAUNCHERS)
 # what a pilot may switch off on the Systems screen, besides the weapons and shield emitters
 SWITCHED = frozenset({PartId.CLOAK, PartId.QTEL})

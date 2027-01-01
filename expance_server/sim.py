@@ -94,7 +94,7 @@ from . import wake as WK
 from .news import News, lines
 from .tech import AIM_MAX, SHIELD_PARTS, WARP_TOP, Collector, Emitter, Launcher, Munition, ship_warp
 from .store import POINTS, SharedBook
-from .ships import (ALLOYS, AMMO, BLUEPRINT_PAY, ITEM_PRINTS, PERSONAL, print_name, EMITTERS, LASERS, LAUNCHERS, MUNITIONS, SHIELDS, WEAPON_PARTS,
+from .ships import (ALLOYS, AMMO, BLUEPRINT_PAY, ITEM_PRINTS, PERSONAL, print_name, EMITTERS, HOLDS, LASERS, LAUNCHERS, MUNITIONS, SHIELDS, WEAPON_PARTS,
                     C, ENGINES, FRAMES, GENERATORS, ITEMS, PARTS, POD_RELOAD_TICKS,
                     POD_ROCKETS, REFUND_RATE, SECTION_NAMES, SELL_RATE, SENSOR_BASE,
                     SENSOR_PER_ARRAY, START_CREDITS, DAILY_CREDITS, DAILY_PER_STATION, VEX_DESIGN, WARP_DRAW_FACTOR, Design,
@@ -187,7 +187,8 @@ AP_DETOUR = 1.25                  # it rounds what is in the way this far beyond
 WELL_EXIT = 0.25                  # dropped out at a well: slowed to stop in this share of the way down
 AP_SURFACE = 0.5                  # the autopilot can always stop in this share of the way to a surface
 HEAT_FLUX_K = 6.0                 # heat/s per squared decade of starlight over physics.HEAT_SAFE_FLUX
-HEAT_WARN_GAP = ticks(10)         # between starlight warnings
+TIDE_WARN_GAP = ticks(10)         # between warnings of a black hole's tides
+HEAT_QUIET = ticks(60)            # one alert for a spell of heat (the HUD's flame does the rest); this long without, and the next is news
 AP_HEAT_DOSE = 80.0               # the autopilot goes round a star's heat if crossing it could heat a bare hull this much
 TIDAL_K = 2.0                     # structure/s per multiple of physics.TIDAL_SAFE over it
 TIDAL_LENGTH = 200.0              # m: the longest ship the autopilot keeps clear of tides
@@ -521,7 +522,6 @@ class Ship:
     # facet, covering the hits nearest its axis (see facet_for); `shield`
     # is their total
     facets: dict[int, float] = field(default_factory=dict)
-    over_warned: int = -10_000     # tick of its last overcharge warning
     shield_face: bool = False      # the charge follows the locked ships (shields.step) ...
     facing: dict[int, int] = field(default_factory=dict)      # ... each one's id -> the facet facing it
     shield_cd: int = 0
@@ -564,7 +564,8 @@ class Ship:
     g_warned: int = -10_000         # tick of its last gravity warning
     collide: bool = False           # on course into a body, too fast to stop (STATUS COLLIDE)
     c_warned: int = -10_000         # tick of its last collision warning
-    heat_warned: int = -10_000      # tick of its last starlight warning
+    tide_warned: int = -10_000      # tick of its last warning of tides
+    heat_felt: dict[str, int] = field(default_factory=dict)     # by cause: tick it last heated it (Sim.warn_heat)
     heat_src: str = ""              # the star heating its hull lately, and when
     heat_at: int = -10_000
     lit_at: int = -10_000           # tick a star's light was last too strong for it (HUD: Overheat)
@@ -1528,8 +1529,8 @@ class Sim:
                 continue
             rep = s.hull.strain(TIDAL_K * (stretch / PH.TIDAL_SAFE - 1.0) * self.dt)
             name = body_name(info, i)
-            if s.is_player and self.ticks - s.heat_warned >= HEAT_WARN_GAP:
-                s.heat_warned = self.ticks
+            if s.is_player and self.ticks - s.tide_warned >= TIDE_WARN_GAP:
+                s.tide_warned = self.ticks
                 self.send(s.id, P.Msg(Channel.ALERT, f"Tidal stress: {name} is tearing "
                                                      f"at the hull. Pull away."))
             if rep is not None:
@@ -1606,12 +1607,15 @@ class Sim:
             if heat > 0:
                 s.hull.add_heat(section_hit(body), heat)
                 s.heat_src, s.heat_at = body_name(info, i), self.ticks
-            if self.ticks - s.heat_warned >= HEAT_WARN_GAP:
-                s.heat_warned = self.ticks
-                if s.is_player:
-                    self.send(s.id, P.Msg(Channel.ALERT, (
-                        f"Heat: {body_name(info, i)} is overloading the shields." if soak > 0
-                        else f"Heat: {body_name(info, i)} is heating the hull. Pull back.")))
+            self.warn_heat(s, "star", f"Heat: {body_name(info, i)} is overloading the shields." if soak > 0
+                           else f"Heat: {body_name(info, i)} is heating the hull. Pull back.")
+
+    def warn_heat(self, s: Ship, cause: str, text: str) -> None:
+        """Called as long as `cause` heats the ship: one ALERT, when it starts."""
+        new = self.ticks - s.heat_felt.get(cause, -HEAT_QUIET) >= HEAT_QUIET
+        s.heat_felt[cause] = self.ticks
+        if new and s.is_player:
+            self.send(s.id, P.Msg(Channel.ALERT, text))
 
     def grav_share(self, s: Ship) -> float:
         """The pull on s as a share of what its drive holds against (0: no
@@ -2693,12 +2697,13 @@ class Sim:
             return
         if action == Action.NEXT_WEAPON and s.weapons:
             # weapon *groups*: jump to the next weapon of a different type
+            # (those switched off aren't on the HUD: past them)
             s.weapon_none = False
             cur = s.weapons[s.weapon_sel % len(s.weapons)].part
             n = len(s.weapons)
             for k in range(1, n + 1):
                 j = (s.weapon_sel + k) % n
-                if s.weapons[j].part != cur:
+                if s.weapons[j].part != cur and not s.hull.modules[s.weapons[j].module_index].off:
                     s.weapon_sel = j
                     break
         elif action == Action.ENGAGE:
@@ -5244,8 +5249,7 @@ class Sim:
 
     def hold_capacity(self, s: Ship) -> int:
         """kg the Cargo holds can carry: all not destroyed (a scrambled one keeps its load)."""
-        holds = [m for m in s.hull.modules if m.part == PartId.CARGO_HOLD]
-        return s.hull.stats.hold_kg * sum(1 for m in holds if m.alive) // max(1, len(holds))
+        return sum(int(m.tech.kg) for m in s.hull.modules if m.part in HOLDS and m.alive)
 
     def _cargo_changed(self, s: Ship) -> None:
         s.hull.volatile = any(ITEMS[i].explosive for i, n in s.cargo.items() if n > 0)

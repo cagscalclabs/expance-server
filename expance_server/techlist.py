@@ -59,6 +59,11 @@ def _gas(t) -> str:
     return f"{r2(GA.KINDS[ItemId.HYDROGEN].energy * t.yields / t.output / 60)} min"
 
 
+def _hold(t) -> str:
+    return (f"A bigger cargo hold: {num(t.kg / 1000)} t, in one slot. Otherwise the same: it explodes if it is "
+            "destroyed with rounds in it, and on a starbase it adds to the inventory.")
+
+
 WHAT = {
     P.BRIDGE: lambda t: "Command and life support. If it is destroyed, so is the ship. Every ship has exactly one.",
     P.FISSION: lambda t: f"Makes {num(t.output)} PU/s anywhere, for nothing: it needs no gas and never runs dry.",
@@ -101,6 +106,9 @@ WHAT = {
         "section loses by itself.",
     P.CARGO_HOLD: lambda t: f"Carries {num(t.kg / 1000)} t: rounds, plates, gas, goods. It explodes if it is destroyed "
         f"with rounds in it. On a starbase it adds to the {num(SN.STOCK_BASE_KG / 1000)} t the inventory holds.",
+    P.LARGE_HOLD: lambda t: _hold(t),
+    P.FREIGHT_HOLD: lambda t: _hold(t),
+    P.BULK_HOLD: lambda t: _hold(t),
     P.LIGHT_SHIELD: lambda t: "The smallest shield. Fitted into your first free slot as soon as you buy it.",
     P.SHIELD: lambda t: "The standard shield. It covers the side of the ship that its section faces, or all of it "
         "if there is no other emitter.",
@@ -134,6 +142,9 @@ USES = {
     P.BRIDGE: lambda t: "1 PU/s for life support, always.",
     P.FISSION: lambda t: "Nothing.",
     P.CARGO_HOLD: lambda t: "Nothing.",
+    P.LARGE_HOLD: lambda t: "Nothing.",
+    P.FREIGHT_HOLD: lambda t: "Nothing.",
+    P.BULK_HOLD: lambda t: "Nothing.",
     P.CAPACITOR: lambda t: "Nothing. The generators fill it with the power they have to spare.",
     P.ARMOR: lambda t: "Nothing.",
     P.RCS: lambda t: f"{num(_RCS)} PU/s.",

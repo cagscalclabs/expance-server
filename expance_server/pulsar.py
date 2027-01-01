@@ -167,7 +167,7 @@ class Pulsars:
         if s.is_player:
             msg = ("Pulsar beam! The shields absorbed it." if soak >= heat
                    else "Pulsar beam! Turn the heated side to a radiator.")
-            sim.send(s.id, P.Msg(P.Channel.ALERT, msg))
+            sim.warn_heat(s, "pulsar", msg)     # (the next passes: only the warning ahead of each)
         sim._after_damage(s, rep, None)
 
 

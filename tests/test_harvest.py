@@ -164,7 +164,7 @@ def test_rings_and_masses():
 
 
 def test_names_fit_the_calculator():
-    assert len(SH.PARTS) - len(SH.BASE_PARTS) <= 40
+    assert len(SH.PARTS) - len(SH.BASE_PARTS) <= 48
     for p in SH.COLLECTORS:
         x = SH.PARTS[p]
         assert len(x.name) <= 16 and len(x.abbr) <= 4 and len(x.blurb) <= 30

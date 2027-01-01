@@ -102,6 +102,12 @@ def switch(s: Ship, st: PlayerState) -> None:
     off = st.offline_slots
     for m in s.hull.modules:
         m.off = bool(off) and off.get((m.section, m.slot)) == m.part and switchable(m.part)
+    if off and s.weapons:
+        # the selected type switched off: the next one that is on
+        n, at = len(s.weapons), s.weapon_sel % len(s.weapons)
+        on = [k for k in range(n) if not s.hull.modules[s.weapons[k].module_index].off]
+        if on and all(s.weapons[k].part != s.weapons[at].part for k in on):
+            s.weapon_sel = min(on, key=lambda k: (k - at) % n)
 
 
 def _part(s: Ship, section: int, slot: int) -> int:
