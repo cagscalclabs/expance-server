@@ -9,11 +9,12 @@ nothing left to learn about any sector, the same offer pays credits.
 A clue is a number, and that is all a pilot's file has of it (PlayerState.clues, in the
 order they came). The words are put together when the PDA asks (read()):
 
-    1 .. FIRST - 1                      about the Time-shifters: SHIFTER_CLUES
+    1 .. len(SHIFTER_CLUES)             about the Time-shifters: SHIFTER_CLUES
+    ALLOY_FIRST .. ALLOY_FIRST + N - 1  about hull plating alloys: ALLOY_CLUES
     FIRST + (y * 256 + x) * SLOTS + k   about sector x,y: the k-th thing there is to know
 
-so numbers must never change their meaning: add to the end of SHIFTER_CLUES, and give
-the slots of a sector (TOPICS) no other use.
+so numbers must never change their meaning: add to the end of SHIFTER_CLUES / ALLOY_CLUES,
+and give the slots of a sector (TOPICS) no other use.
 """
 from __future__ import annotations
 
@@ -28,10 +29,11 @@ if TYPE_CHECKING:                                   # pragma: no cover
     from .sim import PlayerState, Sim
 
 CHANCE = 0.08                  # of a planet mission: it pays in intel
-HERE, ELSEWHERE, SHIFTERS = "here", "elsewhere", "shifters"
-ODDS = {HERE: 0.65, ELSEWHERE: 0.28, SHIFTERS: 0.07}
+HERE, ELSEWHERE, ALLOYS, SHIFTERS = "here", "elsewhere", "alloys", "shifters"
+ODDS = {HERE: 0.57, ELSEWHERE: 0.25, ALLOYS: 0.11, SHIFTERS: 0.07}
 BOSS_WEIGHT = 8                # another sector with a boss is this much likelier than one without
 FAR = 2                        # sectors round the pilot, in a world that is all open (galaxy.WORLDS)
+ALLOY_FIRST = 50
 FIRST, SLOTS = 100, 8
 MOST = 255                     # clues on the PDA: rows of a panel
 WIDTH, LINES = 39, 3           # of the text on the screen (protocol: 104 characters in all)
@@ -64,7 +66,7 @@ ENV_CLUES = {
         BOSS: "The Magnar Dynamo. Each flare feeds its shields: break them between two flares.",
         TECH: "The Dynamo carries plans of the arc cannon, and of the Fabricator for starbases.",
         HELP: "Titanium holds out best against its charge. Bring friends to fight on while you are dark.",
-        TECH2: "Electrum gathers near the star. With titanium it makes the best plates there are.",
+        TECH2: "Electrum gathers near the star. Forges electrum, neutronium and voidsteel plates.",
     },
     SINGULAR: {
         SECTOR: "A black hole, as heavy as {suns} Suns. No warp in its gravity well.",
@@ -73,7 +75,7 @@ ENV_CLUES = {
         BOSS: "The Baryx Maw shoots out drives and reactors, then leaves you to fall in.",
         TECH: "The Maw carries plans of the grav torpedo. No shield or armor stops all of it.",
         HELP: "Two drives and two reactors, in different sections. Auto-repair can save you.",
-        TECH2: "Electrum gathers near the hole. With titanium it makes the best plates there are.",
+        TECH2: "Electrum gathers near the hole. Forges electrum, neutronium and voidsteel plates.",
     },
     RELIC: {
         SECTOR: "The Relic: a machine as big as a moon. Something still guards it.",
@@ -101,7 +103,26 @@ SHIFTER_CLUES = (
     ("Old enemies", "Those you fought for years will fear them too. Hold your fire, and listen."),
     ("After", "A white light at the centre, and everything begins again. It is not the first time."),
 )
-assert len(SHIFTER_CLUES) < FIRST
+assert len(SHIFTER_CLUES) < ALLOY_FIRST
+
+# One clue per hull plating alloy (numbers ALLOY_FIRST .. ALLOY_FIRST + len - 1)
+ALLOY_CLUES = (
+    ("Steel", "Steel: basic and weak. Cheap to patch, with no real resistance to any weapon."),
+    ("Titanium", "Titanium: lightest plate. Good for laser heat and EMP, slight resistance to most hits."),
+    ("Durasteel", "Durasteel: heavy and tough. Resists slugs and blast well, but weak to heat and EMP."),
+    ("Electrum", "Electrum: light titanium-electrum alloy. Solid all-round, best against EMP and arc hits."),
+    ("Neutronium", "Neutronium: durasteel, electrum and deuterium. Heavy, tougher than electrum all-round."),
+    ("Voidsteel", "Voidsteel: infused with void exotic matter. Resists temporal hits and jams homing."),
+)
+assert ALLOY_FIRST + len(ALLOY_CLUES) <= FIRST
+
+
+def alloy_ids() -> range:
+    return range(ALLOY_FIRST, ALLOY_FIRST + len(ALLOY_CLUES))
+
+
+def is_alloy(clue: int) -> bool:
+    return ALLOY_FIRST <= clue < ALLOY_FIRST + len(ALLOY_CLUES)
 
 
 def number(sx: int, sy: int, slot: int) -> int:
@@ -119,7 +140,9 @@ def place_of(clue: int) -> tuple[int, int, int] | None:
 def clean(raw) -> list[int]:
     """The clues in a pilot's file."""
     last = number(GALAXY_SIZE - 1, GALAXY_SIZE - 1, SLOTS - 1)
-    good = [c for c in raw if type(c) is int and (1 <= c <= len(SHIFTER_CLUES) or FIRST <= c <= last)] \
+    good = [c for c in raw if type(c) is int and (1 <= c <= len(SHIFTER_CLUES)
+                                                  or is_alloy(c)
+                                                  or FIRST <= c <= last)] \
         if isinstance(raw, list) else []
     return list(dict.fromkeys(good))
 
@@ -175,6 +198,8 @@ def _ordinary(sim: Sim, info: SectorInfo) -> dict[int, str]:
 
 def title(sim: Sim, clue: int) -> tuple[str, str, str]:
     """(what about, of what, where) of a clue."""
+    if is_alloy(clue):
+        return ALLOY_CLUES[clue - ALLOY_FIRST][0], "Hull plating", "-"
     at = place_of(clue)
     if at is None:
         return SHIFTER_CLUES[clue - 1][0], "Time-shifters", "?"
@@ -188,11 +213,14 @@ def title(sim: Sim, clue: int) -> tuple[str, str, str]:
 
 def read(sim: Sim, clue: int) -> str:
     """The words of a clue, in lines as the screen has them ('|')."""
-    at = place_of(clue)
-    if at is None:
-        text = SHIFTER_CLUES[clue - 1][1]
+    if is_alloy(clue):
+        text = ALLOY_CLUES[clue - ALLOY_FIRST][1]
     else:
-        text = about(sim, sim.galaxy.sector(*at[:2])).get(at[2], "") if sim.galaxy.valid(*at[:2]) else ""
+        at = place_of(clue)
+        if at is None:
+            text = SHIFTER_CLUES[clue - 1][1]
+        else:
+            text = about(sim, sim.galaxy.sector(*at[:2])).get(at[2], "") if sim.galaxy.valid(*at[:2]) else ""
     return "|".join(textwrap.wrap(text or "This is out of date.", WIDTH)[:LINES])
 
 
@@ -244,10 +272,14 @@ def draw(sim: Sim, st: PlayerState, sx: int, sy: int) -> int | None:
         boss = [BOSS_WEIGHT if any(place_of(c)[2] == BOSS for c in _of(sim, *at)) else 1 for at in cells]
         return rng.choice(new[rng.choices(cells, boss)[0]])
 
+    def alloys() -> int | None:
+        new = [c for c in alloy_ids() if c not in had]
+        return rng.choice(new) if new else None
+
     def shifters() -> int | None:
         new = [c for c in range(1, len(SHIFTER_CLUES) + 1) if c not in had]
         return rng.choice(new) if new else None
-    tiers = {HERE: here, ELSEWHERE: elsewhere, SHIFTERS: shifters}
+    tiers = {HERE: here, ELSEWHERE: elsewhere, ALLOYS: alloys, SHIFTERS: shifters}
     first = rng.choices(list(ODDS), list(ODDS.values()))[0]
     for tier in (first, HERE, ELSEWHERE):              # (what is used up falls back on the sectors)
         if (clue := tiers[tier]()) is not None:
@@ -255,5 +287,5 @@ def draw(sim: Sim, st: PlayerState, sx: int, sy: int) -> int | None:
     return None
 
 
-__all__ = ["CHANCE", "ODDS", "SHIFTER_CLUES", "about", "any_left", "clean", "draw", "number", "place_of", "read",
-           "title"]
+__all__ = ["ALLOY_CLUES", "ALLOY_FIRST", "CHANCE", "ODDS", "SHIFTER_CLUES", "about", "alloy_ids",
+           "any_left", "clean", "draw", "is_alloy", "number", "place_of", "read", "title"]

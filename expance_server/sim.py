@@ -647,6 +647,12 @@ class Ship:
     ore_got: int = 0               # ... pieces so far, and seconds toward the next
     ore_s: int = 0
     ore_full: bool = False
+    void_cloud: int | None = None  # void.py: dark-energy cluster it is inside
+    void_got: int = 0              # ... exotic particles collected so far
+    void_s: int = 0
+    void_full: bool = False
+    void_exposure: int = 0         # ... seconds lingering in exotic matter
+    void_pinged: tuple[int, int] | None = None  # last void sector whose clusters were reported
     active_intrusion: dict | None = None   # transport.py: running intrusion state dict, or None
 
     @property
@@ -2243,7 +2249,10 @@ class Sim:
         if (text := self.endgame.greeting()) is not None:
             self.send(pid, P.Msg(Channel.ALERT, text))
         for feat in self.shared.take_owed(st.name):      # a fight that ended without them
-            self._feat(pid, feat)
+            if feat == VD.VOID_SCANS_FEAT:
+                VD.unlock_scans(self, pid)
+            else:
+                self._feat(pid, feat)
         self.novae.deliver_pending(pid, st.name)
         self.assign_mission(pid)
         if self.training_drones and not resumed:
@@ -3127,7 +3136,9 @@ class Sim:
         """Whoever damaged this boss shares its feat, however it died: also
         those shot down on the way, and (when they next launch) those who
         have signed off."""
-        if not feat_points(v.boss.key):
+        unlock_void = v.boss.key.startswith("void:") and ring_of(v.sx, v.sy) >= VD.VOID_SCAN_RING
+        has_feat = bool(feat_points(v.boss.key))
+        if not has_feat and not unlock_void:
             return
         names = set(v.fought)
         if killer in self.players:
@@ -3135,9 +3146,15 @@ class Sim:
         for pid, p in self.players.items():
             if p.name.lower() in names:
                 names.discard(p.name.lower())
-                self._feat(pid, v.boss.key)
+                if has_feat:
+                    self._feat(pid, v.boss.key)
+                if unlock_void:
+                    VD.unlock_scans(self, pid)
         for name in sorted(names):
-            self.shared.owe(name, v.boss.key)
+            if has_feat:
+                self.shared.owe(name, v.boss.key)
+            if unlock_void:
+                self.shared.owe(name, VD.VOID_SCANS_FEAT)
 
     def _step_dock_request(self, s: Ship) -> None:
         """Dock once slow enough; any move away (throttle, course, warp,
@@ -4900,6 +4917,7 @@ class Sim:
         if self.every(ticks(1)):
             GA.step(self, s)
             EL.step(self, s)
+            VD.step_exotic(self, s)
         c = int(s.controls)                 # plain int: IntFlag & costs an enum call per test
         pitch = (1 if c & _PITCH_UP else 0) - (1 if c & _PITCH_DOWN else 0)
         yaw = (1 if c & _YAW_RIGHT else 0) - (1 if c & _YAW_LEFT else 0)
@@ -5473,7 +5491,10 @@ class Sim:
             new = FB.learn(st, [i for i, n in s.cargo.items() if n > 0] + list(s.gas or ()))
             if ItemId.ELECTRUM_PLATE in new and s.cargo.get(ItemId.ELECTRUM):
                 self.send(s.id, P.Msg(Channel.SYSTEM, "First electrum! A starbase's fabricator can make "
-                                                      "electrum plates for you now."))
+                                                      "electrum and neutronium plates for you now."))
+            if ItemId.VOIDSTEEL_PLATE in new and s.cargo.get(ItemId.EXOTIC_PARTICLE):
+                self.send(s.id, P.Msg(Channel.SYSTEM, "First exotic particle! A starbase's fabricator can "
+                                                      "forge voidsteel plates for you now."))
 
     def _fit_cargo(self, s: Ship, sell: bool = False) -> None:
         """Cargo beyond what the working holds carry is lost (or, when
@@ -5980,6 +6001,20 @@ class Sim:
             t = min(1.0, max(0.0, (-b - math.sqrt(under)) / a if under > 0 else -b / a))
         return V.norm(V.add(start, V.mul(move, t)), V.mul(V.norm(move), -1.0))
 
+    @staticmethod
+    def _voidsteel_share(s: Ship) -> float:
+        """Fraction (0..1) of a ship's hull and installed parts made from Voidsteel."""
+        d = s.design
+        if d.hull_alloy != Alloy.VOIDSTEEL and d.alloys is None:
+            return 0.0
+        hull_w = 0.5 if d.hull_alloy == Alloy.VOIDSTEEL else 0.0
+        total = sum(1 for row in d.slots for p in row if p)
+        if total <= 0:
+            return hull_w
+        void_parts = sum(1 for sec, row in enumerate(d.slots) for sl, p in enumerate(row)
+                         if p and d.alloy(sec, sl) == Alloy.VOIDSTEEL)
+        return hull_w + 0.5 * (void_parts / total)
+
     def _step_rockets(self) -> None:
         targets = None
         if len(self.rockets) > 1 and len(self.ships) >= MIN_ENTITIES:
@@ -6000,6 +6035,13 @@ class Sim:
                     # (at where t was when r was here: ships have moved this step already,
                     # and a fast one by more than its own length)
                     want = V.sub(self.rel(r, t), V.mul(t.seen_vel if r.wake else t.vel, self.dt))
+                    # Voidsteel plating has a small chance to disrupt incoming homing guidance
+                    vs = self._voidsteel_share(t)
+                    if vs > 0.0 and self.rng.random() < 0.04 * vs:
+                        wf = V.Frame(V.norm(want, fwd))
+                        wf.pitch(self.rng.uniform(-0.85, 0.85))
+                        wf.yaw(self.rng.uniform(-0.85, 0.85))
+                        want = wf.fwd
                     f = V.Frame(fwd)
                     f.turn_toward(want, math.radians(r.spec.turn) * self.dt)
                     fwd = f.fwd

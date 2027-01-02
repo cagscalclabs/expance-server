@@ -10,14 +10,16 @@ are cloaked (cloak.py), out of sight but while they fire.
 from __future__ import annotations
 
 import dataclasses
+import math
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from . import protocol as P
 from . import vec as V
 from .clock import ticks
-from .galaxy import HOME, SECTOR_HALF, VOID, danger, mix32, ring_of
-from .ships import PartId
+from .galaxy import HOME, LS, SECTOR_HALF, VOID, Rng, danger, mix32, ring_of
+from .protocol import BodyKind
+from .ships import ITEMS, ItemId, PartId, cargo_kg
 from .treaty import land_key
 
 if TYPE_CHECKING:                                   # pragma: no cover
@@ -33,9 +35,15 @@ SPAWN_R = (6_000.0, 9_000.0)   # m from the pilot they come for
 LEASH = 60_000.0               # m: further from every pilot, they turn up near one again
 ERR_TICKS = ticks(1.5)         # a reading holds or fails for this long ...
 ERR_PERCENT = 35               # ... and fails this often
+CLOUD_ERR_PERCENT = 75         # ... inside a dark-energy cloud
 SHADE, UMBRA = "Shade", "Umbra"
 STEALTH_POINTS = 5             # for the Umbra, once in each void sector
 DROP_RING = {PartId.SLIPSTREAM: 2}     # a blueprint of its that only comes this far out
+VOID_SCANS_FEAT = "void_scans" # unlocked by defeating an Umbra in ring 5+
+VOID_SCAN_RING = 5
+PARTICLE_S = 20                # s idling in a dark-energy cloud per exotic particle
+IDLE_SPEED = 500.0             # m/s: slow enough to harvest exotic particles
+POCKET_RADIUS = 250_000_000.0  # m (~0.83 ls): dark-energy pocket radius
 
 
 @dataclass
@@ -51,7 +59,148 @@ def garbled(sim: Sim, viewer: Ship, key: int) -> bool:
     """Does the viewer's reading of thing `key` fail just now?"""
     if sim.galaxy.sector(viewer.sx, viewer.sy).env != VOID:
         return False
-    return mix32(viewer.id, key, sim.ticks // ERR_TICKS) % 100 < ERR_PERCENT
+    pct = CLOUD_ERR_PERCENT if getattr(viewer, "void_cloud", None) is not None else ERR_PERCENT
+    return mix32(viewer.id, key, sim.ticks // ERR_TICKS) % 100 < pct
+
+
+def has_scans(sim: Sim, pid: int) -> bool:
+    """True once this pilot has recovered Umbra dark-energy scans (ring 5+)."""
+    st = sim.players.get(pid)
+    return st is not None and VOID_SCANS_FEAT in st.feats
+
+
+def unlock_scans(sim: Sim, pid: int) -> bool:
+    """Grant Umbra dark-energy scan detection to pilot `pid`. True if newly unlocked."""
+    st = sim.players.get(pid)
+    if st is None or VOID_SCANS_FEAT in st.feats:
+        return False
+    st.feats.add(VOID_SCANS_FEAT)
+    st.record_dirty = True
+    sim.send(pid, P.Msg(P.Channel.ALERT,
+                        "Umbra's computer recovered: its scans reveal dark energy clusters "
+                        "hidden inside void sectors!"))
+    return True
+
+
+def dark_clouds(sim: Sim, sx: int, sy: int) -> list[tuple[int, V.Vec, float]]:
+    """Dark-energy clusters in a VOID sector: [(cluster_id, pos, radius), ...]."""
+    info = sim.galaxy.sector(sx, sy)
+    if info.env != VOID:
+        return []
+    where = sim.where(sx, sy)
+    out: list[tuple[int, V.Vec, float]] = []
+    cid = 0
+    for i, b in enumerate(info.bodies):
+        if b.kind == BodyKind.NEBULA:
+            out.append((cid, where[i], b.radius))
+            cid += 1
+    rng = Rng(mix32(info.seed16, sx, sy, 0xDA4C))
+    for _ in range(2):
+        pos = (rng.randint(-7000, 7000) * LS, rng.randint(-7000, 7000) * LS,
+               rng.randint(-600, 600) * LS)
+        out.append((cid, pos, POCKET_RADIUS))
+        cid += 1
+    return out
+
+
+def in_dark_cloud(sim: Sim, s: Ship) -> int | None:
+    """Cluster id if `s` is inside a dark-energy cloud in a VOID sector, else None."""
+    for cid, pos, rad in dark_clouds(sim, s.sx, s.sy):
+        if V.dist(s.pos, pos) <= rad:
+            return cid
+    return None
+
+
+def step_exotic(sim: Sim, s: Ship) -> None:
+    """Once a second for a pilot's ship: dark-energy cluster detection,
+    exotic-matter anomalies, and exotic-particle harvesting while idling."""
+    from .gas import _practising
+    info = sim.galaxy.sector(s.sx, s.sy)
+    if info.env != VOID or s.warp or s.docked is not None or s.destroyed or _practising(sim, s):
+        if s.void_got:
+            sim.send(s.id, P.Msg(P.Channel.SYSTEM,
+                                 f"Collected {s.void_got} exotic particle{'s' if s.void_got != 1 else ''}."))
+        s.void_cloud, s.void_got, s.void_s, s.void_full = None, 0, 0, False
+        s.void_exposure = max(0, s.void_exposure - 2)
+        if info.env != VOID:
+            s.void_pinged = None
+        return
+
+    unlocked = has_scans(sim, s.id)
+    if unlocked and s.void_pinged != (s.sx, s.sy):
+        s.void_pinged = (s.sx, s.sy)
+        sim.send(s.id, P.Msg(P.Channel.SYSTEM,
+                             "Umbra scans: dark energy detected in this void's dark cloud. "
+                             "Idle inside to collect exotic particles."))
+
+    cid = in_dark_cloud(sim, s)
+    if cid is None:
+        if s.void_got:
+            sim.send(s.id, P.Msg(P.Channel.SYSTEM,
+                                 f"Collected {s.void_got} exotic particle{'s' if s.void_got != 1 else ''}."))
+        s.void_cloud, s.void_got, s.void_s, s.void_full = None, 0, 0, False
+        s.void_exposure = max(0, s.void_exposure - 2)
+        return
+
+    if s.void_cloud != cid:
+        s.void_cloud = cid
+        sim.send(s.id, P.Msg(P.Channel.ALERT,
+                             "Exotic matter field: sensors destabilizing inside dark energy."))
+
+    s.void_exposure += 1
+    exp = s.void_exposure
+    # Gradual, non-fatal exotic-matter anomalies so lingering feels uncanny
+    if exp >= 12 and exp % 10 == 2:
+        s.frame.pitch(sim.rng.uniform(-0.06, 0.06))
+        s.frame.yaw(sim.rng.uniform(-0.06, 0.06))
+        s.frame.roll(sim.rng.uniform(-0.08, 0.08))
+        if exp == 12 or exp % 30 == 2:
+            sim.send(s.id, P.Msg(P.Channel.ALERT,
+                                 "Exotic matter distortion: phantom torque tugs at the hull."))
+    if exp >= 20 and exp % 12 == 8 and not s.blackout:
+        cap_max = s.hull.stats.capacitor
+        floor = cap_max * 0.15
+        if s.capacitor > floor:
+            drain = min(s.capacitor - floor, cap_max * sim.rng.uniform(0.04, 0.10))
+            s.capacitor = max(floor, s.capacitor - drain)
+            if exp == 20 or exp % 36 == 8:
+                sim.send(s.id, P.Msg(P.Channel.ALERT,
+                                     "Dark energy interference: capacitor output fluctuates."))
+    if exp >= 40 and exp % 18 == 4:
+        cands = [m for m in s.hull.modules if m.online and m.part != PartId.BRIDGE and m.scrambled <= 0]
+        if cands and sim.rng.random() < 0.6:
+            m = sim.rng.choice(cands)
+            m.scrambled = max(m.scrambled, 3.0)
+            from .ships import PARTS
+            sim.send(s.id, P.Msg(P.Channel.ALERT,
+                                 f"Exotic matter surge: {PARTS[m.part].name.lower()} flickers offline."))
+        else:
+            kick = V.mul(V.norm((sim.rng.uniform(-1, 1), sim.rng.uniform(-1, 1),
+                                 sim.rng.uniform(-1, 1)), (1.0, 0.0, 0.0)), 15.0)
+            s.vel = V.add(s.vel, kick)
+            sim.send(s.id, P.Msg(P.Channel.ALERT,
+                                 "Exotic inertia ripple shifts your drift."))
+
+    if not unlocked:
+        return
+    if s.speed > IDLE_SPEED:
+        if exp % 15 == 1:
+            sim.send(s.id, P.Msg(P.Channel.SYSTEM,
+                                 "Slow to idle inside the dark energy cloud to collect exotic particles."))
+        return
+    s.void_s += 1
+    if s.void_s < PARTICLE_S:
+        return
+    s.void_s = 0
+    if cargo_kg(s.cargo) + ITEMS[ItemId.EXOTIC_PARTICLE].mass_kg > sim.hold_capacity(s):
+        if not s.void_full:
+            s.void_full = True
+            sim.send(s.id, P.Msg(P.Channel.SYSTEM, "No room in the hold for exotic particles."))
+        return
+    s.void_full = False
+    s.void_got += 1
+    s.cargo[ItemId.EXOTIC_PARTICLE] = s.cargo.get(ItemId.EXOTIC_PARTICLE, 0) + 1
+    sim._cargo_changed(s)
 
 
 def umbra(sx: int, sy: int, pos=(0.0, 0.0, 0.0)):
@@ -179,4 +328,6 @@ class Voids:
             o.hostile.add(p.id)
 
 
-__all__ = ["ESCORT", "SHADE", "STEALTH_POINTS", "UMBRA", "Void", "Voids", "WAVES", "garbled", "umbra"]
+__all__ = ["CLOUD_ERR_PERCENT", "ESCORT", "IDLE_SPEED", "PARTICLE_S", "SHADE", "STEALTH_POINTS",
+           "UMBRA", "VOID_SCANS_FEAT", "VOID_SCAN_RING", "Void", "Voids", "WAVES",
+           "dark_clouds", "garbled", "has_scans", "in_dark_cloud", "step_exotic", "umbra", "unlock_scans"]

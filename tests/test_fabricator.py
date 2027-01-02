@@ -104,6 +104,9 @@ def test_there_is_none_at_home_and_none_past_a_full_hold(world):
 def test_electrum_is_the_best_alloy_against_charge_and_a_part_rebuilds_in_it():
     e = SH.ALLOYS[SH.Alloy.ELECTRUM]
     for a in SH.ALLOYS.values():
+        assert e.electric <= a.electric
+    for base in (SH.Alloy.STEEL, SH.Alloy.TITANIUM, SH.Alloy.DURASTEEL):
+        a = SH.ALLOYS[base]
         assert e.strength >= a.strength and all(getattr(e, k) <= getattr(a, k)
                                                 for k in ("thermal", "kinetic", "explosive", "electric"))
     r = FB.RECIPES[I.ELECTRUM_PLATE]
@@ -188,14 +191,15 @@ def test_only_who_has_the_blueprint_fits_one(world, clock):
 
 def test_recipes_make_no_credits_out_of_steel_and_no_mass_out_of_nothing():
     steel = SH.ITEMS[I.STEEL].price
+    raw_minerals = {I.ELECTRUM, I.EXOTIC_PARTICLE}
     for item, r in FB.RECIPES.items():
         def cost(k):                                       # bought as steel, all the way down
             return steel if k == I.STEEL else sum(n * cost(j) for j, n in FB.RECIPES[k].needs.items()) \
-                / FB.RECIPES[k].makes if k != I.ELECTRUM else SH.ITEMS[k].price * SH.SELL_RATE
+                / FB.RECIPES[k].makes if k not in raw_minerals else SH.ITEMS[k].price * SH.SELL_RATE
         assert sum(n * SH.ITEMS[k].mass_kg for k, n in r.needs.items()) >= SH.ITEMS[item].mass_kg * r.makes
-        if item not in (I.ELECTRUM_PLATE, I.TEMPORAL):     # (their mineral has to be fetched)
+        if item not in (I.ELECTRUM_PLATE, I.NEUTRONIUM_PLATE, I.VOIDSTEEL_PLATE, I.TEMPORAL):
             assert sum(n * cost(k) for k, n in r.needs.items()) >= int(SH.ITEMS[item].price * SH.SELL_RATE) * r.makes
-    goods = {i.id for i in SH.ITEMS.values()} - {I.STEEL, I.ELECTRUM, I.FREIGHT}
+    goods = {i.id for i in SH.ITEMS.values()} - {I.STEEL, I.ELECTRUM, I.EXOTIC_PARTICLE, I.FREIGHT}
     assert set(FB.RECIPES) == goods
 
 

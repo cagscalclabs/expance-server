@@ -508,7 +508,13 @@ def _item_detail(it) -> str:
     if it.cat == ItemCat.GAS:
         return f"A fusion reactor runs {GA.KINDS[it.id].minutes:.0f} min on 1 kg.|10 kg a press; the tank fills first."
     if it.id == ItemId.ELECTRUM:
-        return "10 kg each. Four and 2 titanium plates|make an electrum plate (fabricator)."
+        return "10 kg each. For electrum, neutronium|and voidsteel plates (fabricator)."
+    if it.id == ItemId.EXOTIC_PARTICLE:
+        return "2 kg each. Harvested in void clouds.|Forges voidsteel plates (fabricator)."
+    if it.id == ItemId.NEUTRONIUM_PLATE:
+        return "115 kg each. Dense alloy plate forged|from durasteel, electrum & deuterium."
+    if it.id == ItemId.VOIDSTEEL_PLATE:
+        return "110 kg each. Resists temporal hits and|disrupts incoming homing projectiles."
     if it.id == ItemId.GRAV_TORPEDO:
         return f"{it.mass_kg:,} kg, explosive. A third of its|yield passes shields and armor."
     if it.id == ItemId.FREIGHT:
@@ -972,19 +978,35 @@ def _rows_advanced(sim, p, s) -> list[Row]:
     return rows
 
 
-def _rows_fab(stn, i: int, owner: bool) -> list[Row]:
-    """What a fabricator is set to make, and how it is getting on."""
+def _rows_fab(stn, i: int, owner: bool, ship=None, module_k: int | None = None) -> list[Row]:
+    """What a fabricator is set to make, and how it is getting on.
+    Shows one block of rows per active work slot (1-3 depending on the upgrade).
+    i: fab index into stn.fabs; module_k: module slot index for stn.site() (same as i when omitted)."""
+    from . import fabricator as _FB
     f = stn.fabs[i]
-    item = f["make"]
-    takes = " + ".join(f"{n} {ITEMS[k].name.lower().removesuffix(' plate')}" for k, n in FB.RECIPES[item].needs.items()) \
-        if item else ""
-    n = FB.RECIPES[item].makes if item else 0
-    how = f"Takes {takes}{f' for {n}' if n > 1 else ''}." if item else "It works from the inventory's steel."
-    return [Row(GOOD if item else 0, f"Makes||{ITEMS[item].name if item else 'nothing'}", ("make", i),
-                ("[+][-] what it makes.|" if owner else "The owner sets it.|") + how),
-            Row(0, f"Keep in stock|{stn.stock.get(item, 0) if item else ''}|{f['keep']}", ("keep", i),
-                f"[+][-] {FB.KEEP_STEP}: it stops when the|inventory has that many."),
-            Row(DIM, FB.says(f), ("fab", i), "The inventory feeds it, and what it|makes goes in there.")]
+    # determine how many slots are active from the tech level
+    site_k = module_k if module_k is not None else i
+    m = ship.hull.module_at(*stn.site(site_k)) if ship is not None else None
+    n_slots = m.tech.slots if m is not None and hasattr(m.tech, "slots") else 1
+
+    def _slot_rows(slot: dict, j: int) -> list[Row]:
+        item = slot["make"]
+        takes = " + ".join(f"{n} {ITEMS[k].name.lower().removesuffix(' plate')}"
+                           for k, n in _FB.RECIPES[item].needs.items()) if item else ""
+        n = _FB.RECIPES[item].makes if item else 0
+        how = f"Takes {takes}{f' for {n}' if n > 1 else ''}." if item else "It works from the inventory's steel."
+        label = f"Slot {j + 1} makes" if n_slots > 1 else "Makes"
+        status = _FB.says_slot(slot) if j > 0 else _FB.says(f)
+        return [Row(GOOD if item else 0, f"{label}||{ITEMS[item].name if item else 'nothing'}", ("make", i, j),
+                    ("[+][-] what it makes.|" if owner else "The owner sets it.|") + how),
+                Row(0, f"Keep in stock|{stn.stock.get(item, 0) if item else ''}|{slot['keep']}",
+                    ("keep", i, j), f"[+][-] {_FB.KEEP_STEP}: it stops when the|inventory has that many."),
+                Row(DIM, status, ("fab", i, j), "The inventory feeds it, and what it|makes goes in there.")]
+
+    rows = _slot_rows(f, 0)
+    for j, e in enumerate(f.get("extra", [])[:n_slots - 1], start=1):
+        rows += [Row(HEAD, ""), *_slot_rows(e, j)]
+    return rows
 
 
 def _rows_station(sim, pid, s, ui) -> list[Row]:
@@ -1117,7 +1139,7 @@ def _rows_module(sim, pid, s, stn, k: int) -> list[Row]:
                 rows.append(Row(0, f"{PARTS[p].name}||{_fmt(cr)}+{steel}st", ("swap", k, p),
                                 f"{PARTS[p].blurb}|[enter] swaps it in the same slot."))
     if part == PartId.FABRICATOR:
-        rows += [Row(HEAD, "Orders|Have|Set to"), *_rows_fab(stn, stn.fab_index(k), owner)]
+        rows += [Row(HEAD, "Orders|Have|Set to"), *_rows_fab(stn, stn.fab_index(k), owner, ship, k)]
     tech = ship.design.tech_at(*stn.site(k), ship.hull.gains) if m is not None else PARTS[part].tech.upgraded(levels)
     power = PARTS[part].power
     rows.append(Row(HEAD, "Numbers"))
@@ -1424,15 +1446,20 @@ def _keys_station(sim, pid, s, st, ui, row, key, text) -> str:
         if act[0] in ("make", "keep") and key in (PanelKey.ADD, PanelKey.SUB):
             if not owner:
                 return "!Only the owner sets that."
-            f, step = stn.fabs[act[1]], 1 if key == PanelKey.ADD else -1
+            fmain = stn.fabs[act[1]]
+            slot_j = act[2] if len(act) > 2 else 0
+            slot = fmain if slot_j == 0 else fmain.get("extra", [None, None])[slot_j - 1]
+            if slot is None:
+                return ""
+            step = 1 if key == PanelKey.ADD else -1
             if act[0] == "make":
                 goods = [0, *FB.choices(st)]
-                at = goods.index(f["make"]) if f["make"] in goods else 0
-                FB.set_make(stn, f, int(goods[(at + step) % len(goods)]))
+                at = goods.index(slot["make"]) if slot["make"] in goods else 0
+                FB.set_make(stn, slot, int(goods[(at + step) % len(goods)]))
             else:
-                k = f["keep"] // FB.KEEP_STEP * FB.KEEP_STEP + step * FB.KEEP_STEP
-                f["keep"] = max(1, min(FB.KEEP_MAX, k))
-            f["why"] = ""
+                k = slot["keep"] // FB.KEEP_STEP * FB.KEEP_STEP + step * FB.KEEP_STEP
+                slot["keep"] = max(1, min(FB.KEEP_MAX, k))
+            slot["why"] = ""
             return _changed(sim, stn, "", refit=False)
         if act[0] == "rebuild" and key == PanelKey.ENTER:
             if not owner:

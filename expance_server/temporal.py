@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING
 from . import protocol as P
 from . import vec as V
 from .clock import ticks
-from .ships import PARTS
+from .ships import PARTS, Alloy
 from .tech import STATS
 
 if TYPE_CHECKING:                                   # pragma: no cover
@@ -39,21 +39,36 @@ def hit(sim: Sim, target: Ship, from_world: V.Vec, mun, amount: float, attacker:
     if rep is None or target.hull.dead or target.destroyed or target.id not in sim.ships \
             or target.kind == P.ContactKind.STARBASE:
         return rep
-    if sum(m.hp for m in target.hull.modules) < before and sim.rng.random() < REVERT_CHANCE:
-        revert(sim, target)
-    if sim.rng.random() < SHIFT_CHANCE:
+    void_hull = target.design.hull_alloy == Alloy.VOIDSTEEL
+    rev_p = REVERT_CHANCE * (0.25 if void_hull else 1.0)
+    shf_p = SHIFT_CHANCE * (0.25 if void_hull else 1.0)
+    if sum(m.hp for m in target.hull.modules) < before:
+        r = sim.rng.random()
+        if r < rev_p:
+            revert(sim, target)
+        elif void_hull and r < REVERT_CHANCE and target.is_player:
+            sim.send(target.id, P.Msg(P.Channel.SYSTEM, "Voidsteel hull resists the temporal distortion."))
+    r2 = sim.rng.random()
+    if r2 < shf_p:
         shift(sim, target)
+    elif void_hull and r2 < SHIFT_CHANCE and target.is_player:
+        sim.send(target.id, P.Msg(P.Channel.SYSTEM, "Voidsteel hull anchors you against temporal displacement."))
     return rep
 
 
 def revert(sim: Sim, s: Ship) -> bool:
     """One upgrade of s, at random, goes back a level. Not in a practice
-    fight, and at most REVERT_MAX times in one fight."""
+    fight, and at most REVERT_MAX times in one fight. Voidsteel modules resist."""
     f, st = sim._fight_of(s), sim.players.get(s.id)
     if not s.design.mods or f is None or st is None or f.practice or f.reverts >= REVERT_MAX:
         return False
+    vulnerable = [m for m in s.design.mods if s.design.alloy(m[0], m[1]) != Alloy.VOIDSTEEL]
+    if not vulnerable:
+        if s.is_player:
+            sim.send(s.id, P.Msg(P.Channel.SYSTEM, "Voidsteel plating resists temporal reversion."))
+        return False
     f.reverts += 1
-    sec, slot, stat, level = sim.rng.choice(s.design.mods)
+    sec, slot, stat, level = sim.rng.choice(vulnerable)
     s.design = s.design.with_level(sec, slot, stat, level - 1)
     s.hull.refresh(s.design)
     sim.rearm(s)

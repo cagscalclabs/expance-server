@@ -1,4 +1,4 @@
-# ExpanCE wire protocol, version 1.41
+# ExpanCE wire protocol, version 1.42
 
 This file is the source of truth. `expance-client/PROTOCOL.md` must be a
 byte-identical copy (the client repo has a check for this).
@@ -55,6 +55,7 @@ here and lands in both repos together.
 | 1.39 | Point defense: ACTION 20 |
 | 1.40 | CONTACTS kinds 9 (ally) and 10 (a pilot who attacked you); kind 1 is any other pilot. CHAT flag 0x04: a note, "KAI signed in". Panel 7: ALPHA sends cargo to a pilot (a page), in place of the trade |
 | 1.41 | STATUS weapon states 4 (switched off by the pilot) and 5 (scrambled); 2 is now only a weapon knocked out. STATUS `orders` at its end. Palette entries 47, 103, 159 and 215 are the client's. PARTS up to 48 parts; parts 41 Large hold, 42 Freight hold and 43 Bulk hold |
+| 1.42 | Two endgame alloys: neutronium (`alloy` 4, item 20) and voidsteel (`alloy` 5, item 21), plus item 19 (exotic particle, harvested in void dark-energy clouds); SYSTEMS `plates` carries all six alloys (`steel..voidsteel`) |
 
 ## Transport
 
@@ -1210,13 +1211,13 @@ pilot is not destroyed. Killed by anything else, they are, as usual.
 
 ```
 u8  flags           // 0x01 in a fight, 0x02 near a station (or docked), 0x04 docked
-u16 steel, titanium, durasteel, electrum   // plates in the hold (electrum: 1.29)
+u16 steel, titanium, durasteel, electrum, neutronium, voidsteel  // plates in the hold (1.29, 1.42)
 u8  job             // the current job, hardpoints aside: 0 none, 1 repair,
                     // 2 rebuild, 3 upgrade (job_alloy: the stat)
 u8  job_section, job_slot, job_alloy   // what it works on (section 0xFF: the hull)
 u16 job_left        // s until it is done, estimate
 u8  hull            // 0..100 %: section structure and keel together
-u8  hull_alloy      // the frame's alloy (0 steel, 1 titanium, 2 durasteel, 3 electrum)
+u8  hull_alloy      // the frame's alloy (0 steel, 1 titanium, 2 durasteel, 3 electrum, 4 neutronium, 5 voidsteel)
 u16 hull_plates     // plates of the new alloy a frame rebuild takes
 u16 hull_build_s    // s a frame rebuild would take from here
 u8  queued          // jobs waiting behind it, hardpoints aside

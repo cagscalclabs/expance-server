@@ -52,6 +52,14 @@ def test_every_clue_fits_the_screen():
         lines = CU.read(sim, n).split("|")
         assert " ".join(lines) == CU.SHIFTER_CLUES[n - 1][1] and len("|".join(lines)) <= 104
         assert CU.place_of(n) is None and len("|".join(CU.title(sim, n))) <= P.PANEL_CELL
+    for n in CU.alloy_ids():
+        lines = CU.read(sim, n).split("|")
+        text = CU.ALLOY_CLUES[n - CU.ALLOY_FIRST][1]
+        assert " ".join(lines) == text and len("|".join(lines)) <= 104, text
+        assert text.isascii() and all(len(x) <= CU.WIDTH for x in lines)
+        cells = CU.title(sim, n)
+        assert CU.place_of(n) is None and CU.clean([n]) == [n]
+        assert len("|".join(cells)) <= P.PANEL_CELL and len(cells[0]) <= 11 and len(cells[1]) <= 13
 
 
 def test_what_is_drawn():
@@ -59,8 +67,10 @@ def test_what_is_drawn():
     st = S.PlayerState("ann")
     at, got = magnetar_sector(7470, 2), Counter()
     for _ in range(4000):
-        where = CU.place_of(CU.draw(sim, st, *at))
-        got["shifters" if where is None else "here" if where[:2] == at else "elsewhere"] += 1
+        c = CU.draw(sim, st, *at)
+        where = CU.place_of(c)
+        got["alloys" if CU.is_alloy(c) else "shifters" if where is None
+            else "here" if where[:2] == at else "elsewhere"] += 1
     for tier, share in CU.ODDS.items():
         assert got[tier] / 4000 == pytest.approx(share, abs=0.03)
 
@@ -147,7 +157,7 @@ def test_whoever_knows_it_all_is_paid():
     assert sim.errands.reward(st, e) == f"{e.pay:,} cr"
     st.clues = st.clues[1:]
     sim.errands.take(pid, e)
-    st.clues = [*CU._of(sim, *HOME), *range(1, len(CU.SHIFTER_CLUES) + 1)]
+    st.clues = [*CU._of(sim, *HOME), *range(1, len(CU.SHIFTER_CLUES) + 1), *CU.alloy_ids()]
     had = st.credits
     sim.errands.finish(pid)                                    # (none left after all: credits)
     assert st.credits == had + e.pay
@@ -206,3 +216,17 @@ def test_a_clue_about_a_sector_that_is_gone():
     sim, pid, s = world()
     n = CU.number(HOME[0] + 3, HOME[1], 0)
     assert CU.read(sim, n) == "This is out of date." and CU.title(sim, n)[1] == ""
+
+
+def test_hull_plating_clues_cover_every_alloy_on_the_pda():
+    from expance_server.ships import ALLOYS
+    sim, pid, s = world()
+    st = sim.players[pid]
+    assert len(CU.ALLOY_CLUES) == len(ALLOYS)
+    names = [t for t, _ in CU.ALLOY_CLUES]
+    assert names == ["Steel", "Titanium", "Durasteel", "Electrum", "Neutronium", "Voidsteel"]
+    st.clues = list(CU.alloy_ids())
+    p = key(sim, pid, PanelKey.OPEN)
+    assert p.corner == "6 clues" and p.total == 6
+    assert p.rows[0].cells == "Voidsteel|Hull plating|-"
+    assert "temporal" in p.detail.lower() and "homing" in p.detail.lower()

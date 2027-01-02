@@ -96,6 +96,7 @@ class StatId(IntEnum):
     QTEL_INTRUSION = 28   # ... more uses before the pool empties
     QTEL_EFFICIENCY = 29  # ... lower power cost for cargo transport
     QTEL_RANGE = 30       # ... farther reach
+    MULTITASK = 31        # a fabricator: how many recipes it runs at once (fabricator.py)
 
 
 @dataclass(frozen=True)
@@ -158,6 +159,7 @@ STATS: dict[int, StatSpec] = {s.id: s for s in (
     StatSpec(StatId.QTEL_INTRUSION, "Intrusion", 0.0, "steps", steps=(1, 1, 1)), # +1 pool per level
     StatSpec(StatId.QTEL_EFFICIENCY, "Efficiency", 0.0, "steps", steps=(1, 1, 1)), # 500→750→1000→1500 kg/PU
     StatSpec(StatId.QTEL_RANGE, "Beam range", 0.0, "steps", steps=(1, 1, 1)),    # 25→30→35→40 km
+    StatSpec(StatId.MULTITASK, "Work slots", 0.0, "steps", steps=(1, 1)),       # 1 → 2 → 3 simultaneous
 )}
 def max_level(stat: int, base: bool = False, extra: int = 0) -> int:
     """How many levels `stat` takes on a ship (or, base, a station), with
@@ -537,10 +539,13 @@ class Fabricator(Tech):
     """A starbase's factory (fabricator.py); no ship carries one."""
     rate: float                         # credits' worth of goods a second
     material: float = 1.0               # x what a recipe takes, and x its power
-    BOOST: ClassVar = {StatId.THRIFT: (("material",), False), StatId.HASTE: (("rate",), False)}
+    slots: int = 1                      # simultaneous recipes (1 to 3; Work slots upgrade)
+    BOOST: ClassVar = {StatId.THRIFT: (("material",), False), StatId.HASTE: (("rate",), False),
+                       StatId.MULTITASK: (("slots",), True)}
 
     def lines(self):
-        return [("Makes", f"{self.rate * 3600:.0f} cr/h"), ("Material", f"{100 * self.material:.0f}%")]
+        return [("Makes", f"{self.rate * 3600:.0f} cr/h"), ("Material", f"{100 * self.material:.0f}%"),
+                ("Slots", str(self.slots))]
 
 
 @dataclass(frozen=True)

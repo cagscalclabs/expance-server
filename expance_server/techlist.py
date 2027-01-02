@@ -125,7 +125,8 @@ WHAT = {
     P.QI_DRIVE: lambda t: "Takes you anywhere on the map at once: pick a body or a sector and press <kbd>alpha</kbd>. "
         f"You come out within {num(t.radius / 1000)} km of the mark. It needs guns that have been quiet for 3 seconds.",
     P.FABRICATOR: lambda t: "A factory for a starbase: it makes plates, rounds, gas and hardpoint kits, up to "
-        f"{num(t.rate * 3600)} credits' worth an hour, even while you are away.",
+        f"{num(t.rate * 3600)} credits' worth an hour, even while you are away. "
+        f"Upgrade Work slots (twice, to 3) to run up to 3 recipes at once.",
     P.ADVANCED_SHIELDS: lambda t: "Every shield emitter aboard works as if each of its stats had 1 more level, on top "
         "of those you paid for and past the usual top. Only the best one counts.",
     P.ADVANCED_EMITTER: lambda t: "Every energy weapon aboard works as if each of its stats had 1 more level, on top "
@@ -276,6 +277,7 @@ UPGRADES = {
                        lambda t: f"{many(t.intrusion_pool, 'use')}, {num(t.intrusion_draw)} PU/s"),
     S.QTEL_EFFICIENCY: ("Sending cargo takes less power.", lambda t: f"{t.efficiency_divisor:,} kg a PU"),
     S.QTEL_RANGE: ("Reaches ships further away.", lambda t: f"{num(t.range_m / 1000)} km"),
+    S.MULTITASK: ("Runs several recipes at the same time.", lambda t: many(t.slots, "slot")),
 }
 
 

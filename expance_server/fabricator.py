@@ -13,7 +13,8 @@ plate needs a first piece of electrum, and four for every plate.
 A recipe's materials are worth at least what a station pays for what it makes
 (electrum plate aside: its mineral has to be fetched), and weigh at least as much, so
 steel does not turn into credits by itself. How long a thing takes goes with its price
-(tech.Fabricator.rate). Upgrades: Efficiency (less material and power) and Speed.
+(tech.Fabricator.rate). Upgrades: Efficiency (less material and power), Speed, and
+Work slots (1 → 2 → 3 simultaneous recipes; extra slots stored in f["extra"]).
 """
 from __future__ import annotations
 
@@ -42,6 +43,8 @@ RECIPES: dict[int, Recipe] = {
     I.TITANIUM: Recipe({I.STEEL: 3}),
     I.DURASTEEL: Recipe({I.STEEL: 8}),
     I.ELECTRUM_PLATE: Recipe({I.TITANIUM: 2, I.ELECTRUM: 4}),
+    I.NEUTRONIUM_PLATE: Recipe({I.DURASTEEL: 1, I.ELECTRUM: 2, I.DEUTERIUM: 2}),
+    I.VOIDSTEEL_PLATE: Recipe({I.DURASTEEL: 1, I.ELECTRUM: 1, I.DEUTERIUM: 1, I.EXOTIC_PARTICLE: 2}),
     I.DART: Recipe({I.STEEL: 1}, 3),
     I.SALVO_ROCKET: Recipe({I.STEEL: 1}, 2),
     I.ROCKET: Recipe({I.STEEL: 1}),
@@ -55,7 +58,11 @@ RECIPES: dict[int, Recipe] = {
     I.HELIUM3: Recipe({I.STEEL: 1}, 4),
     I.EXOTIC_GAS: Recipe({I.STEEL: 1}, 1),
 }
-KEY = {I.ELECTRUM_PLATE: I.ELECTRUM}       # what teaches a recipe besides the thing itself
+KEY = {
+    I.ELECTRUM_PLATE: I.ELECTRUM,
+    I.NEUTRONIUM_PLATE: I.ELECTRUM,
+    I.VOIDSTEEL_PLATE: I.EXOTIC_PARTICLE,
+}       # what teaches a recipe besides the thing itself
 
 
 # ---- who may make what
@@ -82,7 +89,33 @@ def learn(st, items) -> list[int]:
 
 # ---- a fabricator's record (Station.fabs, one for each fitted, in order)
 def blank() -> dict:
+    return {"make": 0, "keep": KEEP, "now": 0, "left": 0.0, "carry": {}, "extra": []}
+
+
+def _blank_slot() -> dict:
+    """One extra work slot's state (slot indices 1 and 2)."""
     return {"make": 0, "keep": KEEP, "now": 0, "left": 0.0, "carry": {}}
+
+
+def _clean_slot(raw) -> dict:
+    """Validate one extra slot dict."""
+    s = _blank_slot()
+    if not isinstance(raw, dict):
+        return s
+    def num(v, top) -> bool:
+        return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and 0 <= v <= top
+    for k in ("make", "now"):
+        if isinstance(raw.get(k), int) and raw[k] in RECIPES:
+            s[k] = raw[k]
+    if num(raw.get("keep"), KEEP_MAX) and raw["keep"] >= 1:
+        s["keep"] = int(raw["keep"])
+    if s["now"] and num(raw.get("left"), 1e9):
+        s["left"] = float(raw["left"])
+    carry = raw.get("carry")
+    for k, v in (carry.items() if isinstance(carry, dict) else ()):
+        if isinstance(k, str) and k.isdigit() and int(k) in ITEMS and num(v, 1.0):
+            s["carry"][int(k)] = float(v)
+    return s
 
 
 def clean(raw) -> dict:
@@ -103,11 +136,19 @@ def clean(raw) -> dict:
     for k, v in (carry.items() if isinstance(carry, dict) else ()):
         if isinstance(k, str) and k.isdigit() and int(k) in ITEMS and num(v, 1.0):
             f["carry"][int(k)] = float(v)
+    extra = raw.get("extra")
+    if isinstance(extra, list):
+        f["extra"] = [_clean_slot(e) for e in extra[:2]]    # at most 2 extra slots (max total 3)
     return f
 
 
 def to_json(f: dict) -> dict:
-    return {**f, "left": round(f["left"], 2), "carry": {str(int(k)): round(v, 4) for k, v in f["carry"].items()}}
+    def _slot_json(s: dict) -> dict:
+        return {**s, "left": round(s["left"], 2),
+                "carry": {str(int(k)): round(v, 4) for k, v in s["carry"].items()}}
+    j = _slot_json(f)
+    j["extra"] = [_slot_json(e) for e in f.get("extra", [])]
+    return j
 
 
 def work_of(item: int) -> float:
@@ -129,7 +170,7 @@ def plan(stn: Station, f: dict, item: int, material: float) -> tuple[int, int]:
     for k, n in _wanted(f, item, material).items():
         if have(stn, k) < n:
             # (a part of it that is itself made of rarer things is never made unasked)
-            return plan(stn, f, k, material) if k == I.TITANIUM else (0, k)
+            return plan(stn, f, k, material) if k in (I.TITANIUM, I.DURASTEEL, I.DEUTERIUM) else (0, k)
     return item, 0
 
 
@@ -166,25 +207,55 @@ def step(sim: Sim, stn: Station) -> None:
     ship = sim.ships.get(stn.ship)
     if ship is None or ship.blackout:
         return
+    changed = False
     for f, m in zip(stn.fabs, units(sim, stn)):
         f["why"] = ""
         if m is None or m.efficiency <= 0:
             f["why"] = "Knocked out."
+            for e in f.get("extra", []):
+                e["why"] = "Knocked out."
             continue
+        # slot 0 (main)
         if not f["now"] and not _next(sim, stn, f, m.tech):
-            continue
-        draw = PARTS[PartId.FABRICATOR].power * -m.tech.material
-        spare = max(0.0, ship.capacitor - RESERVE * ship.hull.stats.capacitor)
-        share = min(1.0, spare / draw)
-        if share < 0.05:
-            f["why"] = "Waiting for power."
-            continue
-        ship.capacitor -= draw * share
-        f["left"] -= m.tech.rate * m.efficiency * share
-        sim.book.dirty = True
-        if f["left"] <= 0:
-            done, f["now"] = f["now"], 0
-            stn.put(done, RECIPES[done].makes)
+            pass
+        else:
+            draw = PARTS[PartId.FABRICATOR].power * -m.tech.material
+            spare = max(0.0, ship.capacitor - RESERVE * ship.hull.stats.capacitor)
+            share = min(1.0, spare / draw)
+            if share < 0.05:
+                f["why"] = "Waiting for power."
+            else:
+                ship.capacitor -= draw * share
+                f["left"] -= m.tech.rate * m.efficiency * share
+                sim.book.dirty = True
+                if f["left"] <= 0:
+                    done, f["now"] = f["now"], 0
+                    stn.put(done, RECIPES[done].makes)
+                    changed = True
+        # extra slots (slots 1 and 2, if upgraded)
+        active_extra = f.get("extra", [])[:max(0, m.tech.slots - 1)]
+        # ensure f["extra"] has enough blank slots for the current upgrade level
+        while len(f.get("extra", [])) < m.tech.slots - 1:
+            f.setdefault("extra", []).append(_blank_slot())
+        for e in active_extra:
+            e["why"] = ""
+            if not e["now"] and not _next(sim, stn, e, m.tech):
+                continue
+            draw = PARTS[PartId.FABRICATOR].power * -m.tech.material
+            spare = max(0.0, ship.capacitor - RESERVE * ship.hull.stats.capacitor)
+            share = min(1.0, spare / draw)
+            if share < 0.05:
+                e["why"] = "Waiting for power."
+                continue
+            ship.capacitor -= draw * share
+            e["left"] -= m.tech.rate * m.efficiency * share
+            sim.book.dirty = True
+            if e["left"] <= 0:
+                done, e["now"] = e["now"], 0
+                stn.put(done, RECIPES[done].makes)
+                changed = True
+    if changed:
+        push_inv(sim, stn)
 
 
 def _next(sim: Sim, stn: Station, f: dict, tech) -> bool:
@@ -213,7 +284,7 @@ def _next(sim: Sim, stn: Station, f: dict, tech) -> bool:
 
 
 def says(f: dict) -> str:
-    """What it is doing, for its owner."""
+    """What it is doing, for its owner (slot 0)."""
     if f.get("why"):
         return f["why"]
     if f["now"]:
@@ -221,5 +292,32 @@ def says(f: dict) -> str:
     return "Idle."
 
 
+def says_slot(e: dict) -> str:
+    """Status for an extra slot dict (slots 1 and 2)."""
+    if e.get("why"):
+        return e["why"]
+    if e["now"]:
+        return f"{ITEMS[e['now']].name}: {100 * (1 - e['left'] / work_of(e['now'])):.0f}% done."
+    return "Idle."
+
+
+def push_inv(sim: Sim, stn: Station) -> None:
+    """Push a fresh Base Inv panel to every member currently watching it."""
+    from . import panel as PN
+    for pid, st in sim.players.items():
+        if st.ui is None:
+            continue
+        s = sim.ships.get(pid)
+        if s is None or s.docked != stn.ship:
+            continue
+        if st.ui.panel != PN.PanelId.STATION:
+            continue
+        tabs = PN._tabs(sim, s)
+        if st.ui.tab < len(tabs) and tabs[st.ui.tab][0] == "inv":
+            msg = PN.build(sim, pid)
+            if msg is not None:
+                sim.send(pid, msg)
+
+
 __all__ = ["KEEP_MAX", "KEEP_STEP", "RECIPES", "Recipe", "access", "blank", "choices", "clean", "learn",
-           "says", "set_make", "step", "to_json", "work_of"]
+           "push_inv", "says", "says_slot", "set_make", "step", "to_json", "work_of"]

@@ -156,6 +156,9 @@ class ItemId(IntEnum):
     ELECTRUM = 16        # the mineral, by the piece (electrum.py)
     ELECTRUM_PLATE = 17  # ... and its alloy with titanium
     GRAV_TORPEDO = 18    # (torpedo family; from a blueprint: the Baryx Maw's)
+    EXOTIC_PARTICLE = 19 # dark-energy exotic matter harvested in void clouds
+    NEUTRONIUM_PLATE = 20 # durasteel + electrum + deuterium alloy plate
+    VOIDSTEEL_PLATE = 21  # durasteel + electrum + deuterium + exotic particles plate
 
 
 @dataclass(frozen=True)
@@ -542,6 +545,12 @@ ITEMS: dict[int, Item] = {i.id: i for i in (
     Item(ItemId.ELECTRUM, "Electrum", 10, 20, stocked=False, cat=ItemCat.MATERIALS),
     # a plate like the others (12.5 litres), a quarter of its weight electrum: 6 g/cm3
     Item(ItemId.ELECTRUM_PLATE, "Electrum plate", 75, 600, stocked=False, cat=ItemCat.MATERIALS),
+    # exotic matter harvested from dark-energy clusters in void sectors
+    Item(ItemId.EXOTIC_PARTICLE, "Exotic particle", 2, 40, stocked=False, cat=ItemCat.MATERIALS),
+    # dense durasteel-electrum-deuterium composite forged in a starbase fabricator
+    Item(ItemId.NEUTRONIUM_PLATE, "Neutronium plate", 115, 850, stocked=False, cat=ItemCat.MATERIALS),
+    # neutronium-grade void-infused alloy plate: resists temporal charges and disrupts homing
+    Item(ItemId.VOIDSTEEL_PLATE, "Voidsteel plate", 110, 1000, stocked=False, cat=ItemCat.MATERIALS),
 )}
 # not `stocked`, but sold to pilots who have docked this many rings out (advanced.sold)
 OUTER_ITEMS = {ItemId.ELECTRUM_PLATE: 6}
@@ -568,6 +577,8 @@ class Alloy(IntEnum):
     TITANIUM = 1
     DURASTEEL = 2
     ELECTRUM = 3
+    NEUTRONIUM = 4
+    VOIDSTEEL = 5
 
 
 @dataclass(frozen=True)
@@ -599,6 +610,12 @@ ALLOYS: dict[int, AlloySpec] = {
     # best conductors there are. Charge and heat run off along them, and titanium carries
     # the load: the best all round, and against electric charge by far.
     Alloy.ELECTRUM: AlloySpec("Electrum", ItemId.ELECTRUM_PLATE, 1.7, 0.7, 0.65, 0.7, 0.3, 0.76),
+    # neutronium plate: durasteel + electrum + deuterium; denser and stronger than electrum
+    # across hull, thermal, kinetic and blast.
+    Alloy.NEUTRONIUM: AlloySpec("Neutronium", ItemId.NEUTRONIUM_PLATE, 1.9, 0.65, 0.55, 0.60, 0.40, 1.15),
+    # voidsteel plate: neutronium-grade durability infused with exotic void particles;
+    # resists temporal weapons and subtly disrupts incoming projectile tracking.
+    Alloy.VOIDSTEEL: AlloySpec("Voidsteel", ItemId.VOIDSTEEL_PLATE, 1.9, 0.65, 0.55, 0.60, 0.40, 1.10),
 }
 ALLOY_SHARE = 0.2             # of a module's mass is its alloy structure
 PLATES_PER_TONNE = 2          # plates to (re)build a module, per tonne of it
