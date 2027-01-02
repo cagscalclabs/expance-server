@@ -98,7 +98,8 @@ def test_another_design_or_a_wreck_starts_fresh_at_home(world):
     {}, {"v": 99}, {"v": 1, "design": "x"}, "junk",
     {"sector": [999, 999]}, {"pos": [float("nan"), 0, 0]}, {"pos": [1e30, 0, 0]},
     {"sections": [[1, 1]]}, {"keel": -5}, {"keel": "x"}, {"modules": [[0, 0, "x"]]},
-    {"fwd": [0, 0, 0]}, {"shield": True},
+    {"fwd": [0, 0, 0]}, {"shield": True}, {"vel": "junk"}, {"fall": [float("nan"), 0, 0]},
+    {"vel": [1e30, 0, 0]}, {"set_speed": -5},
 ])
 def test_a_bad_record_is_ignored_or_clamped(world, bad):
     pid, s = pilot(world)
@@ -280,3 +281,19 @@ def test_store_keeps_the_ship(tmp_path):
     assert q.ship("kai") == {"v": 1, "x": 2} and q.get("Kai") == PATROL
     q.put_ship("Kai", None)
     assert PilotStore(tmp_path / "pilots.json").ship("Kai") is None
+
+
+def test_momentum_is_kept_across_sign_off_and_on(world):
+    pid, s = pilot(world)
+    undock(world, pid, s)
+    s.set_speed = 0.1 * S.C
+    run(world, ticks(2))
+    assert V.length(s.vel) > 1e6
+    s.fall = (-120.0, 45.0, 0.0)
+    s.vel = V.add(s.vel, s.fall)
+    keep_vel, keep_fall, keep_set = s.vel, s.fall, s.set_speed
+    state = world.ship_state(pid)
+    _, s2 = relaunch(world, pid, PATROL, state)
+    assert s2.vel == pytest.approx(keep_vel)
+    assert s2.fall == pytest.approx(keep_fall)
+    assert s2.set_speed == pytest.approx(keep_set)

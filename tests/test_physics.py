@@ -858,3 +858,62 @@ def test_black_hole_view_lensing_and_horizon_window():
     v_in = sim.view_msg(pid, 2)
     cols_in = [p.args[0] for p in v_in.prims if p.op == P.Op.DOT]
     assert not any(c in (P.Color.CYAN, P.Color.LTBLUE) for c in cols_in)
+
+
+def test_rocketing_into_black_hole_accelerates_faster_than_free_fall():
+    """Facing into gravity and burning adds full dive thrust on top of fall without escape drain."""
+    g, at = black_hole_sector()
+    r0 = 6.0 * LS
+    sim_idle = S.Sim(g, seed=1)
+    clear_vex(sim_idle)
+    _, s_idle = pilot(sim_idle, WARDEN)
+    s_idle.sx, s_idle.sy = at
+    place(s_idle, (r0, 0.0, 0.0), fwd=(-1.0, 0.0, 0.0))
+    run(sim_idle, ticks(2))
+
+    sim_dive = S.Sim(g, seed=1)
+    clear_vex(sim_dive)
+    _, s_dive = pilot(sim_dive, WARDEN)
+    s_dive.sx, s_dive.sy = at
+    place(s_dive, (r0, 0.0, 0.0), fwd=(-1.0, 0.0, 0.0))
+    s_dive.set_speed = sim_dive.sublight_cap(s_dive)
+    run(sim_dive, ticks(2))
+
+    assert not s_dive.blackout
+    assert V.length(s_dive.pos) < V.length(s_idle.pos) - 1e6
+    assert V.dot(s_dive.vel, (-1.0, 0.0, 0.0)) > V.dot(s_idle.vel, (-1.0, 0.0, 0.0)) + 1e6
+    assert s_dive.req[S.System.ENGINES] == pytest.approx(sim_dive._drive_draw(s_dive))
+
+
+def test_escaping_strong_gravity_scales_energy_by_speed_and_pull():
+    """Trying to climb away past drive tolerance requires speed past v_esc/alpha and drains energy."""
+    g, at = black_hole_sector()
+    sim = S.Sim(g, seed=1)
+    clear_vex(sim)
+    _, s = pilot(sim, WARDEN)
+    s.sx, s.sy = at
+
+    # Below dilated escape speed at 15 ls: cannot out-climb the well
+    place(s, (15.0 * LS, 0.0, 0.0), fwd=(1.0, 0.0, 0.0))
+    v_esc, alpha = sim._gravity_well(s)
+    s.set_speed = 0.5 * v_esc / alpha
+    cap0 = s.capacitor
+    sim.step()
+    low_eng_req = s.req[S.System.ENGINES]
+    assert V.dot(s.vel, (1.0, 0.0, 0.0)) < 0.0
+
+    # Higher requested speed and stronger gravity both scale up engine power draw and capacitor drain
+    place(s, (15.0 * LS, 0.0, 0.0), fwd=(1.0, 0.0, 0.0))
+    s.capacitor = cap0
+    s.set_speed = 0.5 * sim.sublight_cap(s)
+    sim.step()
+    mid_eng_req = s.req[S.System.ENGINES]
+    assert mid_eng_req > low_eng_req
+
+    place(s, (12.0 * LS, 0.0, 0.0), fwd=(1.0, 0.0, 0.0))
+    s.capacitor = cap0
+    s.set_speed = 0.5 * sim.sublight_cap(s)
+    sim.step()
+    deep_eng_req = s.req[S.System.ENGINES]
+    assert deep_eng_req > mid_eng_req
+    assert s.capacitor < cap0

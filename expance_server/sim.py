@@ -1338,6 +1338,45 @@ class Sim:
         self._pulls[key] = (self.ticks, a)
         return a
 
+    def _gravity_well(self, s: Ship) -> tuple[float, float]:
+        """Dominant massive body's (escape speed m/s, time-dilation lapse) at s."""
+        info = self.galaxy.sector(s.sx, s.sy)
+        if not info.massive:
+            return 0.0, 1.0
+        where = self.where(s.sx, s.sy)
+        best_pull, best_i, best_r = -1.0, -1, 1.0
+        for i in info.massive:
+            r = max(1.0, V.dist(s.pos, where[i]))
+            pull = PH.pull(info.bodies[i].mass, r)
+            if pull > best_pull:
+                best_pull, best_i, best_r = pull, i, r
+        b = info.bodies[best_i]
+        v_esc = math.sqrt(2.0 * PH.G * b.mass / best_r)
+        alpha = math.sqrt(max(0.0, 1.0 - PH.schwarzschild(b.mass) / best_r))
+        return v_esc, alpha
+
+    def _gravity_escape_draw(self, s: Ship, vt: float, drive: float, rating: float) -> float:
+        """Extra engine power required when pulling outward past drive tolerance,
+        scaled by requested speed, gravity strength, and time dilation."""
+        if s.warp or s.kind == STARBASE or s.docked is not None or s.orbit is not None \
+                or s.blackout or vt <= 0.0 or drive <= 0.0 or rating <= 0.0:
+            return 0.0
+        drives = sum(s.design.count(e) for e in ENGINES)
+        eng = sum(s.hull.capability(e) for e in ENGINES) / drives if drives else 0.0
+        full = self._accel(s) * eng
+        if full <= 0.0:
+            return 0.0
+        g, _ = self.gravity(s)
+        gn = V.length(g)
+        if gn <= full:
+            return 0.0
+        outward = max(0.0, -V.dot(s.frame.fwd, g) / gn)
+        if outward <= 0.0:
+            return 0.0
+        _, alpha = self._gravity_well(s)
+        speed_frac = min(1.0, vt / rating)
+        return drive * speed_frac * ((gn / full) ** 1.5 - 1.0) * outward / max(alpha, 0.05)
+
     def warp_edges(self, s: Ship) -> tuple[float, ...]:
         """How close to each body s's drive can hold a warp bubble: the
         stronger its working warp engines, the deeper in the well."""
@@ -2293,6 +2332,15 @@ class Sim:
                   st: PlayerState) -> dict:
         ref = self.ref_of(s)
         rel = V.sub(s.pos, self.where(s.sx, s.sy)[ref]) if ref >= 0 else s.pos
+        if s.docked is not None:
+            vel, fall, set_speed = V.ZERO, V.ZERO, 0.0
+        elif s.warp:
+            cap_v = self.sublight_rating(s)
+            v_len = V.length(s.vel)
+            vel = V.mul(s.vel, cap_v / v_len) if cap_v > 0 and v_len > cap_v else s.vel
+            fall, set_speed = V.ZERO, min(s.set_speed, self.sublight_cap(s))
+        else:
+            vel, fall, set_speed = s.vel, s.fall, s.set_speed
         state = {
             "v": self.SHIP_STATE_VERSION,
             "design": s.design.to_json(),
@@ -2302,6 +2350,9 @@ class Sim:
             "rel": list(rel),
             "fwd": list(s.frame.fwd),
             "up": list(s.frame.up),
+            "vel": list(vel),
+            "fall": list(fall),
+            "set_speed": set_speed,
             "docked": s.docked,
             "berth": s.berth,
             "sections": [[x.structure, x.armor] for x in h.sections],
@@ -2362,6 +2413,9 @@ class Sim:
             docked = saved.get("docked")
             ref = saved.get("ref", -1)
             rel = vec(saved["rel"], SECTOR_HALF) if "rel" in saved else None
+            vel = vec(saved["vel"], PH.C) if "vel" in saved else V.ZERO
+            fall = vec(saved["fall"], PH.C) if "fall" in saved else V.ZERO
+            set_speed = num(saved["set_speed"], 0.0, self.sublight_cap(s)) if "set_speed" in saved else 0.0
         except (KeyError, TypeError, ValueError) as e:
             log.info("%s: saved ship not restored (%s: %s)", s.name, type(e).__name__, e)
             return False
@@ -2380,7 +2434,6 @@ class Sim:
             pos = tuple(min(SECTOR_HALF, max(-SECTOR_HALF, x)) for x in pos)
         s.sx, s.sy, s.pos = sx, sy, pos
         s.frame = V.Frame(fwd, up)
-        s.vel, s.fall, s.set_speed = V.ZERO, V.ZERO, 0.0   # back at rest, out of warp
         s.docked, s.berth = docked, 0
         s.point_defense = saved.get("pd") is True
         if docked is not None and docked >= len(self.galaxy.sector(sx, sy).bodies):
@@ -2394,6 +2447,10 @@ class Sim:
                 s.docked, s.berth = idx, stn.id
             else:
                 s.docked = None
+        if s.docked is not None:
+            s.vel, s.fall, s.set_speed = V.ZERO, V.ZERO, 0.0
+        else:
+            s.vel, s.fall, s.set_speed = vel, fall, set_speed
         for x, (a, b) in zip(h.sections, vals):
             x.structure, x.armor, x.heat = a, b, 0.0
         h.keel = keel
@@ -3483,16 +3540,18 @@ class Sim:
         req = [0.0] * NSYS
         # engines: in proportion to speed, plus idle while moving at all
         drive = self._drive_draw(s)
-        if s.warp:
+        if s.kind == STARBASE:
+            req[System.ENGINES] = SN.HOLD_DRAW * len(h.working(PartId.FUSION_DRIVE))  # (holding it against a pull)
+        elif s.warp:
             frac = WARP_DRAW_FACTOR * 2.0 ** self._warp_now(s) / 2.0 ** max(
                 WARP_MIN, self.warp_rating(s))
+            req[System.ENGINES] = drive * frac
         else:
             rating = self.sublight_rating(s)
             vt = self._target_speed(s)
             frac = 0.0 if vt <= 0 and s.speed < 1.0 else \
                 ENGINE_IDLE + (1 - ENGINE_IDLE) * min(1.0, max(vt, 0.0) / rating if rating else 0)
-        req[System.ENGINES] = drive * frac if s.kind != STARBASE else \
-            SN.HOLD_DRAW * len(h.working(PartId.FUSION_DRIVE))        # (holding it against a pull)
+            req[System.ENGINES] = drive * frac + self._gravity_escape_draw(s, vt, drive, rating)
         fmax = s.facet_max()
         most = SD.limits(s, fmax)
         emitters = [m for pid in SHIELDS for m in h.by_part.get(pid, ()) if m.online]
@@ -4423,19 +4482,24 @@ class Sim:
         spare = full
         base = V.sub(s.vel, s.fall)                       # what the drive has it doing
         hit = None
+        g = V.ZERO
+        gn = 0.0
+        cos_in = 0.0
         if s.warp:
             s.fall = V.ZERO                               # the bubble: no pull inside
             s.g, s.g_hold = V.ZERO, spare
         else:
             # gravity: the drive holds the ship against it as far as it can
-            # (that much less to manoeuvre with); past that it is pulled
-            # off course (s.fall), and wins that back once it can
+            # (unless actively thrusting inward into the pull), past that it
+            # falls (s.fall) and wins that back once it can
             g, hit = self.gravity(s)
             gn = V.length(g)
             s.g, s.g_hold = g, spare
             if s.is_player:
                 self._gravity_warning(s, gn)
-            hold = min(gn, spare)
+            cos_in = V.dot(s.frame.fwd, g) / gn if gn > 0.0 else 0.0
+            dive = cos_in ** 2 if powered and vt > 0.0 and cos_in > 0.0 else 0.0
+            hold = min(gn, spare) * (1.0 - dive)
             spare -= hold
             if gn > hold:
                 s.fall = V.add(s.fall, V.mul(g, (gn - hold) / gn * self.dt))
@@ -4444,12 +4508,25 @@ class Sim:
                 back = min(fl, spare * self.dt)
                 s.fall = V.ZERO if back >= fl else V.mul(s.fall, 1.0 - back / fl)
                 spare -= back / self.dt
-        dv = V.sub(target, base)
-        n = V.length(dv)
         if powered and spare > 0.0:
+            dv = V.sub(target, base)
+            n = V.length(dv)
             assist = SPEED_K * n * (spare / full)
             step = (spare + assist) * self.dt
             base = target if n <= step else V.add(base, V.mul(dv, step / n))
+        elif powered and not s.warp and gn > full and cos_in <= 0.0:
+            # Past drive tolerance pulling away: require target speed past the
+            # time-dilated escape speed; climb slows with time dilation and pull
+            v_esc, alpha = self._gravity_well(s)
+            if alpha > 0.0:
+                v_need = v_esc / alpha
+                out_target = V.mul(s.frame.fwd, max(0.0, vt - v_need))
+                dv = V.sub(out_target, base)
+                n = V.length(dv)
+                if n > 0.0:
+                    w = alpha * (full / gn) ** 6
+                    step = SPEED_K * n * w * self.dt
+                    base = out_target if n <= step else V.add(base, V.mul(dv, step / n))
         s.vel = V.add(base, s.fall)
         was = s.pos
         s.pos = V.add(s.pos, V.mul(s.vel, self.dt))
