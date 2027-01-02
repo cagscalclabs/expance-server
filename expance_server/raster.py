@@ -722,23 +722,20 @@ def sphere_rgba(cx: float, cy: float, r: float, tex: np.ndarray, to_world: np.nd
     return RGBA(out, a, gx0, gy0, k)
 
 
-_HOLE_ELEV_SIN = 0.174    # sin(10°): the slight top-down tilt that reveals the disc
-_HOLE_HOT = (1.0, 0.85, 0.5)   # yellow-white inner disc / photon ring
+_HOLE_HOT = (1.0, 0.85, 0.5)   # yellow-white photon ring colour
 
 
 def blackhole_rgba(cx: float, cy: float, r_outer: float, r_shadow: float, r_isco: float,
                    disc_col: tuple[float, float, float],
                    view_w: int, view_h: int, target: int = 128) -> RGBA | None:
-    """A Schwarzschild black hole with its accretion disc.
+    """A Schwarzschild black hole rendered as a lensed photon ring.
 
-    r_outer: outer disc edge in view-space pixels
-    r_shadow: apparent shadow radius in pixels (≈ 2.6 × event horizon)
-    r_isco: ISCO inner disc edge in pixels (≈ 3 × event horizon)
+    r_shadow: apparent shadow radius in pixels (the only physically important
+              size — the glow extends to ~3× this, regardless of r_outer)
     disc_col: (r, g, b) 0..1 base colour of the accretion gas
+    r_outer, r_isco: kept for API compatibility but not used in the render.
     Returns an RGBA centred on (cx, cy), or None if off-screen."""
-    ext = r_outer * 1.1       # small margin beyond disc outer edge
-    if ext < 2.0:
-        return None
+    ext = max(r_shadow * 3.0, 4.0)   # glow reaches ~3× shadow radius
     k = pick_scale(2 * ext, target)
     s = 1 << k
     gx0, gy0, gw, gh = visible_window(cx - ext, cy - ext, cx + ext, cy + ext, s, view_w, view_h)
@@ -747,50 +744,31 @@ def blackhole_rgba(cx: float, cy: float, r_outer: float, r_shadow: float, r_isco
     f = 2
     gpu = _gpu_ctx()
     if gpu is not None:
-        out, a = gpu.blackhole(gx0, gy0, s / f, cx, cy,
-                               r_shadow, r_isco, r_outer,
-                               _HOLE_ELEV_SIN, disc_col, _HOLE_HOT,
-                               gw * f, gh * f, f)
+        out, a = gpu.blackhole(gx0, gy0, s / f, cx, cy, r_shadow,
+                               disc_col, _HOLE_HOT, gw * f, gh * f, f)
         return RGBA(out, a, gx0, gy0, k)
-    # CPU fallback: generate the same shape in numpy
-    f2 = f
-    X = gx0 + (np.arange(gw * f2) + 0.5) * s / f2 - cx
-    Y = gy0 + (np.arange(gh * f2)[:, None] + 0.5) * s / f2 - cy
+    # CPU fallback matching the GPU shader
+    X = gx0 + (np.arange(gw * f) + 0.5) * s / f - cx
+    Y = gy0 + (np.arange(gh * f)[:, None] + 0.5) * s / f - cy
     d = np.sqrt(X * X + Y * Y)
-    b = d / max(r_shadow, 1.0)
-    es = max(_HOLE_ELEV_SIN, 0.10)
-    pyu = Y / es
-    rd = np.sqrt(X * X + pyu * pyu)
-    in_disc = (rd >= r_isco) & (rd <= r_outer) & (b > 1.0)
-    near_side = pyu < 0.0
-    cos_phi_d = np.where(rd > 0, X / np.maximum(rd, 1.0), 0.0)
-    boost = np.clip((1.0 + 0.55 * cos_phi_d) ** 3, 0.02, 6.0)
-    rdnorm = np.clip((rd - r_isco) / max(r_outer - r_isco, 1.0), 0.0, 1.0)
-    nt = 1.0 - np.sqrt(np.clip(r_isco / np.maximum(rd, r_isco), 0, 1))
-    profile = np.clip(nt / np.maximum(rdnorm ** 3 * 0.5 + 0.04, 0.04), 0.0, 5.0)
-    arc = np.where(d < r_shadow * 1.55,
-                   np.exp(-((d / max(r_shadow, 1) - 1.05) / 0.25) ** 2) * 0.75,
-                   np.full_like(d, 0.15))
-    disc_bright = np.where(in_disc,
-                           np.where(near_side, profile * boost, profile * boost * arc),
-                           0.0)
-    ring = np.exp(-((b - 1.0) / 0.09) ** 2) * 0.85
-    halo = np.exp(-((b - 1.1) / 0.3) ** 2) * 0.12
-    heat = np.clip((1.0 - rdnorm) * disc_bright * 0.5, 0.0, 1.5)
-    ring_lit = ring * np.clip(disc_bright * 0.5 + 0.4, 0.0, 1.0)
+    rs = max(r_shadow, 1.0)
+    b = d / rs
+    shadow = b <= 1.0
+    ring_in  = np.exp(-((b - 1.07) / 0.16) ** 2)
+    ring_out = np.exp(-((b - 1.50) / 0.60) ** 2)
+    ring = ring_in * 1.3 + ring_out * 0.75
+    cos_theta = X / np.maximum(d, 1.0)
+    boost = np.clip((1.0 + 0.5 * cos_theta) ** 3.5, 0.05, 8.0)
+    bright = ring * boost
     dc = np.array(disc_col, np.float32)
     hc = np.array(_HOLE_HOT, np.float32)
-    rgb = (dc * disc_bright[..., None]
-           + hc * heat[..., None]
-           + hc * ring_lit[..., None]
-           + hc * halo[..., None])
-    rgb = np.clip(rgb * 255.0, 0.0, 255.0)
-    shadow = b <= 1.0
-    alpha = np.where(shadow, 1.0,
-                     np.clip(disc_bright * 1.5 + ring * 1.5 + halo * 2.0, 0.0, 1.0))
-    rgb = np.where(shadow[..., None], 0.0, rgb)
+    col = dc * np.clip(bright / 1.8, 0.0, 1.0)[..., None]
+    hot = np.clip((bright - 1.4) / 1.4, 0.0, 1.0)[..., None]
+    col = col * (1.0 - hot) + hc * hot
+    rgb = np.where(shadow[..., None], 0.0, np.clip(col * 255.0, 0.0, 255.0))
+    alpha = np.where(shadow, 1.0, np.clip(bright * 1.6, 0.0, 1.0))
     cov = alpha >= 0.5
-    out_rgb, out_a = _downsample(rgb, cov, f2)
+    out_rgb, out_a = _downsample(rgb, cov, f)
     return RGBA(out_rgb, out_a, gx0, gy0, k)
 
 

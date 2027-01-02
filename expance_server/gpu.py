@@ -206,83 +206,55 @@ void main() {
 
 _HOLE_FS = """
 #version 330
-// Schwarzschild black hole: shadow, photon ring, accretion disc.
-// All lengths in view-space pixels.  elev_sin = sin(~10 deg) gives the
-// slight top-down tilt that lets you see the disc.
-uniform vec2 offset;        // (gx0, gy0) - window origin in view space
+// Schwarzschild black hole — lensed photon ring model.
+// The accretion disc emission is redistributed by gravitational lensing into
+// a glowing ring around the shadow.  This matches EHT images (M87*, Sgr A*)
+// where the disc as a geometric shape is not separately visible — only the
+// lensed ring with Doppler brightness asymmetry.
+uniform vec2 offset;        // (gx0, gy0) — window origin in view space
 uniform float step;         // view-space pixels per grid pixel (s / f)
 uniform vec2 centre;        // hole centre in view space
-uniform float r_shadow;     // apparent shadow radius (b_crit = 3*sqrt(3)/2 * r_horizon)
-uniform float r_isco;       // ISCO inner disc edge (3 * r_horizon)
-uniform float r_outer;      // outer disc edge
-uniform float elev_sin;     // sin(elevation above disc plane)
-uniform vec3 disc_col;      // disc base colour (0..1)
-uniform vec3 hot_col;       // inner disc / photon ring colour (0..1)
+uniform float r_shadow;     // apparent shadow radius
+uniform vec3 disc_col;      // disc base colour (0..1, e.g. orange)
+uniform vec3 hot_col;       // bright ring colour (0..1, yellow-white)
 out vec4 color;
 
-const float PI = 3.14159265359;
-
 void main() {
-    vec2 view_pos = offset + gl_FragCoord.xy * step;
-    vec2 p = view_pos - centre;
+    vec2 p = (offset + gl_FragCoord.xy * step) - centre;
     float d = length(p);
 
-    // shadow — fully opaque black
+    // shadow — dark opaque circle
     if (d <= r_shadow) {
         color = vec4(0.0, 0.0, 0.0, 1.0);
         return;
     }
 
-    float b = d / r_shadow;  // impact parameter (b=1 at shadow edge)
+    float b = d / r_shadow;  // 1.0 at shadow edge
 
-    // photon ring — narrow Gaussian halo just outside b=1
-    float ring = exp(-pow((b - 1.0) / 0.09, 2.0)) * 0.85;
+    // Two-component ring that matches the EHT profile:
+    //   inner: the sharp photon ring right at the shadow edge
+    //   outer: the broad lensed glow of the disc emission
+    float ring_in  = exp(-pow((b - 1.07) / 0.16, 2.0));
+    float ring_out = exp(-pow((b - 1.50) / 0.60, 2.0));
+    float ring = ring_in * 1.3 + ring_out * 0.75;
 
-    // project disc into image space — foreshorten y by sin(elevation)
-    // disc-plane y = screen-y / sin(e), disc-plane x = screen-x
-    float es  = max(elev_sin, 0.10);
-    float pyu = p.y / es;               // unforeshortened disc-y
-    float rd  = sqrt(p.x * p.x + pyu * pyu);  // disc radius
+    // Relativistic Doppler beaming: one side of the disc approaches us and
+    // is boosted; the other recedes.  In image space this appears as one side
+    // of the ring being ~4-5x brighter — exactly what the EHT sees.
+    // Convention: left side of hole (p.x > 0) is the approaching side.
+    float cos_theta = p.x / max(d, 1.0);
+    float boost = pow(max(0.05, 1.0 + 0.5 * cos_theta), 3.5);
 
-    bool in_disc  = (rd >= r_isco && rd <= r_outer && d > r_shadow);
-    bool near_side = (pyu < 0.0);      // half of disc in front of hole
+    float bright = ring * boost;
 
-    // relativistic Doppler+beaming: disc rotates so left (p.x>0) approaches
-    float beta      = 0.55;
-    float cos_phi_d = p.x / max(rd, 1.0);
-    float boost     = pow(max(0.02, 1.0 + beta * cos_phi_d), 3.0);
+    // Colour: dark at threshold, full disc colour at moderate brightness,
+    // yellow-white hot at the peak (matches the orange-to-white gradient in
+    // real EHT images).
+    vec3 col  = disc_col * clamp(bright / 1.8, 0.0, 1.0);
+    float hot = clamp((bright - 1.4) / 1.4, 0.0, 1.0);
+    col = mix(col, hot_col, hot);
 
-    // Novikov-Thorne radial brightness profile
-    float rdnorm = (rd - r_isco) / max(r_outer - r_isco, 1.0);  // 0..1
-    float nt     = 1.0 - sqrt(r_isco / max(rd, r_isco));
-    float profile = nt / max(rdnorm * rdnorm * rdnorm * 0.5 + 0.04, 0.04);
-    profile = clamp(profile, 0.0, 5.0);
-
-    float disc_bright = 0.0;
-    if (in_disc) {
-        if (near_side) {
-            disc_bright = profile * boost;
-        } else {
-            // far side: lensed arc appears just outside shadow edge
-            float arc = (d < r_shadow * 1.55)
-                ? exp(-pow((d / r_shadow - 1.05) / 0.25, 2.0)) * 0.75
-                : 0.15;
-            disc_bright = profile * boost * arc;
-        }
-    }
-
-    vec3 col = disc_col * disc_bright;
-    // inner disc runs white-hot
-    float heat = clamp((1.0 - rdnorm) * disc_bright * 0.5, 0.0, 1.5);
-    col += hot_col * heat;
-    // photon ring lit by disc colour
-    float ring_lit = ring * clamp(disc_bright * 0.5 + 0.4, 0.0, 1.0);
-    col += hot_col * ring_lit;
-    // faint halo just beyond shadow
-    float halo = exp(-pow((b - 1.1) / 0.3, 2.0)) * 0.12;
-    col += hot_col * halo;
-
-    float alpha = clamp(disc_bright * 1.5 + ring * 1.5 + halo * 2.0, 0.0, 1.0);
+    float alpha = clamp(bright * 1.6, 0.0, 1.0);
     color = vec4(clamp(col * 255.0, 0.0, 255.0), alpha);
 }
 """
@@ -547,21 +519,18 @@ class Gpu:
         return self._resolve(W, H, f)
 
     def blackhole(self, gx0: int, gy0: int, step: float,
-                  cx: float, cy: float, r_shadow: float, r_isco: float, r_outer: float,
-                  elev_sin: float, disc_col: tuple[float, float, float],
+                  cx: float, cy: float, r_shadow: float,
+                  disc_col: tuple[float, float, float],
                   hot_col: tuple[float, float, float],
                   W: int, H: int, f: int) -> tuple[np.ndarray, np.ndarray]:
-        """Render a Schwarzschild black hole with its accretion disc on a W×H
-        grid supersampled f×. Returns the box-filtered (rgb, alpha)."""
+        """Render a Schwarzschild black hole (lensed photon ring model) on a
+        W×H grid supersampled f×. Returns the box-filtered (rgb, alpha)."""
         ctx = self.ctx
         pr = self.hole_prog
         pr["offset"].value = (float(gx0), float(gy0))
         pr["step"].value = float(step)
         pr["centre"].value = (float(cx), float(cy))
         pr["r_shadow"].value = float(r_shadow)
-        pr["r_isco"].value = float(r_isco)
-        pr["r_outer"].value = float(r_outer)
-        pr["elev_sin"].value = float(elev_sin)
         pr["disc_col"].value = tuple(float(c) for c in disc_col)
         pr["hot_col"].value = tuple(float(c) for c in hot_col)
         self.fbo.use()
