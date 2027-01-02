@@ -722,6 +722,78 @@ def sphere_rgba(cx: float, cy: float, r: float, tex: np.ndarray, to_world: np.nd
     return RGBA(out, a, gx0, gy0, k)
 
 
+_HOLE_ELEV_SIN = 0.174    # sin(10°): the slight top-down tilt that reveals the disc
+_HOLE_HOT = (1.0, 0.85, 0.5)   # yellow-white inner disc / photon ring
+
+
+def blackhole_rgba(cx: float, cy: float, r_outer: float, r_shadow: float, r_isco: float,
+                   disc_col: tuple[float, float, float],
+                   view_w: int, view_h: int, target: int = 128) -> RGBA | None:
+    """A Schwarzschild black hole with its accretion disc.
+
+    r_outer: outer disc edge in view-space pixels
+    r_shadow: apparent shadow radius in pixels (≈ 2.6 × event horizon)
+    r_isco: ISCO inner disc edge in pixels (≈ 3 × event horizon)
+    disc_col: (r, g, b) 0..1 base colour of the accretion gas
+    Returns an RGBA centred on (cx, cy), or None if off-screen."""
+    ext = r_outer * 1.1       # small margin beyond disc outer edge
+    if ext < 2.0:
+        return None
+    k = pick_scale(2 * ext, target)
+    s = 1 << k
+    gx0, gy0, gw, gh = visible_window(cx - ext, cy - ext, cx + ext, cy + ext, s, view_w, view_h)
+    if gw <= 0 or gh <= 0:
+        return None
+    f = 2
+    gpu = _gpu_ctx()
+    if gpu is not None:
+        out, a = gpu.blackhole(gx0, gy0, s / f, cx, cy,
+                               r_shadow, r_isco, r_outer,
+                               _HOLE_ELEV_SIN, disc_col, _HOLE_HOT,
+                               gw * f, gh * f, f)
+        return RGBA(out, a, gx0, gy0, k)
+    # CPU fallback: generate the same shape in numpy
+    f2 = f
+    X = gx0 + (np.arange(gw * f2) + 0.5) * s / f2 - cx
+    Y = gy0 + (np.arange(gh * f2)[:, None] + 0.5) * s / f2 - cy
+    d = np.sqrt(X * X + Y * Y)
+    b = d / max(r_shadow, 1.0)
+    es = max(_HOLE_ELEV_SIN, 0.10)
+    pyu = Y / es
+    rd = np.sqrt(X * X + pyu * pyu)
+    in_disc = (rd >= r_isco) & (rd <= r_outer) & (b > 1.0)
+    near_side = pyu < 0.0
+    cos_phi_d = np.where(rd > 0, X / np.maximum(rd, 1.0), 0.0)
+    boost = np.clip((1.0 + 0.55 * cos_phi_d) ** 3, 0.02, 6.0)
+    rdnorm = np.clip((rd - r_isco) / max(r_outer - r_isco, 1.0), 0.0, 1.0)
+    nt = 1.0 - np.sqrt(np.clip(r_isco / np.maximum(rd, r_isco), 0, 1))
+    profile = np.clip(nt / np.maximum(rdnorm ** 3 * 0.5 + 0.04, 0.04), 0.0, 5.0)
+    arc = np.where(d < r_shadow * 1.55,
+                   np.exp(-((d / max(r_shadow, 1) - 1.05) / 0.25) ** 2) * 0.75,
+                   np.full_like(d, 0.15))
+    disc_bright = np.where(in_disc,
+                           np.where(near_side, profile * boost, profile * boost * arc),
+                           0.0)
+    ring = np.exp(-((b - 1.0) / 0.09) ** 2) * 0.85
+    halo = np.exp(-((b - 1.1) / 0.3) ** 2) * 0.12
+    heat = np.clip((1.0 - rdnorm) * disc_bright * 0.5, 0.0, 1.5)
+    ring_lit = ring * np.clip(disc_bright * 0.5 + 0.4, 0.0, 1.0)
+    dc = np.array(disc_col, np.float32)
+    hc = np.array(_HOLE_HOT, np.float32)
+    rgb = (dc * disc_bright[..., None]
+           + hc * heat[..., None]
+           + hc * ring_lit[..., None]
+           + hc * halo[..., None])
+    rgb = np.clip(rgb * 255.0, 0.0, 255.0)
+    shadow = b <= 1.0
+    alpha = np.where(shadow, 1.0,
+                     np.clip(disc_bright * 1.5 + ring * 1.5 + halo * 2.0, 0.0, 1.0))
+    rgb = np.where(shadow[..., None], 0.0, rgb)
+    cov = alpha >= 0.5
+    out_rgb, out_a = _downsample(rgb, cov, f2)
+    return RGBA(out_rgb, out_a, gx0, gy0, k)
+
+
 def billboard_rgba(tex_rgb: np.ndarray, tex_alpha: np.ndarray, cx: float, cy: float,
                    radius: float, view_w: int, view_h: int, target: int = 128) -> RGBA | None:
     """A flat picture scaled (bilinear) to a 2r x 2r square on (cx, cy)."""

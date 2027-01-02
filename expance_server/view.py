@@ -431,6 +431,37 @@ class DrawList:
             return self.disc(x, y, r, fallback)
         return self.sprite(pl)
 
+    def blackhole(self, look, x: float, y: float, r_outer: float,
+                  r_shadow: float, r_isco: float, obj=None,
+                  fallback: int = 0) -> bool:
+        """A GPU/numpy-rendered Schwarzschild black hole with its accretion
+        disc.  look is a HoleKind (from defaults.hole_kind()).  r_outer,
+        r_shadow, r_isco are screen-space pixel radii."""
+        r_outer = max(1.0, min(float(P.VIEW_R_MAX), r_outer))
+        if not _on_view(x, y, r_outer):
+            return False
+        if self.sprites is None:
+            if look.gas:
+                self.disc(x, y, r_outer, look.core, ring=True)
+            return self.disc(x, y, max(2.0, r_shadow), Color.SPACE)
+        rq  = quantize_radius(r_outer)
+        rqs = quantize_radius(max(1.0, r_shadow))
+        rqi = quantize_radius(max(1.0, r_isco))
+        ax, ay = int(round(x)), int(round(y))
+        key = ("hole", look.rgb, rq, rqs, rqi) + (() if _whole(ax, ay, rq) else (ax, ay))
+        disc_col: tuple[float, float, float] = (look.rgb[0] / 255.0, look.rgb[1] / 255.0, look.rgb[2] / 255.0)
+        rs, ri = r_shadow, r_isco     # capture for lambda
+        pl = self.place(obj if obj is not None else ("hole", look.rgb, ax // 64, ay // 64),
+                        key, (ax, ay),
+                        lambda: R.blackhole_rgba(ax, ay, rq, rs, ri,
+                                                 disc_col, P.VIEW_W, P.VIEW_H),
+                        cache=True)
+        if pl is None:
+            if look.gas:
+                self.disc(x, y, r_outer, look.core, ring=True)
+            return self.disc(x, y, max(2.0, r_shadow), Color.SPACE)
+        return self.sprite(pl)
+
 
 def _whole(ax: int, ay: int, r: int) -> bool:
     """Is the square of half-size r on (ax, ay) entirely on the view? (If

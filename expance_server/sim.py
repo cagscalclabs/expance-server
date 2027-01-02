@@ -4317,16 +4317,15 @@ class Sim:
             disc_m = PH.disc_radius(b.radius)
             if V.length(r) <= max(b.radius, disc_m * D.HOLE_SHADOW):
                 return                           # already inside the visual shadow/horizon
-            kind, disc = D.hole_kind(b.look), VW.FOCAL * disc_m / c[2]
+            kind = D.hole_kind(b.look)
+            disc = VW.FOCAL * disc_m / c[2]
+            r_shadow = disc * D.HOLE_SHADOW
+            r_isco = VW.FOCAL * 3.0 * b.radius / c[2]
             if disc < 3.0:
                 if kind.gas:                     # (bare and this far off: nothing to see)
                     dl.disc(p[0], p[1], 1, kind.core)
-            elif dl.sprites is not None:
-                dl.texture(D.hole(b.look), p[0], p[1], disc, obj=obj, fallback=kind.core)
             else:
-                if kind.gas:
-                    dl.disc(p[0], p[1], disc, kind.core, ring=True)
-                dl.disc(p[0], p[1], max(2.0, disc * D.HOLE_SHADOW), Color.SPACE)
+                dl.blackhole(kind, p[0], p[1], disc, r_shadow, r_isco, obj=obj)
 
     def begin_output(self) -> None:
         """Share a position snapshot across contacts or views of a settled tick."""

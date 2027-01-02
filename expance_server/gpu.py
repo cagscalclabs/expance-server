@@ -204,6 +204,90 @@ void main() {
 """
 
 
+_HOLE_FS = """
+#version 330
+// Schwarzschild black hole: shadow, photon ring, accretion disc.
+// All lengths in view-space pixels.  elev_sin = sin(~10 deg) gives the
+// slight top-down tilt that lets you see the disc.
+uniform vec2 offset;        // (gx0, gy0) - window origin in view space
+uniform float step;         // view-space pixels per grid pixel (s / f)
+uniform vec2 centre;        // hole centre in view space
+uniform float r_shadow;     // apparent shadow radius (b_crit = 3*sqrt(3)/2 * r_horizon)
+uniform float r_isco;       // ISCO inner disc edge (3 * r_horizon)
+uniform float r_outer;      // outer disc edge
+uniform float elev_sin;     // sin(elevation above disc plane)
+uniform vec3 disc_col;      // disc base colour (0..1)
+uniform vec3 hot_col;       // inner disc / photon ring colour (0..1)
+out vec4 color;
+
+const float PI = 3.14159265359;
+
+void main() {
+    vec2 view_pos = offset + gl_FragCoord.xy * step;
+    vec2 p = view_pos - centre;
+    float d = length(p);
+
+    // shadow — fully opaque black
+    if (d <= r_shadow) {
+        color = vec4(0.0, 0.0, 0.0, 1.0);
+        return;
+    }
+
+    float b = d / r_shadow;  // impact parameter (b=1 at shadow edge)
+
+    // photon ring — narrow Gaussian halo just outside b=1
+    float ring = exp(-pow((b - 1.0) / 0.09, 2.0)) * 0.85;
+
+    // project disc into image space — foreshorten y by sin(elevation)
+    // disc-plane y = screen-y / sin(e), disc-plane x = screen-x
+    float es  = max(elev_sin, 0.10);
+    float pyu = p.y / es;               // unforeshortened disc-y
+    float rd  = sqrt(p.x * p.x + pyu * pyu);  // disc radius
+
+    bool in_disc  = (rd >= r_isco && rd <= r_outer && d > r_shadow);
+    bool near_side = (pyu < 0.0);      // half of disc in front of hole
+
+    // relativistic Doppler+beaming: disc rotates so left (p.x>0) approaches
+    float beta      = 0.55;
+    float cos_phi_d = p.x / max(rd, 1.0);
+    float boost     = pow(max(0.02, 1.0 + beta * cos_phi_d), 3.0);
+
+    // Novikov-Thorne radial brightness profile
+    float rdnorm = (rd - r_isco) / max(r_outer - r_isco, 1.0);  // 0..1
+    float nt     = 1.0 - sqrt(r_isco / max(rd, r_isco));
+    float profile = nt / max(rdnorm * rdnorm * rdnorm * 0.5 + 0.04, 0.04);
+    profile = clamp(profile, 0.0, 5.0);
+
+    float disc_bright = 0.0;
+    if (in_disc) {
+        if (near_side) {
+            disc_bright = profile * boost;
+        } else {
+            // far side: lensed arc appears just outside shadow edge
+            float arc = (d < r_shadow * 1.55)
+                ? exp(-pow((d / r_shadow - 1.05) / 0.25, 2.0)) * 0.75
+                : 0.15;
+            disc_bright = profile * boost * arc;
+        }
+    }
+
+    vec3 col = disc_col * disc_bright;
+    // inner disc runs white-hot
+    float heat = clamp((1.0 - rdnorm) * disc_bright * 0.5, 0.0, 1.5);
+    col += hot_col * heat;
+    // photon ring lit by disc colour
+    float ring_lit = ring * clamp(disc_bright * 0.5 + 0.4, 0.0, 1.0);
+    col += hot_col * ring_lit;
+    // faint halo just beyond shadow
+    float halo = exp(-pow((b - 1.1) / 0.3, 2.0)) * 0.12;
+    col += hot_col * halo;
+
+    float alpha = clamp(disc_bright * 1.5 + ring * 1.5 + halo * 2.0, 0.0, 1.0);
+    color = vec4(clamp(col * 255.0, 0.0, 255.0), alpha);
+}
+"""
+
+
 class Gpu:
     def __init__(self, ctx) -> None:
         import moderngl
@@ -220,10 +304,13 @@ class Gpu:
         self.mesh_prog = ctx.program(vertex_shader=_MESH_VS, fragment_shader=_MESH_FS)
         self.line_prog = ctx.program(vertex_shader=_LINE_VS, fragment_shader=_LINE_FS)
         self.sphere_prog = ctx.program(vertex_shader=_QUAD_VS, fragment_shader=_SPHERE_FS)
+        self.hole_prog = ctx.program(vertex_shader=_QUAD_VS, fragment_shader=_HOLE_FS)
         self.resolve_prog = ctx.program(vertex_shader=_QUAD_VS, fragment_shader=_RESOLVE_FS)
         quad = ctx.buffer(np.array([-1, -1, 1, -1, -1, 1, 1, 1], np.float32).tobytes())
         self.quad = ctx.vertex_array(self.sphere_prog, [(quad, "2f", "pos")])
         self.resolve_quad = ctx.vertex_array(self.resolve_prog, [(quad, "2f", "pos")])
+        hole_buf = ctx.buffer(np.array([-1, -1, 1, -1, -1, 1, 1, 1], np.float32).tobytes())
+        self.hole_quad = ctx.vertex_array(self.hole_prog, [(hole_buf, "2f", "pos")])
         self.textures: dict[int, tuple[np.ndarray, object]] = {}
         self.no_lumps = ctx.texture((1, 1), 1, np.ones(1, np.float16).tobytes(), dtype="f2")
         self._buffers = {}
@@ -457,6 +544,30 @@ class Gpu:
         self.quad.render(self.mgl.TRIANGLE_STRIP)
         if lump is not None:
             lump.release()
+        return self._resolve(W, H, f)
+
+    def blackhole(self, gx0: int, gy0: int, step: float,
+                  cx: float, cy: float, r_shadow: float, r_isco: float, r_outer: float,
+                  elev_sin: float, disc_col: tuple[float, float, float],
+                  hot_col: tuple[float, float, float],
+                  W: int, H: int, f: int) -> tuple[np.ndarray, np.ndarray]:
+        """Render a Schwarzschild black hole with its accretion disc on a W×H
+        grid supersampled f×. Returns the box-filtered (rgb, alpha)."""
+        ctx = self.ctx
+        pr = self.hole_prog
+        pr["offset"].value = (float(gx0), float(gy0))
+        pr["step"].value = float(step)
+        pr["centre"].value = (float(cx), float(cy))
+        pr["r_shadow"].value = float(r_shadow)
+        pr["r_isco"].value = float(r_isco)
+        pr["r_outer"].value = float(r_outer)
+        pr["elev_sin"].value = float(elev_sin)
+        pr["disc_col"].value = tuple(float(c) for c in disc_col)
+        pr["hot_col"].value = tuple(float(c) for c in hot_col)
+        self.fbo.use()
+        ctx.viewport = (0, 0, W, H)
+        self.fbo.clear(0.0, 0.0, 0.0, 0.0, viewport=(0, 0, W, H))
+        self.hole_quad.render(self.mgl.TRIANGLE_STRIP)
         return self._resolve(W, H, f)
 
 
