@@ -294,6 +294,7 @@ class DrawList:
         self.lamp: Lamp | None = None        # what lights the ships and stations (None: LIGHT)
         self.slides: list[int] = []          # a primitive each: P.SLIDE_ONE x its share
         self._slide = P.SLIDE_ONE
+        self._hole_lum: dict[tuple, float] = {}   # luminosity cache for black holes
 
     @contextmanager
     def sliding(self, share: float):
@@ -436,7 +437,10 @@ class DrawList:
                   fallback: int = 0) -> bool:
         """A GPU/numpy-rendered Schwarzschild black hole with its accretion
         disc.  look is a HoleKind (from defaults.hole_kind()).  r_outer,
-        r_shadow, r_isco are screen-space pixel radii."""
+        r_shadow, r_isco are screen-space pixel radii.
+
+        After this call, self._hole_lum[key] holds the rendered luminosity
+        (mean weighted brightness 0..1) for ambient-effect use by the caller."""
         r_outer = max(1.0, min(float(P.VIEW_R_MAX), r_outer))
         if not _on_view(x, y, r_outer):
             return False
@@ -451,15 +455,27 @@ class DrawList:
         key = ("hole", look.rgb, rq, rqs, rqi) + (() if _whole(ax, ay, rq) else (ax, ay))
         disc_col: tuple[float, float, float] = (look.rgb[0] / 255.0, look.rgb[1] / 255.0, look.rgb[2] / 255.0)
         rs, ri = r_shadow, r_isco     # capture for lambda
+        lum_box: list[float] = [self._hole_lum.get(key, 0.0)]
+
+        def render_hole():
+            img = R.blackhole_rgba(ax, ay, rq, rs, ri, disc_col, P.VIEW_W, P.VIEW_H)
+            if img is not None:
+                lum_box[0] = img.luminosity
+                self._hole_lum[key] = img.luminosity
+            return img
+
         pl = self.place(obj if obj is not None else ("hole", look.rgb, ax // 64, ay // 64),
-                        key, (ax, ay),
-                        lambda: R.blackhole_rgba(ax, ay, rq, rs, ri,
-                                                 disc_col, P.VIEW_W, P.VIEW_H),
-                        cache=True)
+                        key, (ax, ay), render_hole, cache=True)
         if pl is None:
             if look.gas:
                 self.disc(x, y, r_outer, look.core, ring=True)
             return self.disc(x, y, max(2.0, r_shadow), Color.SPACE)
+        # Ambient glow ring: a dim corona ring outside the rendered sprite,
+        # scaled by luminosity.  Drawn before the sprite so it sits behind it.
+        lum = lum_box[0]
+        if lum > 0.02:
+            glow_r = r_shadow * (2.0 + lum * 20.0)
+            self.disc(x, y, glow_r, look.core, ring=True)
         return self.sprite(pl)
 
 

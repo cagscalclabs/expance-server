@@ -136,6 +136,7 @@ class RGBA:
     y0: int
     scale_log2: int
     palette_indices: np.ndarray | None = None
+    luminosity: float = 0.0   # mean brightness (0..1); set by blackhole_rgba
 
 
 @dataclass
@@ -723,53 +724,90 @@ def sphere_rgba(cx: float, cy: float, r: float, tex: np.ndarray, to_world: np.nd
 
 
 _HOLE_HOT = (1.0, 0.85, 0.5)   # yellow-white photon ring colour
+_B_CRIT   = 3.0 * math.sqrt(3)  # ≈ 5.196, b_crit in M=1 units
 
 
 def blackhole_rgba(cx: float, cy: float, r_outer: float, r_shadow: float, r_isco: float,
                    disc_col: tuple[float, float, float],
                    view_w: int, view_h: int, target: int = 128) -> RGBA | None:
-    """A Schwarzschild black hole rendered as a lensed photon ring.
+    """A Schwarzschild black hole rendered via geodesic ray tracing.
 
-    r_shadow: apparent shadow radius in pixels (the only physically important
-              size — the glow extends to ~3× this, regardless of r_outer)
+    r_shadow: apparent shadow radius in pixels (= b_crit in the image plane)
+    r_outer:  disc outer edge in pixels (geometric projection)
     disc_col: (r, g, b) 0..1 base colour of the accretion gas
-    r_outer, r_isco: kept for API compatibility but not used in the render.
-    Returns an RGBA centred on (cx, cy), or None if off-screen."""
-    ext = max(r_shadow * 3.0, 4.0)   # glow reaches ~3× shadow radius
+    r_isco:   kept for API compatibility; the ISCO is always r_isco = 6M in
+              Schwarzschild and is derived internally from r_shadow.
+    Returns an RGBA centred on (cx, cy), or None if off-screen.
+    img.luminosity is set to the mean weighted brightness (0..1)."""
+    ext = max(r_shadow * 3.5, 4.0)   # glow reaches ~3.5× shadow radius
     k = pick_scale(2 * ext, target)
     s = 1 << k
     gx0, gy0, gw, gh = visible_window(cx - ext, cy - ext, cx + ext, cy + ext, s, view_w, view_h)
     if gw <= 0 or gh <= 0:
         return None
+    # Disc outer radius in M=1 units: r_outer_px / (r_shadow_px / b_crit)
+    rs = max(r_shadow, 1.0)
+    r_outer_M = float(max(r_outer, rs) * _B_CRIT / rs)
     f = 2
     gpu = _gpu_ctx()
     if gpu is not None:
-        out, a = gpu.blackhole(gx0, gy0, s / f, cx, cy, r_shadow,
+        out, a = gpu.blackhole(gx0, gy0, s / f, cx, cy, rs, r_outer_M,
                                disc_col, _HOLE_HOT, gw * f, gh * f, f)
-        return RGBA(out, a, gx0, gy0, k)
-    # CPU fallback matching the GPU shader
-    X = gx0 + (np.arange(gw * f) + 0.5) * s / f - cx
-    Y = gy0 + (np.arange(gh * f)[:, None] + 0.5) * s / f - cy
-    d = np.sqrt(X * X + Y * Y)
-    rs = max(r_shadow, 1.0)
-    b = d / rs
-    shadow = b <= 1.0
-    ring_in  = np.exp(-((b - 1.07) / 0.16) ** 2)
-    ring_out = np.exp(-((b - 1.50) / 0.60) ** 2)
-    ring = ring_in * 1.3 + ring_out * 0.75
-    cos_theta = X / np.maximum(d, 1.0)
-    boost = np.clip((1.0 + 0.5 * cos_theta) ** 3.5, 0.05, 8.0)
-    bright = ring * boost
-    dc = np.array(disc_col, np.float32)
-    hc = np.array(_HOLE_HOT, np.float32)
-    col = dc * np.clip(bright / 1.8, 0.0, 1.0)[..., None]
-    hot = np.clip((bright - 1.4) / 1.4, 0.0, 1.0)[..., None]
-    col = col * (1.0 - hot) + hc * hot
-    rgb = np.where(shadow[..., None], 0.0, np.clip(col * 255.0, 0.0, 255.0))
-    alpha = np.where(shadow, 1.0, np.clip(bright * 1.6, 0.0, 1.0))
-    cov = alpha >= 0.5
-    out_rgb, out_a = _downsample(rgb, cov, f)
-    return RGBA(out_rgb, out_a, gx0, gy0, k)
+    else:
+        # CPU fallback: mirrors the GLSL geodesic shader (Newton root-finder)
+        X = gx0 + (np.arange(gw * f) + 0.5) * s / f - cx
+        Y = gy0 + (np.arange(gh * f)[:, None] + 0.5) * s / f - cy
+        d = np.sqrt(X * X + Y * Y)
+        ppm = rs / _B_CRIT                          # pixels per M unit
+        b = np.maximum(d / ppm, 1e-8)               # impact parameter in M=1 units
+        shadow = b < _B_CRIT
+
+        # Newton root-finder: solve u²(1−2u) = 1/b² for u ∈ (0, 1/3]
+        inv_b2 = 1.0 / (b * b)
+        u = 1.0 / (b * 1.03)
+        for _ in range(12):
+            f_u  = u * u * (1.0 - 2.0 * u) - inv_b2
+            fp_u = 2.0 * u - 6.0 * u * u
+            u -= f_u / np.maximum(np.abs(fp_u), 1e-9)
+            u = np.clip(u, 1e-7, 0.33332)
+        r_min = np.where(shadow, 0.0, 1.0 / np.maximum(u, 1e-7))
+
+        # Emission radius: floor at RISCO*1.5 so Novikov-Thorne stays nonzero
+        # (NT is identically 0 at the ISCO itself)
+        RISCO, RS, RPHOT = 6.0, 2.0, 3.0
+        r_emit   = np.maximum(r_min, RISCO * 1.5)
+        disc_fac = np.where(r_min > r_outer_M,
+                            np.exp(-((r_min - r_outer_M) / (r_outer_M * 0.5)) ** 2), 1.0)
+
+        gr      = np.sqrt(np.maximum(0.0, 1.0 - RS / np.maximum(r_emit, RS * 1.001)))
+        v       = np.clip(np.sqrt(1.0 / r_emit) / np.maximum(1.0 - RS / r_emit, 0.05), 0.0, 0.40)
+        cos_th  = X / np.maximum(d, 1.0)
+        doppler = np.clip((1.0 + v * cos_th) ** 3.5, 0.02, 20.0)
+        nt      = np.maximum(0.0, 1.0 - np.sqrt(RISCO / np.maximum(r_emit, RISCO)))
+        emit    = nt * gr ** 4 * doppler / r_emit ** 2 * disc_fac
+
+        ring_boost = np.exp(-((r_min - RPHOT) / (RPHOT * 0.18)) ** 2)
+        emit *= (1.0 + ring_boost * 3.0)
+
+        b_norm = b / _B_CRIT
+        glow   = np.exp(-((b_norm - 1.0) / 1.8) ** 2) * 0.22
+        bright = emit * 400.0 + glow
+
+        dc  = np.array(disc_col, np.float32)
+        hc  = np.array(_HOLE_HOT, np.float32)
+        col = dc * np.clip(bright / 2.2, 0.0, 1.0)[..., None]
+        hot = np.clip((bright - 1.3) / 1.7, 0.0, 1.0)[..., None]
+        col = col * (1.0 - hot) + hc * hot
+        rgb = np.where(shadow[..., None], 0.0, np.clip(col * 255.0, 0.0, 255.0))
+        alpha = np.where(shadow, 1.0, np.clip(bright * 1.5, 0.0, 1.0))
+        cov   = alpha >= 0.5
+        out, a = _downsample(rgb, cov, f)
+
+    # Luminosity: weighted mean brightness of visible pixels (0..1)
+    lum = float(np.sum(a * out.mean(-1)) / max(gw * gh * 255.0, 1.0))
+    img = RGBA(out, a, gx0, gy0, k)
+    img.luminosity = lum
+    return img
 
 
 def billboard_rgba(tex_rgb: np.ndarray, tex_alpha: np.ndarray, cx: float, cy: float,
