@@ -434,7 +434,8 @@ class DrawList:
 
     def blackhole(self, look, x: float, y: float, r_outer: float,
                   r_shadow: float, r_isco: float, obj=None,
-                  fallback: int = 0) -> bool:
+                  fallback: int = 0,
+                  bg_col: tuple[float, float, float] = (0.0, 0.0, 0.039)) -> bool:
         """A GPU/numpy-rendered Schwarzschild black hole with its accretion
         disc.  look is a HoleKind (from defaults.hole_kind()).  r_outer,
         r_shadow, r_isco are screen-space pixel radii.
@@ -458,7 +459,8 @@ class DrawList:
         lum_box: list[float] = [self._hole_lum.get(key, 0.0)]
 
         def render_hole():
-            img = R.blackhole_rgba(ax, ay, rq, rs, ri, disc_col, P.VIEW_W, P.VIEW_H)
+            img = R.blackhole_rgba(ax, ay, rq, rs, ri, disc_col, P.VIEW_W, P.VIEW_H,
+                                   bg_col=bg_col)
             if img is not None:
                 lum_box[0] = img.luminosity
                 self._hole_lum[key] = img.luminosity

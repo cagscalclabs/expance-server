@@ -729,7 +729,8 @@ _B_CRIT   = 3.0 * math.sqrt(3)  # ≈ 5.196, b_crit in M=1 units
 
 def blackhole_rgba(cx: float, cy: float, r_outer: float, r_shadow: float, r_isco: float,
                    disc_col: tuple[float, float, float],
-                   view_w: int, view_h: int, target: int = 128) -> RGBA | None:
+                   view_w: int, view_h: int, target: int = 128,
+                   bg_col: tuple[float, float, float] = (0.0, 0.0, 0.039)) -> RGBA | None:
     """A Schwarzschild black hole rendered via geodesic ray tracing.
 
     r_shadow: apparent shadow radius in pixels (= b_crit in the image plane)
@@ -737,9 +738,10 @@ def blackhole_rgba(cx: float, cy: float, r_outer: float, r_shadow: float, r_isco
     disc_col: (r, g, b) 0..1 base colour of the accretion gas
     r_isco:   kept for API compatibility; the ISCO is always r_isco = 6M in
               Schwarzschild and is derived internally from r_shadow.
+    bg_col:   (r, g, b) 0..1 ambient background colour; outer glow fades toward this.
     Returns an RGBA centred on (cx, cy), or None if off-screen.
     img.luminosity is set to the mean weighted brightness (0..1)."""
-    ext = max(r_shadow * 3.5, 4.0)   # glow reaches ~3.5× shadow radius
+    ext = max(r_shadow * 2.5, 4.0)   # glow reaches ~2.5× shadow radius
     k = pick_scale(2 * ext, target)
     s = 1 << k
     gx0, gy0, gw, gh = visible_window(cx - ext, cy - ext, cx + ext, cy + ext, s, view_w, view_h)
@@ -748,11 +750,11 @@ def blackhole_rgba(cx: float, cy: float, r_outer: float, r_shadow: float, r_isco
     # Disc outer radius in M=1 units: r_outer_px / (r_shadow_px / b_crit)
     rs = max(r_shadow, 1.0)
     r_outer_M = float(max(r_outer, rs) * _B_CRIT / rs)
-    f = 2
+    f = 1
     gpu = _gpu_ctx()
     if gpu is not None:
         out, a = gpu.blackhole(gx0, gy0, s / f, cx, cy, rs, r_outer_M,
-                               disc_col, _HOLE_HOT, gw * f, gh * f, f)
+                               disc_col, _HOLE_HOT, bg_col, gw * f, gh * f, f)
     else:
         # CPU fallback: mirrors the GLSL geodesic shader (Newton root-finder)
         X = gx0 + (np.arange(gw * f) + 0.5) * s / f - cx
@@ -765,7 +767,7 @@ def blackhole_rgba(cx: float, cy: float, r_outer: float, r_shadow: float, r_isco
         # Newton root-finder: solve u²(1−2u) = 1/b² for u ∈ (0, 1/3]
         inv_b2 = 1.0 / (b * b)
         u = 1.0 / (b * 1.03)
-        for _ in range(12):
+        for _ in range(8):
             f_u  = u * u * (1.0 - 2.0 * u) - inv_b2
             fp_u = 2.0 * u - 6.0 * u * u
             u -= f_u / np.maximum(np.abs(fp_u), 1e-9)
@@ -795,9 +797,12 @@ def blackhole_rgba(cx: float, cy: float, r_outer: float, r_shadow: float, r_isco
 
         dc  = np.array(disc_col, np.float32)
         hc  = np.array(_HOLE_HOT, np.float32)
+        bc  = np.array(bg_col, np.float32)
         col = dc * np.clip(bright / 2.2, 0.0, 1.0)[..., None]
         hot = np.clip((bright - 1.3) / 1.7, 0.0, 1.0)[..., None]
         col = col * (1.0 - hot) + hc * hot
+        bg_blend = np.clip(1.0 - bright / 0.5, 0.0, 1.0)[..., None]
+        col = col * (1.0 - bg_blend) + bc * bg_blend
         rgb = np.where(shadow[..., None], 0.0, np.clip(col * 255.0, 0.0, 255.0))
         alpha = np.where(shadow, 1.0, np.clip(bright * 1.5, 0.0, 1.0))
         cov   = alpha >= 0.5

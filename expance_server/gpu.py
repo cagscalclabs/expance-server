@@ -227,6 +227,7 @@ uniform float r_shadow;     // apparent shadow radius in pixels (b_crit in px)
 uniform float r_outer_M;    // disc outer edge in M=1 units
 uniform vec3  disc_col;     // disc base colour (0..1)
 uniform vec3  hot_col;      // photon ring / hot core colour (0..1)
+uniform vec3  bg_col;       // ambient background colour (0..1); outer glow fades toward this
 out vec4 color;
 
 const float RS    = 2.0;
@@ -239,7 +240,7 @@ const float BCRIT = 5.19615242271;  // 3*sqrt(3): b_crit in M=1 units
 float u_max_newton(float b) {
     float inv_b2 = 1.0 / (b * b);
     float u = 1.0 / (b * 1.03);     // good first guess
-    for (int i = 0; i < 12; i++) {
+    for (int i = 0; i < 8; i++) {
         float f  = u*u*(1.0 - 2.0*u) - inv_b2;
         float fp = 2.0*u - 6.0*u*u;  // df/du
         float du = f / max(abs(fp), 1e-9);
@@ -314,6 +315,9 @@ void main() {
     vec3 col  = disc_col * clamp(bright / 2.2, 0.0, 1.0);
     float hot = clamp((bright - 1.3) / 1.7, 0.0, 1.0);
     col = mix(col, hot_col, hot);
+    // Fade toward background colour at low brightness so the edge blends
+    float bg_blend = clamp(1.0 - bright / 0.5, 0.0, 1.0);
+    col = mix(col, bg_col, bg_blend);
 
     float alpha = clamp(bright * 1.5, 0.0, 1.0);
     color = vec4(clamp(col * 255.0, 0.0, 255.0), alpha);
@@ -583,6 +587,7 @@ class Gpu:
                   cx: float, cy: float, r_shadow: float, r_outer_M: float,
                   disc_col: tuple[float, float, float],
                   hot_col: tuple[float, float, float],
+                  bg_col: tuple[float, float, float],
                   W: int, H: int, f: int) -> tuple[np.ndarray, np.ndarray]:
         """Render a Schwarzschild black hole (geodesic ray tracer) on a W×H
         grid supersampled f×. r_outer_M: disc outer radius in M=1 units.
@@ -596,6 +601,7 @@ class Gpu:
         pr["r_outer_M"].value = float(r_outer_M)
         pr["disc_col"].value = tuple(float(c) for c in disc_col)
         pr["hot_col"].value = tuple(float(c) for c in hot_col)
+        pr["bg_col"].value = tuple(float(c) for c in bg_col)
         self.fbo.use()
         ctx.viewport = (0, 0, W, H)
         self.fbo.clear(0.0, 0.0, 0.0, 0.0, viewport=(0, 0, W, H))

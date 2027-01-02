@@ -444,6 +444,19 @@ def body_name(info: SectorInfo, idx: int) -> str:
     return f"{name} {n}"
 
 
+def _nebula_bg(info: SectorInfo) -> tuple[float, float, float]:
+    """Ambient background colour for the sector: nebula tint (dimmed) or space."""
+    for j, nb in enumerate(info.bodies):
+        if nb.kind == BodyKind.NEBULA:
+            seed = GL.body_seed(info, j)
+            tints = D.NEBULA_TINTS[seed % len(D.NEBULA_TINTS)]
+            r = (tints[0][0] + tints[1][0]) / 510.0 * 0.12
+            g = (tints[0][1] + tints[1][1]) / 510.0 * 0.12
+            b = (tints[0][2] + tints[1][2]) / 510.0 * 0.12
+            return (r, g, b)
+    return (0.0, 0.0, 0.039)
+
+
 @dataclass(eq=False)
 class Weapon:
     """A fitted weapon: its part's tech as built (tech.Emitter / Launcher,
@@ -4325,7 +4338,8 @@ class Sim:
                 if kind.gas:                     # (bare and this far off: nothing to see)
                     dl.disc(p[0], p[1], 1, kind.core)
             else:
-                dl.blackhole(kind, p[0], p[1], disc, r_shadow, r_isco, obj=obj)
+                bg_col = _nebula_bg(info)
+                dl.blackhole(kind, p[0], p[1], disc, r_shadow, r_isco, obj=obj, bg_col=bg_col)
 
     def begin_output(self) -> None:
         """Share a position snapshot across contacts or views of a settled tick."""
