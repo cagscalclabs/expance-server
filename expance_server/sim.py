@@ -5033,9 +5033,29 @@ class Sim:
 
     def _respawn(self, s: Ship) -> None:
         info, _, station = self.galaxy.nearest_station(s.sx, s.sy)
-        changed = (info.sx, info.sy) != (s.sx, s.sy)
-        s.sx, s.sy = info.sx, info.sy
-        s.pos, facing = self._spawn_point(info, station)
+        npc_dist = math.hypot(info.sx - s.sx, info.sy - s.sy)
+        # also consider the player's own completed starbases as respawn points
+        st_check = self.players.get(s.id)
+        own_stn = None
+        if st_check is not None:
+            now = self.book.now()
+            for stn in self.book.stations.values():
+                if stn.owned_by(st_check.name) and stn.complete(now):
+                    d = math.hypot(stn.sx - s.sx, stn.sy - s.sy)
+                    if own_stn is None or d < own_stn[0]:
+                        own_stn = (d, stn)
+        if own_stn is not None and own_stn[0] < npc_dist:
+            stn = own_stn[1]
+            changed = (stn.sx, stn.sy) != (s.sx, s.sy)
+            s.sx, s.sy = stn.sx, stn.sy
+            # spawn on the +x side of the base (arbitrary, avoids origin math)
+            away: V.Vec = (1.0, 0.0, 0.0)
+            facing = (-1.0, 0.0, 0.0)
+            s.pos = V.add(stn.pos, V.mul(away, SN.STATION_RADIUS + SPAWN_OFFSET))
+        else:
+            changed = (info.sx, info.sy) != (s.sx, s.sy)
+            s.sx, s.sy = info.sx, info.sy
+            s.pos, facing = self._spawn_point(info, station)
         s.ref, s.fall = -2, V.ZERO
         s.frame = V.Frame(facing)
         s.vel = V.ZERO
