@@ -470,12 +470,6 @@ class DrawList:
             if look.gas:
                 self.disc(x, y, r_outer, look.core, ring=True)
             return self.disc(x, y, max(2.0, r_shadow), Color.SPACE)
-        # Ambient glow ring: a dim corona ring outside the rendered sprite,
-        # scaled by luminosity.  Drawn before the sprite so it sits behind it.
-        lum = lum_box[0]
-        if lum > 0.02:
-            glow_r = r_shadow * (2.0 + lum * 20.0)
-            self.disc(x, y, glow_r, look.core, ring=True)
         return self.sprite(pl)
 
 

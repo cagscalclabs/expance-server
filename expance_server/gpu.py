@@ -285,11 +285,13 @@ void main() {
 
     // ── Relativistic Doppler beaming ────────────────────────────────────
     // Keplerian speed at r_emit (Schwarzschild, M=1):  v ≈ √(1/r)/(1−2/r)
-    float v = clamp(sqrt(1.0/r_emit) / max(1.0 - RS/r_emit, 0.05), 0.0, 0.40);
+    // Cap at 0.25 and use exponent 2 so the receding side stays visible:
+    // ratio ≈ (1.25)²/(0.75)² ≈ 2.8:1, matching the observed EHT asymmetry.
+    float v = clamp(sqrt(1.0/r_emit) / max(1.0 - RS/r_emit, 0.05), 0.0, 0.25);
     // Image-plane azimuth approximates disc azimuth at small inclination.
     // Convention: p.x > 0 is the approaching side of the ring.
     float cos_th  = p.x / max(d, 1.0);
-    float doppler = pow(max(0.02, 1.0 + v * cos_th), 3.5);
+    float doppler = pow(max(0.05, 1.0 + v * cos_th), 2.0);
 
     // ── Novikov-Thorne disc emissivity: ε ∝ (1−√(r_isco/r)) / r² ──────
     float nt   = max(0.0, 1.0 - sqrt(RISCO / max(r_emit, RISCO)));
@@ -302,8 +304,9 @@ void main() {
     emit *= (1.0 + ring_boost * 3.0);
 
     // ── Soft synchrotron / corona glow ──────────────────────────────────
+    // Wider sigma and higher weight so the ring blends smoothly outward.
     float b_norm = b / BCRIT;  // 1.0 at shadow edge
-    float glow   = exp(-pow((b_norm - 1.0) / 1.8, 2.0)) * 0.22;
+    float glow   = exp(-pow((b_norm - 1.0) / 2.5, 2.0)) * 0.40;
 
     float bright = emit * 400.0 + glow;
 

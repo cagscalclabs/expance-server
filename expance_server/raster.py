@@ -780,9 +780,9 @@ def blackhole_rgba(cx: float, cy: float, r_outer: float, r_shadow: float, r_isco
                             np.exp(-((r_min - r_outer_M) / (r_outer_M * 0.5)) ** 2), 1.0)
 
         gr      = np.sqrt(np.maximum(0.0, 1.0 - RS / np.maximum(r_emit, RS * 1.001)))
-        v       = np.clip(np.sqrt(1.0 / r_emit) / np.maximum(1.0 - RS / r_emit, 0.05), 0.0, 0.40)
+        v       = np.clip(np.sqrt(1.0 / r_emit) / np.maximum(1.0 - RS / r_emit, 0.05), 0.0, 0.25)
         cos_th  = X / np.maximum(d, 1.0)
-        doppler = np.clip((1.0 + v * cos_th) ** 3.5, 0.02, 20.0)
+        doppler = np.clip((1.0 + v * cos_th) ** 2.0, 0.05, 20.0)
         nt      = np.maximum(0.0, 1.0 - np.sqrt(RISCO / np.maximum(r_emit, RISCO)))
         emit    = nt * gr ** 4 * doppler / r_emit ** 2 * disc_fac
 
@@ -790,7 +790,7 @@ def blackhole_rgba(cx: float, cy: float, r_outer: float, r_shadow: float, r_isco
         emit *= (1.0 + ring_boost * 3.0)
 
         b_norm = b / _B_CRIT
-        glow   = np.exp(-((b_norm - 1.0) / 1.8) ** 2) * 0.22
+        glow   = np.exp(-((b_norm - 1.0) / 2.5) ** 2) * 0.40
         bright = emit * 400.0 + glow
 
         dc  = np.array(disc_col, np.float32)
