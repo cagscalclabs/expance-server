@@ -151,3 +151,68 @@ def test_the_halo_keeps_its_room_among_many_bodies(sim):
         view = sim.view_msg(s.id, 1)
     slot = sim.players[s.id].sprites.by_obj[("halo",)]
     assert any(p.op == P.Op.SPRITE and p.args[0] == slot for p in view.prims)
+
+
+def drop(sim, suns, share, x=15.0):
+    """A ship x horizon radii from a hole of `suns`, falling as from rest far
+    away, with `share` of the sideways motion that just keeps it from being caught."""
+    s = pilot(sim, "ann", WARDEN, sector=AT)
+    s.hull.strain = lambda *a, **k: None                      # (tides aside)
+    info = sim.galaxy.sector(*AT)
+    rs = PH.schwarzschild(suns * PH.M_SUN)
+    b = dataclasses.replace(info.bodies[0], mass=suns * PH.M_SUN, radius=rs)
+    sim.galaxy.replace_sector(*AT, dataclasses.replace(info, bodies=(b,)))
+    side = share * 2.0 * PH.C / x
+    s.pos = V.add(sim.where(*AT)[0], (x * rs, 0.0, 0.0))
+    s.set_speed = 0.0
+    s.vel = s.fall = (-PH.C * math.sqrt(max(0.0, 1 / x - side ** 2 / PH.C ** 2 * (1 - 1 / x))), side, 0.0)
+    return s, rs
+
+
+@pytest.mark.parametrize("suns", [5, 50, 3e3, 1e5])
+@pytest.mark.parametrize("share", [0.0, 0.3, 0.9, 0.97])
+def test_what_comes_too_near_is_caught_whatever_its_drift(sim, suns, share):
+    """(One step a tick jumped over small horizons, and flung ships out of big ones at many times c.)"""
+    s, rs = drop(sim, suns, share)
+    was = math.inf
+    for _ in range(S.ticks(120)):
+        sim.step()
+        if s.destroyed:
+            break
+        if s.inside:
+            d = V.dist(s.pos, sim.where(*AT)[0])
+            assert d < min(rs, was)
+            was = d
+    assert s.claimed and sum("Event horizon crossed" in t for t in texts(sim, s)) == 1
+
+
+@pytest.mark.parametrize("suns", [50, 3e3, 1e5])
+def test_what_passes_by_leaves_no_faster_than_it_came(sim, suns):
+    s, rs = drop(sim, suns, 1.1)
+    for _ in range(S.ticks(120)):
+        sim.step()
+        assert not s.destroyed and not s.inside
+        if V.dist(s.pos, sim.where(*AT)[0]) > 16 * rs:
+            break
+    else:
+        raise AssertionError("never left")
+    assert V.length(s.vel) < PH.C * math.sqrt(1 / 15.0) * 1.02
+
+
+@pytest.mark.parametrize("turn", [30, 60, 120])
+def test_turning_away_at_full_throttle_does_not_get_it_out(sim, turn):
+    """In for 3 s, then round to face away: it used to be thrown clear, 1.7 ls to 23.7 in 5 s."""
+    s = pilot(sim, "ann", WARDEN, sector=AT)
+    s.hull.strain = lambda *a, **k: None
+    put(sim, s, 9.5)
+    for t in range(S.ticks(40)):
+        a = math.radians(min(180.0, max(0.0, t * S.TICK - 3.0) * turn))
+        s.frame = V.Frame((-math.cos(a), math.sin(a), 0.0))
+        s.set_speed = sim.sublight_cap(s)
+        sim.step()
+        if s.destroyed:
+            break
+    assert s.claimed
+    told = texts(sim, s)                                      # (a power failure's alert used to take its place)
+    at = next(i for i, m in enumerate(told) if "Event horizon crossed" in m)
+    assert not any("Power" in m for m in told[at:])

@@ -360,6 +360,9 @@ HALO_ROOM = (1, 6)                 # primitives, bytes: the light's halo (glow.h
 BODY_RESERVE = (2, 2 * (1 + max(P.OP_SIZES[VW.Op.DISC], P.OP_SIZES[VW.Op.SPRITE])))
 MAX_RESERVED_BODIES = 8
 INSIDE_MAX = ticks(7)              # past a horizon, the centre has a ship by then however big the hole
+HOLE_NEAR = 20.0                       # horizon radii: in here relativity adds to a hole's pull (_plunge)
+HOLE_STEP = 0.03                       # ... and a ship moves by at most this share of its distance at a time
+HOLE_CORE = 0.01                       # of a horizon's radius: as good as the centre (1 ms from it)
 CLAIM_TICKS = ticks(4.5)           # ... and its pilot sees red, then nothing, for so long
 CLAIM_RGB = (150, 14, 6)
 SCAN_COOLDOWN = ticks(1.0)
@@ -1585,22 +1588,79 @@ class Sim:
         if info.fields and not s.warp and s.orbit is None and not s.destroyed:
             self._rocks(s, info)
 
+    def _hole_near(self, s: Ship, info: SectorInfo) -> int | None:
+        """The black hole s is so near that one step a tick is too coarse."""
+        where = self.where(s.sx, s.sy)
+        i = min(info.holes, key=lambda i: V.dist(s.pos, where[i]))
+        d = V.dist(s.pos, where[i])
+        near = d < HOLE_NEAR * info.bodies[i].radius or V.length(s.vel) * self.dt > HOLE_STEP * d
+        return i if near else None
+
+    def _plunge(self, s: Ship, i: int, base: V.Vec, fell: V.Vec, hold: float) -> bool:
+        """Move s for one tick close to black hole i, in steps that shorten
+        with its distance. `base` is what the drive has it doing, `fell` how
+        it fell before this tick, `hold` the pull the drive holds (m/s^2).
+        A free fall as general relativity has it (in the pilot's own time):
+        Newton's pull times 1 + 3 (h / cr)^2, h the sideways speed times r,
+        so what comes too near is caught rather than flung out again; and
+        past the horizon only inward, at c sqrt(rs/r - 1) or faster.
+        True once it has reached the centre."""
+        b, w = self.galaxy.sector(s.sx, s.sy).bodies[i], self.where(s.sx, s.sy)[i]
+        rs = b.radius
+        core = min(rs, max(s.radius, 1000.0, HOLE_CORE * rs))
+        g, _ = self.gravity(s)
+        d = V.dist(s.pos, w)
+        # (the other bodies' pull hardly changes within a tick)
+        rest = V.sub(g, V.mul(V.sub(w, s.pos), PH.G * b.mass / max(d, core) ** 3))
+        fall, pos, left = fell, s.pos, self.dt
+        while left > 0.0:
+            r = V.sub(pos, w)
+            d = V.length(r)
+            if d < rs:
+                self._cross_horizon(s)
+            if d <= core:
+                break
+            vel = V.add(base, fall)
+            out = V.mul(r, 1.0 / d)
+            k = PH.G * b.mass / (d * d)
+            if d < HOLE_NEAR * rs:
+                side = V.sub(vel, V.mul(out, V.dot(vel, out)))
+                k *= 1.0 + 3.0 * V.dot(side, side) / PH.C ** 2
+            step = min(left, HOLE_STEP * min(d / max(1.0, V.length(vel)), math.sqrt(d / k)))
+            pull = V.add(rest, V.mul(out, -k))
+            n = V.length(pull)
+            if n > hold:
+                fall = V.add(fall, V.mul(pull, (n - hold) / n * step))
+            if d < rs:
+                least = PH.C * math.sqrt(rs / d - 1.0)
+                slow = V.dot(V.add(base, fall), out) + least
+                if slow > 0.0:
+                    fall = V.sub(fall, V.mul(out, slow))
+            pos = V.add(pos, V.mul(V.add(base, fall), step))
+            left -= step
+        s.fall, s.pos = fall, pos
+        s.vel = V.add(base, fall)
+        return V.dist(pos, w) <= core
+
+    def _cross_horizon(self, s: Ship) -> None:
+        if s.is_player and not s.inside:
+            s.inside = max(1, self.ticks)
+            self.send(s.id, P.Msg(Channel.ALERT, "Event horizon crossed. No way out."))
+
     def _tides(self, s: Ship, info: SectorInfo) -> None:
         """Near a black hole the pull changes so fast along the hull that it
         stretches it apart: past physics.TIDAL_SAFE every section takes
         TIDAL_K structure a second per multiple of it over."""
         where = self.where(s.sx, s.sy)
+        if s.inside and all(V.dist(s.pos, where[i]) >= info.bodies[i].radius for i in info.holes):
+            s.inside = 0                                  # (only by being put elsewhere)
         for i in info.holes:
             d = V.dist(s.pos, where[i])
             if s.is_player and d < info.bodies[i].radius:
-                if not s.inside:
-                    s.inside = max(1, self.ticks)
-                    self.send(s.id, P.Msg(Channel.ALERT, "Event horizon crossed. No way out."))
-                elif self.ticks - s.inside >= INSIDE_MAX:
+                self._cross_horizon(s)
+                if self.ticks - s.inside >= INSIDE_MAX:
                     self._crash(s, i)
                     return
-            elif s.inside:
-                s.inside = 0
             stretch = PH.tidal(info.bodies[i].mass, d, 2.0 * s.radius)
             if stretch <= PH.TIDAL_SAFE:
                 continue
@@ -3676,7 +3736,8 @@ class Sim:
             s.capacitor = min(cap_max, s.capacitor + max(0.0, gen - req[System.LIFE]) * self.dt)
             if s.capacitor >= cap_max * BLACKOUT_RESTART:
                 s.blackout = False
-                self.send(s.id, P.Msg(Channel.SYSTEM, "Power restored."))
+                if not s.inside:                          # (past a horizon it would bury that news)
+                    self.send(s.id, P.Msg(Channel.SYSTEM, "Power restored."))
         elif demand <= gen:
             ratio = 1.0
             s.capacitor = min(cap_max, s.capacitor + (gen - demand) * self.dt)
@@ -3692,8 +3753,8 @@ class Sim:
             s.facets = {}
             for w in s.weapons:
                 w.salvo = 0
-            self.send(s.id, P.Msg(Channel.ALERT, "Power failure: all systems down until the "
-                                                  f"capacitor is back at {BLACKOUT_RESTART:.0%}."))
+            if not s.inside:                              # (one line: the HUD says when it is back)
+                self.send(s.id, P.Msg(Channel.ALERT, "Power failure: all systems down."))
         s.gen, s.gen_full, s.req, s.ratio = gen, full, req, ratio
         if s.gas is not None:
             # what the reactors really made: the load and the capacitor's
@@ -4591,8 +4652,10 @@ class Sim:
         powered = drive > 0 and not s.blackout            # blacked out: it coasts
         full = self._accel(s) * drive if powered else 0.0
         spare = full
-        base = V.sub(s.vel, s.fall)                       # what the drive has it doing
+        fell = s.fall
+        base = V.sub(s.vel, fell)                         # what the drive has it doing
         hit = None
+        hold = 0.0
         g = V.ZERO
         gn = 0.0
         cos_in = 0.0
@@ -4640,8 +4703,13 @@ class Sim:
                     base = out_target if n <= step else V.add(base, V.mul(dv, step / n))
         s.vel = V.add(base, s.fall)
         was = s.pos
-        s.pos = V.add(s.pos, V.mul(s.vel, self.dt))
         info = self.galaxy.sector(s.sx, s.sy)
+        hole = self._hole_near(s, info) if info.holes and not s.warp else None
+        if hole is None:
+            s.pos = V.add(s.pos, V.mul(s.vel, self.dt))
+        elif self._plunge(s, hole, base, fell, hold):
+            self._crash(s, hole)
+            return
         if info.massive:
             if s.warp:                                    # a gravity well collapses the bubble
                 edges = self.warp_edges(s)
