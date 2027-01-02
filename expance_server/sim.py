@@ -1299,6 +1299,15 @@ class Sim:
             r2 = dx * dx + dy * dy + dz * dz
             b = info.bodies[i]
             if r2 <= b.radius * b.radius:
+                if b.kind == BodyKind.BLACK_HOLE:
+                    core_r = min(b.radius, max(getattr(s, "radius", 20.0), 1000.0))
+                    if r2 <= core_r * core_r:
+                        inside = i
+                        continue
+                    r_eff = max(math.sqrt(r2), core_r)
+                    k = PH.G * b.mass / (r_eff ** 3)
+                    ax, ay, az = ax + dx * k, ay + dy * k, az + dz * k
+                    continue
                 inside = i
                 continue
             k = PH.G * b.mass / (r2 * math.sqrt(r2))
@@ -3925,7 +3934,8 @@ class Sim:
         flags = VW.VIEW_THIRD if third else 0
         if s.warp:
             flags |= VW.VIEW_WARP
-        light = GL.glow(self, s, cam)
+        hole = self._hole_view(s)
+        light = GL.glow(self, s, cam, hole=hole)
         if light is not None:
             flags |= P.VIEW_GLOW
             dl.reserve(*HALO_ROOM)
@@ -4052,7 +4062,8 @@ class Sim:
         # 7. motion cue + background
         if s.speed < DUST_MAX_SPEED:
             VW.draw_dust(dl, cam, s.pos)
-        self.starfield.draw(dl, cam, None if light is None else lambda x, y: GL.light_at(light, x, y))
+        self.starfield.draw(dl, cam, None if light is None else lambda x, y: GL.light_at(light, x, y),
+                            hole=hole)
         if light is not None:                    # under all of it
             dl.release(*HALO_ROOM)
             GL.halo(dl, light)
@@ -4062,6 +4073,51 @@ class Sim:
         age = int(round(s.held * 1000.0))
         return P.View(number & 0xFFFF, flags, dl.prims, turn, s.seq & 0xFF,
                       max(0, min(0xFFFF, age)), P.slide_runs(dl.slides) if turn else [], GL.wire(light))
+
+    def _hole_view(self, s: Ship) -> VW.HoleView | None:
+        """Lensing, gravitational shift, and sky-cone collapse near a black hole."""
+        best = None
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                sx, sy = s.sx + dx, s.sy + dy
+                if not self.galaxy.valid(sx, sy):
+                    continue
+                info = self.galaxy.sector(sx, sy)
+                if not info.holes:
+                    continue
+                where = self.where(sx, sy)
+                for i in info.holes:
+                    b = info.bodies[i]
+                    rel = self.rel_to(s, sx, sy, where[i])
+                    d = V.length(rel)
+                    r_disc = PH.disc_radius(b.radius)
+                    r_vis = max(b.radius, r_disc * D.HOLE_SHADOW)
+                    if d >= 3.5 * r_disc:
+                        continue
+                    score = r_vis / max(d, 1.0)
+                    if best is None or score > best[0]:
+                        best = (score, rel, d, b.radius, r_disc, r_vis)
+        if best is None:
+            return None
+        _, rel, d, r_s, r_disc, r_vis = best
+        dir_world = V.norm(rel, (1.0, 0.0, 0.0))
+        if d > r_vis:
+            theta_shadow = math.asin(min(1.0, r_vis / d))
+            theta_e = min(0.55, 1.18 * theta_shadow)
+            near_frac = max(0.0, min(1.0, (2.5 * r_disc - d) / max(2.5 * r_disc - r_vis, 1.0)))
+            z_shift = 0.55 * (near_frac ** 1.2)
+            beta = 0.25 * max(0.0, (2.0 * r_vis - d) / max(r_vis, 1.0)) ** 1.5
+        else:
+            theta_e = 0.0
+            if d > r_s:
+                in_frac = (r_vis - d) / max(r_vis - r_s, 1.0)
+                beta = 0.25 + 0.65 * (in_frac ** 0.55)
+                z_shift = 0.55 + 0.35 * (in_frac ** 0.6)
+            else:
+                h_frac = 1.0 - d / max(r_s, 1.0)
+                beta = 0.90 + 0.08 * h_frac
+                z_shift = 0.90 + 0.10 * h_frac
+        return VW.HoleView(dir_world, theta_e, beta, z_shift)
 
     def _draw_body(self, dl: VW.DrawList, cam: VW.Camera, s: Ship, viewer: PlayerState | None,
                    info: SectorInfo, i: int, b: SBody, r: V.Vec, lit: bool = False) -> None:
@@ -4115,7 +4171,10 @@ class Sim:
                 dl.disc(p[0], p[1], max(4.0, rad), Color.DKPURPLE, ring=True)
         elif b.kind == BodyKind.BLACK_HOLE:
             # its shadow and what falls into it, bent round it by its pull
-            kind, disc = D.hole_kind(b.look), VW.FOCAL * PH.disc_radius(b.radius) / c[2]
+            disc_m = PH.disc_radius(b.radius)
+            if V.length(r) <= max(b.radius, disc_m * D.HOLE_SHADOW):
+                return                           # already inside the visual shadow/horizon
+            kind, disc = D.hole_kind(b.look), VW.FOCAL * disc_m / c[2]
             if disc < 3.0:
                 if kind.gas:                     # (bare and this far off: nothing to see)
                     dl.disc(p[0], p[1], 1, kind.core)
@@ -4360,7 +4419,8 @@ class Sim:
             vt = self._target_speed(s) * min(1.0, s.ratio)
         target = V.mul(s.frame.fwd, vt)
         powered = drive > 0 and not s.blackout            # blacked out: it coasts
-        spare = self._accel(s) * drive if powered else 0.0
+        full = self._accel(s) * drive if powered else 0.0
+        spare = full
         base = V.sub(s.vel, s.fall)                       # what the drive has it doing
         hit = None
         if s.warp:
@@ -4386,8 +4446,10 @@ class Sim:
                 spare -= back / self.dt
         dv = V.sub(target, base)
         n = V.length(dv)
-        step = (spare + SPEED_K * n) * self.dt if powered else 0.0
-        base = target if n <= step else V.add(base, V.mul(dv, step / n))
+        if powered and spare > 0.0:
+            assist = SPEED_K * n * (spare / full)
+            step = (spare + assist) * self.dt
+            base = target if n <= step else V.add(base, V.mul(dv, step / n))
         s.vel = V.add(base, s.fall)
         was = s.pos
         s.pos = V.add(s.pos, V.mul(s.vel, self.dt))
@@ -4402,7 +4464,10 @@ class Sim:
                     # already too deep: the drive was hit, or the body came to the ship
                     self._well_drop(s, s.pos, (0.0, i), V.dist(s.pos, self.body_pos(info, i)) + 1.0)
             else:                                         # into a planet or a star?
-                cut = self._first_sphere(s.sx, s.sy, was, s.pos, info.radii)
+                radii = (tuple(min(b.radius, max(s.radius, 1000.0)) if b.kind == BodyKind.BLACK_HOLE
+                               else b.radius for b in info.bodies)
+                         if info.holes else info.radii)
+                cut = self._first_sphere(s.sx, s.sy, was, s.pos, radii)
                 if cut is not None:
                     hit = cut[1]
         if hit is not None and not s.destroyed:

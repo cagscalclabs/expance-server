@@ -22,6 +22,7 @@ from __future__ import annotations
 import math
 import random
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -900,6 +901,32 @@ _STATION_W = V.cross(_STATION_N, _STATION_U)
 STAR_LOST = {Color.WHITE: 150.0, Color.GREY: 80.0, Color.DIM: 32.0}   # background light that hides one
 
 
+@dataclass(frozen=True)
+class HoleView:
+    """Black-hole lensing, redshift/blueshift, and horizon sky collapse for one frame."""
+    dir_world: V.Vec   # unit vector from viewer toward the black hole center
+    theta_e: float     # Einstein angular radius (rad) outside the visual shadow
+    beta: float        # relativistic sky-collapse parameter (0..0.98)
+    z_shift: float     # gravitational color shift strength (0..1)
+
+
+def _shift_star_color(col: int, shift: float) -> int | None:
+    """Gravitational blueshift (shift > 0) or redshift (shift < 0) of a star."""
+    if shift > 0.15:
+        if col == Color.DIM:
+            return Color.BLUE if shift > 0.55 else Color.GREY
+        if col == Color.GREY:
+            return Color.CYAN if shift > 0.6 else Color.LTBLUE
+        return Color.WHITE if shift > 0.65 else Color.CYAN
+    if shift < -0.15:
+        if col == Color.DIM:
+            return None if shift < -0.6 else Color.DKRED
+        if col == Color.GREY:
+            return Color.DKRED if shift < -0.6 else Color.RED
+        return Color.DKRED if shift < -0.75 else Color.RED if shift < -0.45 else Color.ORANGE
+    return col
+
+
 class Starfield:
     """Fixed background stars (directions only) for one sector."""
 
@@ -916,12 +943,40 @@ class Starfield:
             self.stars.append(((r * math.cos(a), r * math.sin(a), z), col, size))
         self.dirs = np.array([d for d, _, _ in self.stars], np.float64)
 
-    def draw(self, dl: DrawList, cam: Camera, light=None) -> None:
+    def draw(self, dl: DrawList, cam: Camera, light=None, hole: HoleView | None = None) -> None:
         """`light`: (x, y) -> how bright the background is there (glow.light_at):
         the stars dimmer than that are lost in it."""
         # directions are unit vectors: push them out to "infinity" so the
         # near-plane test does not cull them; all stars projected at once
-        c = (self.dirs @ cam.matrix().T) * STAR_DISTANCE
+        u = self.dirs @ cam.matrix().T
+        shifts = None
+        if hole is not None:
+            u_bh = np.asarray(cam.dir_to_cam(hole.dir_world), np.float64)
+            u_out = -u_bh
+            cos_out = np.clip(u @ u_out, -1.0, 1.0)
+            if hole.z_shift > 0.0:
+                shifts = (hole.z_shift * cos_out).tolist()
+            if hole.theta_e > 0.0:
+                u_b = np.clip(-cos_out, -1.0, 1.0)
+                beta_ang = np.arccos(u_b)
+                theta = 0.5 * (beta_ang + np.sqrt(beta_ang * beta_ang + 4.0 * hole.theta_e * hole.theta_e))
+                perp = u - u_b[:, None] * u_bh
+                pnorm = np.linalg.norm(perp, axis=1, keepdims=True)
+                ok_p = pnorm[:, 0] > 1e-6
+                u_lens = np.cos(theta)[:, None] * u_bh + np.sin(theta)[:, None] * (
+                    perp / np.maximum(pnorm, 1e-6))
+                u = np.where(ok_p[:, None], u_lens, u)
+            if hole.beta > 0.0:
+                cos_p = np.clip(u @ u_out, -1.0, 1.0)
+                cos_new = np.clip((cos_p + hole.beta) / (1.0 + hole.beta * cos_p), -1.0, 1.0)
+                sin_new = np.sqrt(np.maximum(0.0, 1.0 - cos_new * cos_new))
+                perp = u - cos_p[:, None] * u_out
+                pnorm = np.linalg.norm(perp, axis=1, keepdims=True)
+                ok_p = pnorm[:, 0] > 1e-6
+                u_ab = cos_new[:, None] * u_out + sin_new[:, None] * (
+                    perp / np.maximum(pnorm, 1e-6))
+                u = np.where(ok_p[:, None], u_ab, u)
+        c = u * STAR_DISTANCE
         z = c[:, 2]
         with np.errstate(divide="ignore", invalid="ignore"):
             x = CX + FOCAL * c[:, 0] / z
@@ -930,11 +985,34 @@ class Starfield:
         idx = np.flatnonzero(ok).tolist()
         xs, ys = x[idx].tolist(), y[idx].tolist()
         for i, sx, sy in zip(idx, xs, ys):
-            _, col, size = self.stars[i]
-            if light is not None and light(sx, sy) > STAR_LOST[col]:
+            _, orig_col, size = self.stars[i]
+            if (hole is None or hole.beta <= 0.25) and light is not None and light(sx, sy) > STAR_LOST[orig_col]:
+                continue
+            col = _shift_star_color(orig_col, shifts[i]) if shifts is not None else orig_col
+            if col is None:
                 continue
             if not dl.dot(sx, sy, col, size) and dl.full:
                 break
+        if hole is not None and hole.beta > 0.25:
+            # Horizon / photon-sphere rim enclosing the compressed sky window
+            ref = (0.0, 1.0, 0.0) if abs(u_out[1]) < 0.9 else (1.0, 0.0, 0.0)
+            e1 = V.norm(V.cross(tuple(u_out), ref))
+            e2 = V.cross(tuple(u_out), e1)
+            sin_r = math.sqrt(max(0.0, 1.0 - hole.beta * hole.beta))
+            ring_col = Color.ORANGE if hole.beta >= 0.7 else Color.RED
+            for k in range(32):
+                a = k * (math.tau / 32.0)
+                ca, sa = math.cos(a), math.sin(a)
+                pt = (hole.beta * float(u_out[0]) + sin_r * (ca * e1[0] + sa * e2[0]),
+                      hole.beta * float(u_out[1]) + sin_r * (ca * e1[1] + sa * e2[1]),
+                      hole.beta * float(u_out[2]) + sin_r * (ca * e1[2] + sa * e2[2]))
+                if pt[2] <= 1e-4:
+                    continue
+                rx = CX + FOCAL * pt[0] / pt[2]
+                ry = CY - FOCAL * pt[1] / pt[2]
+                if 0 <= rx < P.VIEW_W and 0 <= ry < P.VIEW_H:
+                    if not dl.dot(rx, ry, ring_col, 1) and dl.full:
+                        break
 
 
 def _hash3(i: int, j: int, k: int) -> int:

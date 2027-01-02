@@ -170,14 +170,59 @@ def core(level: float, rgb, ambient) -> tuple[int, int, int]:
     return tuple(max(a, int(k * v)) for a, v in zip(ambient, _deep(rgb, CORE_DEEP)))
 
 
-def glow(sim: Sim, s: Ship, cam: VW.Camera) -> P.Glow | None:
+def _shift_rgb(rgb: tuple[int, int, int], shift: float) -> tuple[int, int, int]:
+    """Shift an ambient/core colour toward blueshift (shift > 0) or redshift (shift < 0)."""
+    r, g, b = rgb
+    if shift > 0.0:
+        t = min(1.0, shift)
+        lum = max(r, g, b, 1) / 255.0
+        target = (90.0 * lum + 20.0, 175.0 * lum + 35.0, 255.0 * lum + 40.0)
+        return (int(round(min(255, r * (1.0 - t) + target[0] * t))),
+                int(round(min(255, g * (1.0 - t) + target[1] * t))),
+                int(round(min(255, b * (1.0 - t) + target[2] * t))))
+    t = min(1.0, -shift)
+    return (int(round(min(255, r * (1.0 + 0.35 * t) + 30 * t))),
+            int(round(g * (1.0 - 0.75 * t))),
+            int(round(b * (1.0 - 0.90 * t))))
+
+
+def glow(sim: Sim, s: Ship, cam: VW.Camera, hole: VW.HoleView | None = None) -> P.Glow | None:
     """The light where s is, as `cam` sees it; None: dark."""
     got = tint(_sector_lights(sim, s), cam.f.fwd)
+    ambient = got[0] if got is not None else DARK
+    best = got[1] if got is not None else None
+    if hole is not None:
+        facing_in = V.dot(cam.f.fwd, hole.dir_world)
+        # Inside the visual shadow/horizon: outer space fades to pitch-black DARK,
+        # while looking away reveals a filled (r0=0) blueshifted sky-window disc.
+        if hole.beta > 0.25:
+            in_t = min(1.0, (hole.beta - 0.25) / 0.73)
+            fade = max(0.0, 1.0 - in_t * 1.4)
+            ambient = tuple(int(round(DARK[k] + (ambient[k] - DARK[k]) * fade)) for k in range(3))
+            u_out = (-hole.dir_world[0], -hole.dir_world[1], -hole.dir_world[2])
+            c_out = cam.dir_to_cam(u_out)
+            if c_out[2] > 0.05:
+                px_out = VW.CX + VW.FOCAL * c_out[0] / c_out[2]
+                py_out = VW.CY - VW.FOCAL * c_out[1] / c_out[2]
+                cone_r = VW.FOCAL * math.sqrt(max(0.0, 1.0 - hole.beta * hole.beta)) / max(0.2, hole.beta)
+                r = max(16, min(P.GLOW_R_MAX // 2, int(cone_r * 1.15 + 8) // 8 * 8))
+                x, y = int(round(px_out)), int(round(py_out))
+                if -r < x < P.VIEW_W + r and -r < y < P.VIEW_H + r:
+                    win_core = (min(255, int(65 + 110 * in_t)),
+                                min(255, int(130 + 95 * in_t)),
+                                min(255, int(210 + 45 * in_t)))
+                    return P.Glow(x, y, 0, r, win_core, DARK)
+            return P.Glow(0, 0, 0, 0, ambient, ambient)
+        if hole.z_shift > 0.0 and abs(facing_in) > 0.1:
+            ambient = _shift_rgb(ambient, -hole.z_shift * facing_in * 0.9)
     if got is None:
         return None
-    ambient, best = got
     if best is not None:
         level, rgb, radius, rel, _ = best
+        if hole is not None and hole.z_shift > 0.0:
+            facing_in = V.dot(cam.f.fwd, hole.dir_world)
+            if abs(facing_in) > 0.1:
+                rgb = _shift_rgb(tuple(int(round(c)) for c in rgb), -hole.z_shift * facing_in * 0.9)
         c = cam.to_cam(rel)
         p = VW.project(c)
         if p is not None:

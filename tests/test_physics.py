@@ -788,3 +788,73 @@ def test_a_course_set_at_the_rim_leads_back_in(design, at, fwd):
     assert s.course is not None and s.warp
     assert V.dist(s.pos, sim.body_pos(info, i)) < far - 30 * LS
     assert not any("Galactic rim" in t for t in texts(sim.drain(pid)))
+
+
+def test_max_set_speed_cannot_overpower_gravity():
+    """Turning away and setting max sublight speed cannot beat a pull past drive tolerance."""
+    g, at = black_hole_sector()
+    sim = S.Sim(g, seed=1)
+    clear_vex(sim)
+    pid, s = pilot(sim, WARDEN)
+    s.sx, s.sy = at
+    start = 6.0 * LS
+    place(s, (start, 0.0, 0.0), fwd=(1.0, 0.0, 0.0))           # facing away from the hole
+    s.set_speed = sim.sublight_cap(s)
+    run(sim, ticks(3))
+    assert not s.destroyed
+    assert V.length(s.pos) < start
+    assert V.dot(s.vel, (1.0, 0.0, 0.0)) < 0.0
+
+
+def test_falling_past_supermassive_horizon_takes_mass_fall_time():
+    """Crossing a supermassive event horizon falls under g - hold down to the core."""
+    from expance_server.galaxy import SINGULAR, SBody, SectorInfo
+    m = 100_000 * PH.M_SUN
+    rs = PH.schwarzschild(m)
+    hole = SBody(BodyKind.BLACK_HOLE, (0.0, 0.0, 0.0), rs, mass=m, look="hole 00")
+    g = Galaxy(7470)
+    sx, sy = 128, 129
+    orig = g.sector(sx, sy)
+    info = SectorInfo(sx, sy, orig.seed16, (hole,), (), SINGULAR)
+    g.sector = lambda x, y, _o=g.sector, _i=info: _i if (x, y) == (sx, sy) else _o(x, y)
+    sim = S.Sim(g, seed=1)
+    clear_vex(sim)
+    pid, s = pilot(sim, WARDEN)
+    s.sx, s.sy = sx, sy
+    place(s, (0.95 * rs, 0.0, 0.0), fwd=(1.0, 0.0, 0.0))
+    sim.step()
+    assert not s.destroyed                                     # survived crossing inside Rs
+    assert 0.0 < V.length(s.pos) < 0.95 * rs
+    for _ in range(ticks(5)):
+        sim.step()
+        if s.destroyed:
+            break
+    assert s.destroyed and ("fell into" in s.hull.cause or "tides" in s.hull.cause)
+
+
+def test_black_hole_view_lensing_and_horizon_window():
+    """Facing away inside a black hole compresses stars into a blueshifted sky window."""
+    from expance_server import defaults as D
+    g, at = black_hole_sector()
+    sim = S.Sim(g, seed=1)
+    clear_vex(sim)
+    pid, s = pilot(sim, WARDEN)
+    s.sx, s.sy = at
+    s.third_person = False
+    info = g.sector(*at)
+    b = info.bodies[info.holes[0]]
+    r_vis = PH.disc_radius(b.radius) * D.HOLE_SHADOW
+
+    # Facing away inside the visual shadow: blueshifted stars + horizon rim
+    place(s, (0.3 * r_vis, 0.0, 0.0), fwd=(1.0, 0.0, 0.0))
+    v_out = sim.view_msg(pid, 1)
+    cols_out = [p.args[0] for p in v_out.prims if p.op == P.Op.DOT]
+    assert len(P.encode(v_out)) - 2 <= P.MAX_FRAME
+    assert any(c in (P.Color.CYAN, P.Color.LTBLUE, P.Color.BLUE) for c in cols_out)
+    assert v_out.glow is not None and v_out.glow.r0 == 0 and v_out.glow.ambient == (0, 0, 10)
+
+    # Facing inward inside the visual shadow: dark void, no exterior disc, redshifted rim
+    place(s, (0.3 * r_vis, 0.0, 0.0), fwd=(-1.0, 0.0, 0.0))
+    v_in = sim.view_msg(pid, 2)
+    cols_in = [p.args[0] for p in v_in.prims if p.op == P.Op.DOT]
+    assert not any(c in (P.Color.CYAN, P.Color.LTBLUE) for c in cols_in)
