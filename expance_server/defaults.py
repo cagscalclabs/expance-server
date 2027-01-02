@@ -404,6 +404,29 @@ def hole(look: str = "") -> FlatLook:
     return FlatLook(f"hole:{look}", np.clip(col / np.maximum(np.where(shadow, 1.0, alpha), 0.05)[..., None], 0, 255), alpha)
 
 
+_reddened: dict[tuple[str, int], object] = {}
+
+
+def reddened(look, shift: float):
+    """A look (SphereLook, FlatLook) whose light climbs out of a black hole's pull,
+    or falls in after the ship: redder and dimmer, in quarters of `shift` (-1..0)."""
+    step = min(4, round(-4 * shift))
+    if look is None or step <= 0:
+        return look
+    key = (look.name, step)
+    if key not in _reddened:
+        if len(_reddened) >= 32:
+            _reddened.clear()
+        k = min(1.0, step / 3)               # (whatever its own colour: blue light ends up red too)
+        field = "tex" if isinstance(look, SphereLook) else "rgb"
+        col = getattr(look, field)
+        ember = col.mean(-1, keepdims=True) * np.array((1.25, 0.30, 0.18), np.float32)
+        red = np.clip(col * (1 - k) + ember * k, 0, 255) * (1 - 0.3 * k)
+        _reddened[key] = dataclasses.replace(look, name=f"{look.name}:red{step}",
+                                             **{field: red.astype(col.dtype)})
+    return _reddened[key]
+
+
 def star_kind(look: str) -> StarKind:
     return STARS.get(look) or STARS["yellow"]
 

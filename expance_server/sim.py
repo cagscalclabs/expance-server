@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from . import blackhole as BH
 from . import clock as CK
 from . import defaults as D
 from . import drill as DR
@@ -358,6 +359,9 @@ HALO_ROOM = (1, 6)                 # primitives, bytes: the light's halo (glow.h
 # (primitives, bytes) held per round body: a disc + its ring, or a texture
 BODY_RESERVE = (2, 2 * (1 + max(P.OP_SIZES[VW.Op.DISC], P.OP_SIZES[VW.Op.SPRITE])))
 MAX_RESERVED_BODIES = 8
+INSIDE_MAX = ticks(7)              # past a horizon, the centre has a ship by then however big the hole
+CLAIM_TICKS = ticks(4.5)           # ... and its pilot sees red, then nothing, for so long
+CLAIM_RGB = (150, 14, 6)
 SCAN_COOLDOWN = ticks(1.0)
 MISSION_RETRY_TICKS = ticks(5.0)
 PRACTICE_CLEAR = 3_000.0          # m clear of the station's ring before a practice drone launches
@@ -566,6 +570,8 @@ class Ship:
     collide: bool = False           # on course into a body, too fast to stop (STATUS COLLIDE)
     c_warned: int = -10_000         # tick of its last collision warning
     tide_warned: int = -10_000      # tick of its last warning of tides
+    inside: int = 0                 # the tick it crossed a black hole's horizon (0: it has not)
+    claimed: bool = False           # a black hole's centre has it (until it respawns)
     heat_felt: dict[str, int] = field(default_factory=dict)     # by cause: tick it last heated it (Sim.warn_heat)
     heat_src: str = ""              # the star heating its hull lately, and when
     heat_at: int = -10_000
@@ -1585,12 +1591,22 @@ class Sim:
         TIDAL_K structure a second per multiple of it over."""
         where = self.where(s.sx, s.sy)
         for i in info.holes:
-            stretch = PH.tidal(info.bodies[i].mass, V.dist(s.pos, where[i]), 2.0 * s.radius)
+            d = V.dist(s.pos, where[i])
+            if s.is_player and d < info.bodies[i].radius:
+                if not s.inside:
+                    s.inside = max(1, self.ticks)
+                    self.send(s.id, P.Msg(Channel.ALERT, "Event horizon crossed. No way out."))
+                elif self.ticks - s.inside >= INSIDE_MAX:
+                    self._crash(s, i)
+                    return
+            elif s.inside:
+                s.inside = 0
+            stretch = PH.tidal(info.bodies[i].mass, d, 2.0 * s.radius)
             if stretch <= PH.TIDAL_SAFE:
                 continue
             rep = s.hull.strain(TIDAL_K * (stretch / PH.TIDAL_SAFE - 1.0) * self.dt)
             name = body_name(info, i)
-            if s.is_player and self.ticks - s.tide_warned >= TIDE_WARN_GAP:
+            if s.is_player and not s.inside and self.ticks - s.tide_warned >= TIDE_WARN_GAP:
                 s.tide_warned = self.ticks
                 self.send(s.id, P.Msg(Channel.ALERT, f"Tidal stress: {name} is tearing "
                                                      f"at the hull. Pull away."))
@@ -1694,7 +1710,7 @@ class Sim:
         """At GRAV_WARN of its tolerance a pilot is told (ALERT), and again
         every GRAV_WARN_S while it lasts; once under GRAV_REARM it resets."""
         share = self.grav_share(s)
-        if share < GRAV_REARM:
+        if share < GRAV_REARM or s.inside:
             s.g_alarm = False
             return
         if share < GRAV_WARN or (s.g_alarm and
@@ -1742,7 +1758,7 @@ class Sim:
         again every COLLIDE_WARN_S while it lasts. Not on an autopilot course
         to a place or an intercept: that slows down near surfaces itself."""
         c = s.course
-        hit = None if (s.warp or s.docked is not None or s.orbit is not None or s.destroyed
+        hit = None if (s.warp or s.docked is not None or s.orbit is not None or s.destroyed or s.inside
                        or (c is not None and not c.follow and not c.manual)) \
             else self.collision_ahead(s, info)
         v = s.speed
@@ -1784,7 +1800,10 @@ class Sim:
             if b.kind == BodyKind.STAR else (f"fell into {name}" if b.kind == BodyKind.BLACK_HOLE
                                              else f"crashed into {name}")
         s.hull.dead = True
+        s.claimed = s.is_player and b.kind == BodyKind.BLACK_HOLE
         self._destroy(s, 0)
+        if s.claimed and s.destroyed_ticks:
+            s.destroyed_ticks = CLAIM_TICKS
 
     # ------------------------------------------------------------ spawning
     def _make_ship(self, sid: int, kind: int, name: str, sx: int, sy: int, pos: V.Vec,
@@ -3890,7 +3909,8 @@ class Sim:
             GA.status(s), self.lock_max(s) if s.multi else 0,
             tuple(t.id for t in self.locks(s) if t.id != s.target and self._in_sight(s, t))[:P.MAX_EXTRA],
             int((P.Orders.SHIELDS_FACE if s.shield_face else 0)
-                | (P.Orders.POINT_DEFENSE if s.point_defense else 0)))
+                | (P.Orders.POINT_DEFENSE if s.point_defense else 0)
+                | (P.Orders.CLAIMED if s.destroyed and s.claimed else 0)))
 
     @staticmethod
     def _shield_sections(s: Ship) -> tuple[int, ...]:
@@ -4058,6 +4078,8 @@ class Sim:
             dl = VW.DrawList(viewer.sprites, viewer.palette)
         else:
             dl = VW.DrawList()
+        if s.claimed and s.destroyed_ticks and not s.watch:
+            return self._claimed_view(s, number)
         third = s.third_person or s.watch != 0
         cam = VW.Camera.for_ship(V.ZERO, s.frame, third, s.radius) if not s.watch else \
             VW.Camera.behind(s.frame, DR.WATCH_BACK, DR.WATCH_UP, V.mul(s.frame.up, DR.WATCH_AIM))
@@ -4110,8 +4132,13 @@ class Sim:
                     if (dx or dy) and b.kind not in (BodyKind.STAR, BodyKind.NEBULA,
                                                      BodyKind.BLACK_HOLE):
                         continue             # only big things show across sectors
-                    r = self.rel_to(s, sx, sy, where[i])
-                    bodies.append((V.length(r) - b.radius, info, i, b, r))
+                    r, shift = self.rel_to(s, sx, sy, where[i]), 0.0
+                    near = V.length(r) - b.radius
+                    if hole is not None and hole.at != (sx, sy, i):
+                        r, shift = hole.bend(r)
+                    elif hole is not None and hole.fills:
+                        near = -math.inf         # over all that is behind it
+                    bodies.append((near, info, i, b, r, shift))
         bodies.sort(key=lambda x: x[0])
         nround = min(MAX_RESERVED_BODIES, sum(1 for x in bodies if x[3].kind in ROUND_BODIES))
         dl.reserve(BODY_RESERVE[0] * nround, BODY_RESERVE[1] * nround)
@@ -4173,10 +4200,11 @@ class Sim:
         dl.meshes = None
         # 5. static bodies of this sector and its neighbours, nearest first;
         # each sun/planet/nebula gets back the room held for it above
-        for _, info, i, b, r in bodies:
-            if b.kind in ROUND_BODIES:
+        for _, info, i, b, r, shift in bodies:
+            if b.kind in ROUND_BODIES and nround > 0:
+                nround -= 1                      # (no more than was held, or the halo loses its room)
                 dl.release(*BODY_RESERVE)
-            self._draw_body(dl, cam, s, viewer, info, i, b, r, light is not None)
+            self._draw_body(dl, cam, s, viewer, info, i, b, r, light is not None, hole, shift)
         # 6. weapons fire: explosions, bolts, rockets, layered above the ships but
         # rendered last, so ships, stations and planets get the sprite budget first
         with dl.inserting_at(fire_at):
@@ -4218,7 +4246,7 @@ class Sim:
                       max(0, min(0xFFFF, age)), P.slide_runs(dl.slides) if turn else [], GL.wire(light))
 
     def _hole_view(self, s: Ship) -> VW.HoleView | None:
-        """Lensing, gravitational shift, and sky-cone collapse near a black hole."""
+        """The black hole near by that bends most of the sky, if one does."""
         best = None
         for dy in (-1, 0, 1):
             for dx in (-1, 0, 1):
@@ -4239,31 +4267,25 @@ class Sim:
                         continue
                     score = r_vis / max(d, 1.0)
                     if best is None or score > best[0]:
-                        best = (score, rel, d, b.radius, r_disc, r_vis)
+                        best = (score, rel, d, b.radius, r_vis, (sx, sy, i))
         if best is None:
             return None
-        _, rel, d, r_s, r_disc, r_vis = best
-        dir_world = V.norm(rel, (1.0, 0.0, 0.0))
-        if d > r_vis:
-            theta_shadow = math.asin(min(1.0, r_vis / d))
-            theta_e = min(0.55, 1.18 * theta_shadow)
-            near_frac = max(0.0, min(1.0, (2.5 * r_disc - d) / max(2.5 * r_disc - r_vis, 1.0)))
-            z_shift = 0.55 * (near_frac ** 1.2)
-            beta = 0.25 * max(0.0, (2.0 * r_vis - d) / max(r_vis, 1.0)) ** 1.5
-        else:
-            theta_e = 0.0
-            if d > r_s:
-                in_frac = (r_vis - d) / max(r_vis - r_s, 1.0)
-                beta = 0.25 + 0.65 * (in_frac ** 0.55)
-                z_shift = 0.55 + 0.35 * (in_frac ** 0.6)
-            else:
-                h_frac = 1.0 - d / max(r_s, 1.0)
-                beta = 0.90 + 0.08 * h_frac
-                z_shift = 0.90 + 0.10 * h_frac
-        return VW.HoleView(dir_world, theta_e, beta, z_shift)
+        _, rel, d, r_s, r_vis, at = best
+        return VW.HoleView(V.norm(rel, (1.0, 0.0, 0.0)), BH.shown_half_angle(d, r_s, r_vis),
+                           BH.river(d / r_s), d, at)
+
+    def _claimed_view(self, s: Ship, number: int) -> P.View:
+        """What a pilot sees whom the centre of a black hole has: red, then nothing."""
+        t = (CLAIM_TICKS - s.destroyed_ticks) / CLAIM_TICKS
+        k = max(0.0, min(1.0, t / 0.12) if t < 0.2 else 1.0 - (t - 0.2) / 0.4)
+        rgb = tuple(int(dark + (red - dark) * k) for dark, red in zip(GL.DARK if k else (0, 0, 0), CLAIM_RGB))
+        return P.View(number & 0xFFFF, P.VIEW_GLOW, [], 0, s.seq & 0xFF,
+                      max(0, min(0xFFFF, int(round(s.held * 1000.0)))), [], P.Glow(0, 0, 0, 0, rgb, rgb))
 
     def _draw_body(self, dl: VW.DrawList, cam: VW.Camera, s: Ship, viewer: PlayerState | None,
-                   info: SectorInfo, i: int, b: SBody, r: V.Vec, lit: bool = False) -> None:
+                   info: SectorInfo, i: int, b: SBody, r: V.Vec, lit: bool = False,
+                   hole: VW.HoleView | None = None, shift: float = 0.0) -> None:
+        """`hole`: what bends the light here; `shift`: what it does to this body's (HoleView.bend)."""
         seed = GL.body_seed(info, i)
         obj = ("body", info.sx, info.sy, i)
         # scenery is always the stock art: players customise only their ship
@@ -4281,6 +4303,10 @@ class Sim:
                 if pp:
                     dl.dot(pp[0], pp[1], Color.GREY, 1)
             return
+        if b.kind == BodyKind.BLACK_HOLE and hole is not None and hole.fills and dl.sprites is not None \
+                and hole.at == (info.sx, info.sy, i):
+            dl.hole_sky(D.hole_kind(b.look), cam, hole, obj)
+            return
         c = cam.to_cam(r)
         p = VW.project(c)
         if p is None:
@@ -4289,11 +4315,12 @@ class Sim:
         if b.kind == BodyKind.STAR:
             kind, here = D.star_kind(b.look), (info.sx, info.sy) == (s.sx, s.sy)
             if dl.sprites is not None and rad >= 1.5:
-                dl.sphere((D.bare_star if lit and here else D.star)(seed, b.look), p[0], p[1], max(3.0, rad), cam, None,
+                dl.sphere(D.reddened((D.bare_star if lit and here else D.star)(seed, b.look), shift), p[0], p[1], max(3.0, rad), cam, None,
                           obj=obj, fallback=kind.core)
             elif here:
-                dl.disc(p[0], p[1], max(3.0, rad), kind.core)
-                dl.disc(p[0], p[1], max(5.0, rad * 1.25), kind.ring, ring=True)
+                red = Color.DKRED if shift < -0.6 else Color.RED if shift < -0.3 else None
+                dl.disc(p[0], p[1], max(3.0, rad), red or kind.core)
+                dl.disc(p[0], p[1], max(5.0, rad * 1.25), red or kind.ring, ring=True)
             else:                                # another sector's: a bright star, no sun
                 dl.disc(p[0], p[1], 1, kind.core)
         elif b.kind == BodyKind.PLANET:
@@ -4302,23 +4329,21 @@ class Sim:
                 sun = info.suns[i] if info.suns[i] >= 0 else None
                 where = self.where(info.sx, info.sy)
                 light = V.norm(V.sub(where[sun], where[i])) if sun is not None else None
-                dl.sphere(D.planet(seed, b.look, info.bodies[sun].look if sun is not None else ""), p[0], p[1], rad, cam, light, obj=obj, fallback=col)
+                dl.sphere(D.reddened(D.planet(seed, b.look, info.bodies[sun].look if sun is not None else ""), shift), p[0], p[1], rad, cam, light, obj=obj, fallback=col)
             else:
                 dl.disc(p[0], p[1], max(2.0, rad), col)
                 dl.disc(p[0], p[1], max(3.0, rad + 1), Color.LTBLUE, ring=True)
         elif b.kind == BodyKind.NEBULA:
-            look = D.nebula(seed) if dl.sprites is not None else None
+            look = D.reddened(D.nebula(seed), shift) if dl.sprites is not None else None
             if look is not None:
                 dl.texture(look, p[0], p[1], max(4.0, rad), obj=obj, fallback=Color.DKPURPLE)
             else:
                 dl.disc(p[0], p[1], max(4.0, rad), Color.DKPURPLE, ring=True)
         elif b.kind == BodyKind.BLACK_HOLE:
             # its shadow and what falls into it, bent round it by its pull
-            disc_m = PH.disc_radius(b.radius)
-            if V.length(r) <= max(b.radius, disc_m * D.HOLE_SHADOW):
-                return                           # already inside the visual shadow/horizon
+            drawn = PH.disc_radius(b.radius) * D.HOLE_SHADOW
             kind = D.hole_kind(b.look)
-            disc = VW.FOCAL * disc_m / c[2]
+            disc = VW.FOCAL * math.tan(BH.shown_half_angle(V.length(r), b.radius, max(b.radius, drawn))) / D.HOLE_SHADOW
             if disc < 3.0:
                 if kind.gas:                     # (bare and this far off: nothing to see)
                     dl.disc(p[0], p[1], 1, kind.core)
@@ -5080,6 +5105,7 @@ class Sim:
         for w in s.weapons:
             w.cooldown = 0
         self.activate_around(s.sx, s.sy)
+        s.inside, s.claimed = 0, False
         self._cargo_changed(s)
         self.spars.respawned(s)                  # (after a spar: the ship it was)
         self.send(s.id, P.Event(EventKind.RESPAWN, 0, 0))
@@ -6258,9 +6284,10 @@ class Sim:
         by = self.ships.get(killer)
         if by is not None and by.ally:       # an ally's kills are its pilot's
             killer = by.ally
-        self._effect(target.sx, target.sy, target.pos, FX.DEATH,
-                     target.radius * DEATH_SCALE, vel=target.seen_vel, victim=target.id, by=killer,
-                     wake=target.wake)
+        if not target.claimed:               # (nothing gets out of a black hole, not even that)
+            self._effect(target.sx, target.sy, target.pos, FX.DEATH,
+                         target.radius * DEATH_SCALE, vel=target.seen_vel, victim=target.id, by=killer,
+                         wake=target.wake)
         self.broadcast_near(target, P.Event(EventKind.DESTROYED, target.id, killer & 0xFFFF))
         if target.kind == STARBASE:
             SN.destroyed(self, target, killer)

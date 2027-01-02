@@ -26,6 +26,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from . import blackhole as BH
 from . import defaults as DF
 from . import fx as FX
 from . import protocol as P
@@ -461,6 +462,21 @@ class DrawList:
             return self.disc(x, y, max(2.0, r * DF.HOLE_SHADOW), Color.SPACE)
         return self.sprite(pl)
 
+    def hole_sky(self, look: DF.HoleKind, cam: "Camera", hole: "HoleView", obj) -> bool:
+        """A black hole that fills the view, or much of it: what is black of it
+        hides all behind it. Turning redraws it, in steps of a degree or two."""
+        toward, tk = _quant_dir(cam.dir_to_cam(hole.dir_world), 32)
+        above = -hole.dir_world[2]
+        axis, ak = _quant_dir(cam.dir_to_cam((0.0, 0.0, 1.0 if above >= 0 else -1.0)), 12)
+        tilt = max(HOLE_TILT_MIN, HOLE_TILT_STEP * round(math.degrees(math.asin(min(1.0, abs(above))))
+                                                         / HOLE_TILT_STEP))
+        half = math.radians(1.5 * round(math.degrees(hole.half) / 1.5))
+        v = min(3.5, 0.1 * round(hole.speed * 10))
+        return self.sprite(self.place(
+            obj, ("hole sky", look, tk, ak if look.gas else 0, tilt if look.gas else 0, half, v), (0, 0),
+            lambda: R.hole_sky_rgba(toward, axis, FOCAL, half, v, math.radians(tilt), look.gas, look.rgb,
+                                    P.VIEW_W, P.VIEW_H)))
+
 
 def _whole(ax: int, ay: int, r: int) -> bool:
     """Is the square of half-size r on (ax, ay) entirely on the view? (If
@@ -497,6 +513,7 @@ def _quant_basis(cam: "Camera", steps: int = 16) -> tuple[np.ndarray, tuple]:
 
 BILLBOARD_PX = 112        # flat pictures: larger ones are drawn at half/quarter res
 HOLE_PX, HOLE_PX_OPEN = 220, 130   # the same for black holes: seen near its edge the disc leaves most of it empty
+HOLE_FILLS = math.radians(17.5)   # a hole wider than this (each way) is drawn by the pixel
 HOLE_TILT_MIN, HOLE_TILT_STEP, HOLE_ROLL_STEP = 8, 8, 10   # deg (edge on, the disc would be a line)
 SPHERE_PX = 96            # larger spheres are rendered at half/quarter res (cheaper to send and to blit)
 
@@ -935,11 +952,32 @@ STAR_LOST = {Color.WHITE: 150.0, Color.GREY: 80.0, Color.DIM: 32.0}   # backgrou
 
 @dataclass(frozen=True)
 class HoleView:
-    """Black-hole lensing, redshift/blueshift, and horizon sky collapse for one frame."""
+    """How a black hole near by bends and colours what a ship sees (blackhole.py)."""
     dir_world: V.Vec   # unit vector from viewer toward the black hole center
-    theta_e: float     # Einstein angular radius (rad) outside the visual shadow
-    beta: float        # relativistic sky-collapse parameter (0..0.98)
-    z_shift: float     # gravitational color shift strength (0..1)
+    half: float        # rad: half the angle it fills
+    speed: float       # c: how fast space falls in here (1 at the horizon)
+    dist: float        # m to its centre
+    at: tuple          # (sx, sy, body) of it
+
+    @property
+    def fills(self) -> bool:
+        """So near that it is drawn by the pixel, not as a sprite that moves."""
+        return self.half > HOLE_FILLS
+
+    def bend(self, r: V.Vec) -> tuple[V.Vec, float]:
+        """(where a body at r is seen, its light's shift: _shift_star_color's)."""
+        d = V.length(r)
+        c = max(-1.0, min(1.0, V.dot(r, self.dir_world) / max(d, 1.0)))
+        if d < self.dist and c > 0.0:                    # on this side of it
+            return r, 0.0
+        perp = V.norm(V.sub(r, V.mul(self.dir_world, c * d)), V.cross(self.dir_world, (0.36, 0.48, 0.8)))
+        a = float(BH.bend(math.acos(c), self.half, self.speed))
+        way = V.add(V.mul(self.dir_world, math.cos(a)), V.mul(V.norm(perp), math.sin(a)))
+        return V.mul(way, d), float(self.shifts(a))
+
+    def shifts(self, angle):
+        """-1 (deep red) .. 1 (blue) of light from `angle` off its centre."""
+        return np.clip(0.5 * np.log2(BH.shift(angle, self.speed)), -1.0, 1.0)
 
 
 def _shift_star_color(col: int, shift: float) -> int | None:
@@ -983,31 +1021,13 @@ class Starfield:
         u = self.dirs @ cam.matrix().T
         shifts = None
         if hole is not None:
-            u_bh = np.asarray(cam.dir_to_cam(hole.dir_world), np.float64)
-            u_out = -u_bh
-            cos_out = np.clip(u @ u_out, -1.0, 1.0)
-            if hole.z_shift > 0.0:
-                shifts = (hole.z_shift * cos_out).tolist()
-            if hole.theta_e > 0.0:
-                u_b = np.clip(-cos_out, -1.0, 1.0)
-                beta_ang = np.arccos(u_b)
-                theta = 0.5 * (beta_ang + np.sqrt(beta_ang * beta_ang + 4.0 * hole.theta_e * hole.theta_e))
-                perp = u - u_b[:, None] * u_bh
-                pnorm = np.linalg.norm(perp, axis=1, keepdims=True)
-                ok_p = pnorm[:, 0] > 1e-6
-                u_lens = np.cos(theta)[:, None] * u_bh + np.sin(theta)[:, None] * (
-                    perp / np.maximum(pnorm, 1e-6))
-                u = np.where(ok_p[:, None], u_lens, u)
-            if hole.beta > 0.0:
-                cos_p = np.clip(u @ u_out, -1.0, 1.0)
-                cos_new = np.clip((cos_p + hole.beta) / (1.0 + hole.beta * cos_p), -1.0, 1.0)
-                sin_new = np.sqrt(np.maximum(0.0, 1.0 - cos_new * cos_new))
-                perp = u - cos_p[:, None] * u_out
-                pnorm = np.linalg.norm(perp, axis=1, keepdims=True)
-                ok_p = pnorm[:, 0] > 1e-6
-                u_ab = cos_new[:, None] * u_out + sin_new[:, None] * (
-                    perp / np.maximum(pnorm, 1e-6))
-                u = np.where(ok_p[:, None], u_ab, u)
+            toward = np.asarray(cam.dir_to_cam(hole.dir_world), np.float64)
+            cos_in = np.clip(u @ toward, -1.0, 1.0)
+            angle = BH.bend(np.arccos(cos_in), hole.half, hole.speed)
+            perp = u - cos_in[:, None] * toward
+            perp /= np.maximum(np.linalg.norm(perp, axis=1, keepdims=True), 1e-6)
+            u = np.cos(angle)[:, None] * toward + np.sin(angle)[:, None] * perp
+            shifts = hole.shifts(angle).tolist()
         c = u * STAR_DISTANCE
         z = c[:, 2]
         with np.errstate(divide="ignore", invalid="ignore"):
@@ -1018,33 +1038,13 @@ class Starfield:
         xs, ys = x[idx].tolist(), y[idx].tolist()
         for i, sx, sy in zip(idx, xs, ys):
             _, orig_col, size = self.stars[i]
-            if (hole is None or hole.beta <= 0.25) and light is not None and light(sx, sy) > STAR_LOST[orig_col]:
+            if light is not None and light(sx, sy) > STAR_LOST[orig_col]:
                 continue
             col = _shift_star_color(orig_col, shifts[i]) if shifts is not None else orig_col
             if col is None:
                 continue
             if not dl.dot(sx, sy, col, size) and dl.full:
                 break
-        if hole is not None and hole.beta > 0.25:
-            # Horizon / photon-sphere rim enclosing the compressed sky window
-            ref = (0.0, 1.0, 0.0) if abs(u_out[1]) < 0.9 else (1.0, 0.0, 0.0)
-            e1 = V.norm(V.cross(tuple(u_out), ref))
-            e2 = V.cross(tuple(u_out), e1)
-            sin_r = math.sqrt(max(0.0, 1.0 - hole.beta * hole.beta))
-            ring_col = Color.ORANGE if hole.beta >= 0.7 else Color.RED
-            for k in range(32):
-                a = k * (math.tau / 32.0)
-                ca, sa = math.cos(a), math.sin(a)
-                pt = (hole.beta * float(u_out[0]) + sin_r * (ca * e1[0] + sa * e2[0]),
-                      hole.beta * float(u_out[1]) + sin_r * (ca * e1[1] + sa * e2[1]),
-                      hole.beta * float(u_out[2]) + sin_r * (ca * e1[2] + sa * e2[2]))
-                if pt[2] <= 1e-4:
-                    continue
-                rx = CX + FOCAL * pt[0] / pt[2]
-                ry = CY - FOCAL * pt[1] / pt[2]
-                if 0 <= rx < P.VIEW_W and 0 <= ry < P.VIEW_H:
-                    if not dl.dot(rx, ry, ring_col, 1) and dl.full:
-                        break
 
 
 def _hash3(i: int, j: int, k: int) -> int:

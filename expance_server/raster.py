@@ -749,6 +749,32 @@ def blackhole_rgba(cx: float, cy: float, r: float, shadow: float, tilt: float, r
     return RGBA(out, shown.astype(np.float32), int(cx) - n * s // 2, int(cy) - n * s // 2, k)
 
 
+def hole_sky_rgba(toward: np.ndarray, axis: np.ndarray, focal: float, half: float, v: float, tilt: float,
+                  gas: float, rgb, view_w: int, view_h: int) -> RGBA:
+    """A black hole from so near that it fills the view: every pixel by the way it
+    looks (blackhole.sky). toward: to the hole's centre, axis: its disc's, camera space."""
+    k, f = 2, 2
+    s = 1 << k
+    w, h = view_w // s, view_h // s
+    x = ((np.arange(w * f) + 0.5) * s / f - view_w / 2) / focal
+    y = (view_h / 2 - (np.arange(h * f) + 0.5) * s / f) / focal
+    X, Y = np.meshgrid(x, y)
+    way = np.stack([X, Y, np.ones_like(X)], -1)
+    way /= np.linalg.norm(way, axis=-1, keepdims=True)
+    c = np.clip(way @ toward, -1.0, 1.0)
+    round_ = way - c[..., None] * toward
+    round_ /= np.maximum(np.linalg.norm(round_, axis=-1, keepdims=True), 1e-6)
+    far = axis - (axis @ toward) * toward
+    far /= max(float(np.linalg.norm(far)), 1e-6)
+    side = np.cross(far, toward)                     # (left-handed: x right, y up, z ahead)
+    rgbs, a = BH.sky(np.arccos(c), round_ @ side, round_ @ far, half, v, tilt, gas, rgb)
+    a = a.reshape(h, f, w, f)
+    out = (a[..., None] * rgbs.reshape(h, f, w, f, 3)).mean((1, 3))
+    a = a.mean((1, 3))
+    shown = a > np.tile(BH.BAYER, (h // 4 + 1, w // 4 + 1))[:h, :w]
+    return RGBA(out / np.maximum(a, 1e-3)[..., None], shown.astype(np.float32), 0, 0, k)
+
+
 def billboard_rgba(tex_rgb: np.ndarray, tex_alpha: np.ndarray, cx: float, cy: float,
                    radius: float, view_w: int, view_h: int, target: int = 128) -> RGBA | None:
     """A flat picture scaled (bilinear) to a 2r x 2r square on (cx, cy)."""

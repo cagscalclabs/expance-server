@@ -254,6 +254,7 @@ class Orders(IntFlag):
     NONE = 0
     SHIELDS_FACE = 0x01  # shields kept toward the locked ships (ACTION 19), not shared equally
     POINT_DEFENSE = 0x02
+    CLAIMED = 0x80       # not an order: with DESTROYED, a black hole's centre has the ship (1.42)
 
 
 HULL_ERR = 255           # CONTACTS `hull`, STATUS `target_hull`: the reading fails (1.26)

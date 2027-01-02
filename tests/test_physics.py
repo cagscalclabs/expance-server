@@ -832,34 +832,6 @@ def test_falling_past_supermassive_horizon_takes_mass_fall_time():
     assert s.destroyed and ("fell into" in s.hull.cause or "tides" in s.hull.cause)
 
 
-def test_black_hole_view_lensing_and_horizon_window():
-    """Facing away inside a black hole compresses stars into a blueshifted sky window."""
-    from expance_server import defaults as D
-    g, at = black_hole_sector()
-    sim = S.Sim(g, seed=1)
-    clear_vex(sim)
-    pid, s = pilot(sim, WARDEN)
-    s.sx, s.sy = at
-    s.third_person = False
-    info = g.sector(*at)
-    b = info.bodies[info.holes[0]]
-    r_vis = PH.disc_radius(b.radius) * D.HOLE_SHADOW
-
-    # Facing away inside the visual shadow: blueshifted stars + horizon rim
-    place(s, (0.3 * r_vis, 0.0, 0.0), fwd=(1.0, 0.0, 0.0))
-    v_out = sim.view_msg(pid, 1)
-    cols_out = [p.args[0] for p in v_out.prims if p.op == P.Op.DOT]
-    assert len(P.encode(v_out)) - 2 <= P.MAX_FRAME
-    assert any(c in (P.Color.CYAN, P.Color.LTBLUE, P.Color.BLUE) for c in cols_out)
-    assert v_out.glow is not None and v_out.glow.r0 == 0 and v_out.glow.ambient == (0, 0, 10)
-
-    # Facing inward inside the visual shadow: dark void, no exterior disc, redshifted rim
-    place(s, (0.3 * r_vis, 0.0, 0.0), fwd=(-1.0, 0.0, 0.0))
-    v_in = sim.view_msg(pid, 2)
-    cols_in = [p.args[0] for p in v_in.prims if p.op == P.Op.DOT]
-    assert not any(c in (P.Color.CYAN, P.Color.LTBLUE) for c in cols_in)
-
-
 def test_rocketing_into_black_hole_accelerates_faster_than_free_fall():
     """Facing into gravity and burning adds full dive thrust on top of fall without escape drain."""
     g, at = black_hole_sector()

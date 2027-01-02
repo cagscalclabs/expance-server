@@ -55,7 +55,7 @@ here and lands in both repos together.
 | 1.39 | Point defense: ACTION 20 |
 | 1.40 | CONTACTS kinds 9 (ally) and 10 (a pilot who attacked you); kind 1 is any other pilot. CHAT flag 0x04: a note, "KAI signed in". Panel 7: ALPHA sends cargo to a pilot (a page), in place of the trade |
 | 1.41 | STATUS weapon states 4 (switched off by the pilot) and 5 (scrambled); 2 is now only a weapon knocked out. STATUS `orders` at its end. Palette entries 47, 103, 159 and 215 are the client's. PARTS up to 48 parts; parts 41 Large hold, 42 Freight hold and 43 Bulk hold |
-| 1.42 | Two endgame alloys: neutronium (`alloy` 4, item 20) and voidsteel (`alloy` 5, item 21), plus item 19 (exotic particle, harvested in void dark-energy clouds); SYSTEMS `plates` carries all six alloys (`steel..voidsteel`) |
+| 1.42 | Two endgame alloys: neutronium (`alloy` 4, item 20) and voidsteel (`alloy` 5, item 21), plus item 19 (exotic particle, harvested in void dark-energy clouds); SYSTEMS `plates` carries all six alloys (`steel..voidsteel`). STATUS `orders` 0x80: a black hole has the ship |
 
 ## Transport
 
@@ -646,7 +646,8 @@ u8    gas           // (1.26) 0..100 % of the reactor tank, + 0x80 while collect
 u8    multi         // (1.32) multi-target on: ships it can lock at once; 0 = off
 2 × u16 extra       // (1.32) ids of the ships locked besides target_id, 0 = none
 u8    orders        // (1.41) 0x01 the shields keep their charge toward the locked ships
-                    // (ACTION 19; else shared equally), 0x02 point defense on
+                    // (ACTION 19; else shared equally), 0x02 point defense on, 0x80 with STATUS 0x80 (destroyed): a
+                    // black hole's centre has the ship (1.42)
 ```
 
 **Shield sections** (1.24). Each section with a working emitter is a facet,
