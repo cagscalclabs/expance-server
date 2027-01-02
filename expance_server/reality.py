@@ -25,7 +25,7 @@ log = logging.getLogger("expance.reality")
 
 ARCHIVE = "realities"
 PILOTS, END = "designs.json", "endgame.json"
-GONE = ("world.json", "stations.json", "shared.json")     # these start afresh
+GONE = ("world.json", "stations.json", "shared.json", "supernovae.json")     # these start afresh
 BORN_TEXT = ("The white hole has overwritten reality. The solar system is all there is, and nobody remembers "
              "how it ended. Welcome, pilots. Again.")
 

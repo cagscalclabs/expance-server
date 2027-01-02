@@ -1516,6 +1516,13 @@ def step(sim, ship) -> None:
         d = sim.dist(ship, o)
         if best is None or d < best[0]:
             best = (d, o)
+    if not st.faction and st.opened:
+        for o in sim.novae.fragments_in_sector(ship.sx, ship.sy):
+            if not o.in_space:
+                continue
+            d = sim.dist(ship, o)
+            if (best is None or d < best[0]) and any(sim.bearing(ship, o)):
+                best = (d, o)
     if best is None:
         ship.target = 0
         return

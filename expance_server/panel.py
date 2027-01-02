@@ -595,11 +595,34 @@ def _rows_pda(sim, st) -> list[Row]:
     return rows or [Row(DIM, "Nothing yet.", (), "Some planet missions pay in intel. Look|for Intel instead of the credits.")]
 
 
+def _rows_supernovae(sim) -> list[Row]:
+    """Active late-stage stars and incoming supernova fragments (supernova.py)."""
+    from . import supernova as SNV
+    nv = sim.novae
+    now = nv.clock()
+    frags = nv.active_fragments()
+    stars = nv.active_stars()
+    if not frags and not stars:
+        return []
+    rows = [Row(HEAD, "Supernova alerts")]
+    for f in frags:
+        mat = SNV.MATERIALS[f["material"]]
+        hp_pct = max(1, int(round(100.0 * f["hp"] / max(1.0, f["max_hp"]))))
+        eta = SNV.format_eta(f["impact_at"] - now)
+        rows.append(Row(WARN, f"{f['target_name'][:16]}|{hp_pct}%|{eta}", ("frag", f["id"]),
+                        f"Sec {f['tx']},{f['ty']} {mat.name} {f['pool']:,}cr|{mat.hint}"))
+    for r in stars:
+        eta = SNV.format_eta(r["explode_at"] - now)
+        rows.append(Row(WARN, f"{r['name'][:16]}|{r['sx']},{r['sy']}|{eta}", ("star", r["sx"], r["sy"]),
+                        f"Sector {r['sx']},{r['sy']} unstable star.|[enter] sets a course."))
+    return rows
+
+
 def _rows_missions(sim, pid: int, s) -> list[Row]:
     from .sim import body_name, patrol_pay
     st = sim.players[pid]
     er = sim.errands
-    rows = [*_rows_invasion(sim), Row(HEAD, "Patrol, from the Waypoint")]
+    rows = [*_rows_invasion(sim), *_rows_supernovae(sim), Row(HEAD, "Patrol, from the Waypoint")]
     m = st.mission
     if m is None:
         rows.append(Row(DIM, "New orders soon.", ()))
@@ -687,6 +710,14 @@ def _act_missions(sim, pid: int, ui: UiState, row: Row, key: int) -> str:
         return sim.errands.course(pid) if st.errand is not None else ""
     if what == "raid":
         return "Course set." if sim.set_course(pid, row.act[1], row.act[2], 0xFF) else "!Course refused."
+    if what == "star":
+        return "Course set." if sim.set_course(pid, row.act[1], row.act[2], 0xFF) else "!Course refused."
+    if what == "frag":
+        sh = sim.novae.fragment_ship(row.act[1])
+        if sh is None or sh.destroyed:
+            return "!Fragment gone."
+        sim.seek(s, sh, 2000.0)
+        return "Course set: intercepting fragment."
     if what == "goto":
         return "Course set." if sim.set_course(pid, s.sx, s.sy, row.act[1]) else "!Course refused."
     if what == "patrol" and st.mission is not None:

@@ -99,7 +99,8 @@ def test_another_design_or_a_wreck_starts_fresh_at_home(world):
     {"sector": [999, 999]}, {"pos": [float("nan"), 0, 0]}, {"pos": [1e30, 0, 0]},
     {"sections": [[1, 1]]}, {"keel": -5}, {"keel": "x"}, {"modules": [[0, 0, "x"]]},
     {"fwd": [0, 0, 0]}, {"shield": True}, {"vel": "junk"}, {"fall": [float("nan"), 0, 0]},
-    {"vel": [1e30, 0, 0]}, {"set_speed": -5},
+    {"vel": [1e30, 0, 0]}, {"set_speed": -5}, {"combat_mode": 99}, {"levels": ["bad"]},
+    {"warp_set": float("nan")}, {"third_person": "yes"},
 ])
 def test_a_bad_record_is_ignored_or_clamped(world, bad):
     pid, s = pilot(world)
@@ -297,3 +298,49 @@ def test_momentum_is_kept_across_sign_off_and_on(world):
     assert s2.vel == pytest.approx(keep_vel)
     assert s2.fall == pytest.approx(keep_fall)
     assert s2.set_speed == pytest.approx(keep_set)
+
+
+def test_user_controls_and_settings_are_kept_across_sign_off_and_on(world):
+    from expance_server.tech import StatId
+    from tests.test_sim import WARDEN
+    import dataclasses
+    # Build a valid Corvette with upgraded Targeting sensor (multi-target), 2 shield sections, warp, and cloak
+    design = dataclasses.replace(WARDEN, slots=(
+        (PartId.LASER, PartId.ROCKET_POD, PartId.CLOAK),
+        (PartId.FUSION_DRIVE, PartId.WARP_DRIVE, PartId.RADIATOR),
+        (PartId.SHIELD, PartId.SENSOR),
+        (PartId.SHIELD, PartId.SENSOR),
+        (PartId.BRIDGE, PartId.RCS),
+        (PartId.FUSION_REACTOR, PartId.CAPACITOR),
+    )).with_level(2, 1, StatId.TARGETING, 1)
+    pid, s = pilot(world, design=design)
+    undock(world, pid, s)
+    s.combat_mode = S.ATK_EZ80
+    s.multi = True
+    s.shield_face = True
+    s.point_defense = True
+    s.third_person = False
+    s.weapon_sel = 1
+    s.warp_set = 1.5
+    s.levels = [10, 8, 6, 9, 5, 7, 10]
+    s.cloak_on = True
+    s.cloaked = True
+    state = world.ship_state(pid)
+
+    pid2, s2 = relaunch(world, pid, design, state)
+    assert s2.combat_mode == S.ATK_EZ80
+    assert s2.multi is True
+    assert s2.shield_face is True
+    assert s2.point_defense is True
+    assert s2.third_person is False
+    assert s2.weapon_sel == 1
+    assert s2.warp_set == pytest.approx(1.5)
+    assert s2.levels == [10, 8, 6, 9, 5, 7, 10]
+    assert s2.cloak_on is True and s2.cloaked is True
+
+    # Switching to a different ship design still preserves applicable pilot preferences
+    _, s3 = relaunch(world, pid2, PATROL, state)
+    assert s3.combat_mode == S.ATK_EZ80
+    assert s3.third_person is False
+    assert s3.levels == [10, 8, 6, 9, 5, 7, 10]
+    assert s3.multi is False               # PATROL only has 1 sensor -> safely gated off

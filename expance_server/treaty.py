@@ -140,9 +140,13 @@ class Treaties:
 
     # ---- who fights whom
     def calm(self, p: Ship, where: str) -> bool:
-        """Do those of this sector leave p alone (a treaty, or talks about one)?"""
-        return bool(where) and (where in p.peace or where == p.truce
-                                or where == land_key(p.sx, p.sy) and self._meet(p))
+        """Do those of this sector leave p alone (a treaty, talks, or supernova defense)?"""
+        return bool(where) and (
+            where in p.peace or where == p.truce
+            or (where == land_key(p.sx, p.sy)
+                and (self._meet(p) or self.sim.novae.threatens_sector(p.sx, p.sy)))
+            or self.sim.novae.has_truce(p.name, where)
+        )
 
     def fight(self, a: Ship, b: Ship) -> bool | None:
         """May a fire at b, with an ally or a treaty in it? None: neither is."""

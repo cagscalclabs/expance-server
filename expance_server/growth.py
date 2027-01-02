@@ -56,18 +56,23 @@ class World:
         self.schedule, self.clock = schedule, clock
         self.rings, self.born, self.asked = 0, clock(), 0
         self.seeds: list[int] = []
+        self.opened_at: list[float] = []
         self.odd_from = 1              # the first ring that has odd stars (galaxy.ODD_STARS)
         self.magnetar_from = 1         # ... and a magnetar
         self.singular_from = 1         # ... and a black hole of its own (galaxy.SINGULAR)
         self.systems_from = 1          # ... and star systems as nature has them (systems.py)
+        self.supernova_from = 1        # ... and late-stage stars (supernova.py)
         self._load()
         had = self.rings
         while self.rings < MAX_RINGS and (self._due() or self.asked > self.rings):
             self.rings += 1
+            self.opened_at.append(self.clock())
             log.info("ring %d opened: the map is %s sectors", self.rings, size(self.rings))
         self.opened = self.rings > had          # at this start
         while len(self.seeds) < self.rings:
             self.seeds.append(secrets.randbits(32))
+        while len(self.opened_at) < self.rings:
+            self.opened_at.append(self.born)
         self.asked = self.rings
         self._save()
 
@@ -81,18 +86,24 @@ class World:
         self.born = float(d.get("born", self.born))
         self.asked = min(MAX_RINGS, int(d.get("asked", 0)))
         self.seeds = [int(x) for x in d.get("seeds", ())][:self.rings]
+        raw_open = d.get("opened_at")
+        self.opened_at = ([float(x) for x in raw_open][:self.rings]
+                          if isinstance(raw_open, list) else [self.born] * self.rings)
         self.odd_from = int(d.get("odd_from", self.rings + 1))
         self.magnetar_from = int(d.get("magnetar_from", self.rings + 1))
         self.singular_from = int(d.get("singular_from", self.rings + 1))
         self.systems_from = int(d.get("systems_from", self.rings + 1))
+        self.supernova_from = int(d.get("supernova_from", self.rings + 1))
 
     def _save(self) -> None:
         if self.path is not None:
             _write(self.path, json.dumps({"v": 1, "born": self.born, "rings": self.rings,
-                                          "seeds": self.seeds, "asked": self.asked,
+                                          "seeds": self.seeds, "opened_at": self.opened_at,
+                                          "asked": self.asked,
                                           "odd_from": self.odd_from, "magnetar_from": self.magnetar_from,
                                           "singular_from": self.singular_from,
-                                          "systems_from": self.systems_from}), ".world-")
+                                          "systems_from": self.systems_from,
+                                          "supernova_from": self.supernova_from}), ".world-")
 
     def age_at(self, ring: int) -> float:
         """The map's age in days when the schedule opens this ring."""

@@ -35,6 +35,7 @@ from .render_pool import RenderPool, WorldConfig
 from .sprites import SpriteCache
 from .store import PilotStore, SharedBook, account_key
 from . import stations as SN
+from . import supernova as SNV
 from . import yard as YD
 from .stations import StationBook
 
@@ -1045,14 +1046,16 @@ class GameServer:
                              self.growth.rings, tuple(self.growth.seeds), self.endgame.final(),
                              self.endgame.phase == EG.WON, self.growth.odd_from,
                              self.growth.magnetar_from, self.growth.singular_from,
-                             self.growth.systems_from)
+                             self.growth.systems_from, self.growth.supernova_from,
+                             tuple(self.growth.opened_at))
         self.news = News(f"{data_dir}/news.json" if data_dir else None)
         self.policy = AssetPolicy(f"{data_dir}/asset_policy.json" if data_dir else None)
         self.stations = StationBook(f"{data_dir}/stations.json" if data_dir else None)
+        self.novae = SNV.Supernovae(f"{data_dir}/supernovae.json" if data_dir else None)
         self.sim = Sim(self.galaxy, training_drones=training_drones, seed=seed,
                        policy=self.policy, stock_only=stock_only, stations=self.stations,
                        shared=SharedBook(f"{data_dir}/shared.json" if data_dir else None),
-                       news=self.news, endgame=self.endgame)
+                       news=self.news, endgame=self.endgame, novae=self.novae)
         if self.growth.opened and self.galaxy.single:
             self.news.post("Command has enough information to approximate the farther reaches: "
                            f"the {size(self.growth.rings)} map is now available.", "map")

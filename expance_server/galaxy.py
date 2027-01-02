@@ -42,8 +42,10 @@ VOID = "void"                      # SectorInfo.env: void space (void.py), one s
 RELIC = "relic"                    # ... the Relic's: one sector of ring MAX_RINGS
 MAGNETAR = "magnetar"              # ... a magnetar's (magnetar.py): one sector in each ring
 SINGULAR = "singularity"           # ... a black hole's (singularity.py): one sector in each ring
+UNSTABLE = "unstable"              # ... a late-stage star about to go supernova (supernova.py)
 SHIFTED = "shifted"                # ... a Time-shifter base's: BASES sectors of FINAL_RING
 EMPTY, CLOUD, WAYPOINT = "empty", "cloud", "waypoint"   # (ring_plan)
+SUPERNOVA_PERCENT = 25             # chance a newly opened ring contains a late-stage star
 EMPTY_PERCENT = 40                 # of a ring's sectors that are neither void nor a Waypoint's
 CLOUD_PERCENT = 33                 # ... and of those with nothing in them, a lone gas cloud after all
 BLOCK = 4                          # every 4x4 block of sectors has >= 1 station
@@ -779,13 +781,15 @@ def ring_cells(ring: int) -> list[tuple[int, int]]:
 
 
 @functools.lru_cache(maxsize=64)
-def ring_plan(seed: int, ring: int, magnetar: bool = True, singular: bool = True) -> dict[tuple[int, int], str]:
+def ring_plan(seed: int, ring: int, magnetar: bool = True, singular: bool = True,
+              supernova: bool = False) -> dict[tuple[int, int], str]:
     """What each sector of a ring is: WAYPOINT in one of every four in a row
     (so there is always one near), VOID in one, nothing in
     EMPTY_PERCENT of the rest (EMPTY, or CLOUD: a gas cloud and no more), and "" (whatever is generated) in the others.
     The last ring that grows has the RELIC too, and with `magnetar` one of the
-    others is a MAGNETAR, with `singular` one more SINGULAR (their own rolls: the rest stays). FINAL_RING has no Waypoint and
-    no void: BASES sectors SHIFTED, one in each stretch of it."""
+    others is a MAGNETAR, with `singular` one more SINGULAR, and with `supernova`
+    a SUPERNOVA_PERCENT chance of one UNSTABLE late-stage star (their own rolls: the rest stays).
+    FINAL_RING has no Waypoint and no void: BASES sectors SHIFTED, one in each stretch of it."""
     rng, cells = Rng(mix32(seed, ring, 0x9147)), ring_cells(ring)
     if ring == FINAL_RING:
         n = len(cells) // BASES
@@ -807,7 +811,31 @@ def ring_plan(seed: int, ring: int, magnetar: bool = True, singular: bool = True
     if singular:
         free = [c for c in rest if plan[c] not in (RELIC, MAGNETAR)]
         plan[free[Rng(mix32(seed, ring, 0x51A6)).next() % len(free)]] = SINGULAR
+    if supernova:
+        srng = Rng(mix32(seed, ring, 0x50FA))
+        if srng.chance(SUPERNOVA_PERCENT):
+            free = [c for c in rest if plan[c] not in (RELIC, MAGNETAR, SINGULAR)]
+            if free:
+                plan[free[srng.next() % len(free)]] = UNSTABLE
     return plan
+
+
+def unstable_sector(seed: int, ring: int) -> tuple[int, int] | None:
+    """The late-stage star sector of this ring, if rolled, else None."""
+    return next((c for c, kind in ring_plan(seed, ring, supernova=True).items() if kind == UNSTABLE), None)
+
+
+def unstable_spec(seed: int, sx: int, sy: int) -> tuple[str, str, str, str]:
+    """(progenitor_kind, star_look, star_name, outcome) for an UNSTABLE sector."""
+    rng = Rng(mix32(seed, sx, sy, 0x50F1))
+    roll = rng.randint(1, 100)
+    if roll <= 50:
+        outcome = "pulsar" if rng.chance(60) else "magnetar"
+        return "red_supergiant", "red giant", "Red supergiant", outcome
+    if roll <= 80:
+        return "blue_supergiant", "blue giant", "Blue supergiant", "black_hole"
+    outcome = "type_ia" if rng.chance(50) else "classical_nova"
+    return "nova_binary", "white dwarf", "Nova binary", outcome
 
 
 def relic_sector(seed: int) -> tuple[int, int]:
@@ -836,15 +864,18 @@ def void_sector(seed: int, ring: int) -> tuple[int, int]:
 
 
 def generate_outer(seed: int, sx: int, sy: int, dt: float = 0.0, odd: bool = True,
-                   magnetar: bool = True, singular: bool = True, systems: bool = True) -> SectorInfo:
+                   magnetar: bool = True, singular: bool = True, systems: bool = True,
+                   supernova: bool = False) -> SectorInfo:
     """A sector beyond the solar system, of a ring with this seed: as
-    ring_plan has it. `odd`: generate_sector; `magnetar`, `singular`: ring_plan. `systems`:
+    ring_plan has it. `odd`: generate_sector; `magnetar`, `singular`, `supernova`: ring_plan. `systems`:
     star systems as nature has them (systems.py), else generate_sector's, without its Vex."""
-    kind = ring_plan(seed, ring_of(sx, sy), magnetar, singular)[(sx, sy)]
+    kind = ring_plan(seed, ring_of(sx, sy), magnetar, singular, supernova)[(sx, sy)]
     if kind == VOID:
         return generate_void(seed, sx, sy)
     if kind == RELIC:
         return generate_relic(seed, sx, sy, dt)
+    if kind == UNSTABLE:
+        return generate_unstable(seed, sx, sy, dt)
     if kind in (MAGNETAR, SINGULAR) and systems:
         from .systems import generate_core
         return generate_core(seed, sx, sy, dt, kind)
@@ -950,6 +981,80 @@ def feeding(hole: SBody, gas: int, heat: int) -> SBody:
     return dataclasses.replace(hole, look=hole_look(gas, heat), lum=lum)
 
 
+def generate_unstable(seed: int, sx: int, sy: int, dt: float = 0.0) -> SectorInfo:
+    """A dying late-stage star (supergiant or nova binary) shedding gas, with
+    outer worlds waiting for the blast."""
+    rng = Rng(mix32(seed, sx, sy, 0x50FA))
+    _, look, name, _ = unstable_spec(seed, sx, sy)
+    odd = ODD_STARS[look]
+    r = rng.randint(*odd.size) * 1000.0
+    star = _lit(SBody(BodyKind.STAR, (0.0, 0.0, 0.0), r, None, name, look))
+    min_ls = max(400.0, PH.hot_radius(star.lum) * HEAT_CLEAR / LS + 150.0)
+    a = rng.unit() * math.tau
+    bodies: list[SBody] = [star]
+    cur = min_ls
+    for k in range(rng.randint(2, 4)):
+        cur += rng.randint(250, 900)
+        p_look = "ember" if k == 0 else ("barren" if k == 1 else "desert")
+        bodies.append(dataclasses.replace(_planet(rng, cur, a + 2.1 * k + rng.unit(),
+                                                  rng.randint(2500, 14000)), look=p_look))
+    bodies.append(SBody(BodyKind.ASTEROIDS, _orbit_pos(cur + rng.randint(400, 900), a + 1.2, 0.0),
+                        rng.randint(120_000, 420_000) * 1000.0))
+    bodies.append(SBody(BodyKind.NEBULA, _orbit_pos(cur + rng.randint(2500, 5000), a + 3.5, 0.0),
+                        rng.randint(350_000_000, 850_000_000) * 1000.0, name="Stellar shell"))
+    return SectorInfo(sx, sy, mix32(seed, sx, sy, 0x5EED) & 0xFFFF,
+                      tuple(_animate(bodies, None, None, dt)), (), UNSTABLE)
+
+
+def generate_remnant(seed: int, sx: int, sy: int, outcome: str, dt: float = 0.0) -> SectorInfo:
+    """Post-supernova sector replacing an UNSTABLE star: pulsar, magnetar,
+    feeding black hole, or starless Type Ia nebula remnant."""
+    rng = Rng(mix32(seed, sx, sy, 0x50F9))
+    a = rng.unit() * math.tau
+    if outcome == "black_hole":
+        m = PH.M_SUN * rng.randint(10, 35)
+        hole = feeding(SBody(BodyKind.BLACK_HOLE, (0.0, 0.0, 0.0), PH.schwarzschild(m),
+                             None, "Singularity", mass=m), 3, 2)
+        bodies: list[SBody] = [SBody(BodyKind.STAR, (0.0, 0.0, 0.0), hole.radius)]
+        for k, (lo, hi) in enumerate(((400, 800), (1200, 2200), (3000, 5000))):
+            bodies.append(dataclasses.replace(_planet(rng, rng.randint(lo, hi), a + 2.2 * k,
+                                                      rng.randint(2500, 12000)), look="barren"))
+        bodies.append(SBody(BodyKind.ASTEROIDS, _orbit_pos(rng.randint(900, 1500), a + 1.0, 0.0),
+                            rng.randint(150_000, 450_000) * 1000.0, name="Supernova debris"))
+        bodies.append(SBody(BodyKind.NEBULA, (0.0, 0.0, 0.0),
+                            rng.randint(500_000_000, 950_000_000) * 1000.0, name="Supernova remnant"))
+        return SectorInfo(sx, sy, mix32(seed, sx, sy, 0x5EED) & 0xFFFF,
+                          tuple(_animate(bodies, None, None, dt, hole)), (), SINGULAR)
+    if outcome in ("pulsar", "magnetar"):
+        look = outcome
+        star = SBody(BodyKind.STAR, (0.0, 0.0, 0.0), rng.randint(*ODD_STARS[look].size) * 1000.0,
+                     name=STAR_NAMES[look], look=look)
+        bodies = [star]
+        for k, (lo, hi) in enumerate(((250, 500), (800, 1500), (2200, 4000))):
+            bodies.append(dataclasses.replace(_planet(rng, rng.randint(lo, hi), a + 2.1 * k,
+                                                      rng.randint(2500, 12000)),
+                                              look="ember" if k == 0 else "barren"))
+        bodies.append(SBody(BodyKind.ASTEROIDS, _orbit_pos(rng.randint(600, 1100), a + 1.1, 0.0),
+                            rng.randint(150_000, 450_000) * 1000.0, name="Supernova debris"))
+        bodies.append(SBody(BodyKind.NEBULA, (0.0, 0.0, 0.0),
+                            rng.randint(500_000_000, 950_000_000) * 1000.0, name="Supernova remnant"))
+        return SectorInfo(sx, sy, mix32(seed, sx, sy, 0x5EED) & 0xFFFF,
+                          tuple(_animate(bodies, None, None, dt)), (),
+                          MAGNETAR if outcome == "magnetar" else "")
+    # Type Ia: no central star left — expanding remnant nebula and shattered rubble
+    bodies = [
+        SBody(BodyKind.NEBULA, (0.0, 0.0, 0.0),
+              rng.randint(600_000_000, 1_100_000_000) * 1000.0, name="Type Ia remnant"),
+        SBody(BodyKind.ASTEROIDS, _orbit_pos(rng.randint(400, 900), a, 0.0),
+              rng.randint(200_000, 500_000) * 1000.0, name="Supernova debris"),
+    ]
+    for k, (lo, hi) in enumerate(((1200, 2200), (3000, 5200))):
+        bodies.append(dataclasses.replace(_planet(rng, rng.randint(lo, hi), a + 2.4 * (k + 1),
+                                                  rng.randint(2000, 10000)), look="barren"))
+    return SectorInfo(sx, sy, mix32(seed, sx, sy, 0x5EED) & 0xFFFF,
+                      tuple(_animate(bodies, None, None, 0.0)), (), "")
+
+
 def generate_singular(seed: int, sx: int, sy: int, dt: float = 0.0) -> SectorInfo:
     """A black hole of any size, up to a supermassive one, in whatever lies
     round it: bare, or feeding on a cloud, its disc dull or hot enough for its
@@ -1015,14 +1120,16 @@ class Galaxy:
                  start: float = ALPHA_EPOCH_UNIX, rings: int = 0,
                  seeds: tuple[int, ...] = (), final: int | None = None, hole: bool = False,
                  odd_from: int = 1, magnetar_from: int = 1, singular_from: int = 1,
-                 systems_from: int = 1) -> None:
+                 systems_from: int = 1, supernova_from: int = 1,
+                 opened_at: tuple[float, ...] = ()) -> None:
         """`start`: the unix time the server starts (where the bodies are
         then); by default the alpha release. `seeds`: each ring's own
         (growth.py), `seed` for those without. `final`: FINAL_RING is open
         too (open_final), with this seed. `hole`: a white hole is forming at the
         centre (endgame.py). `odd_from`: the first ring with ODD_STARS (growth.py),
         `magnetar_from`: ... with a MAGNETAR, `singular_from`: ... a SINGULAR one,
-        `systems_from`: ... with the star systems of systems.py."""
+        `systems_from`: ... with the star systems of systems.py,
+        `supernova_from`: ... with UNSTABLE late-stage stars (supernova.py)."""
         if world not in WORLDS:
             raise ValueError(f"unknown world {world!r}")
         self.seed = seed & MASK32
@@ -1030,11 +1137,53 @@ class Galaxy:
         self.rings = max(0, min(MAX_RINGS, rings))      # (the alpha world's)
         self.seeds, self.odd_from, self.magnetar_from = tuple(seeds), odd_from, magnetar_from
         self.singular_from, self.systems_from = singular_from, systems_from
+        self.supernova_from = supernova_from
+        self.opened_at = tuple(float(x) for x in opened_at)
         self.final: int | None = None
         self.start, self.hole = float(start), hole
         self.sectors: dict[tuple[int, int], SectorInfo] = {}
+        self.overrides: dict[tuple[int, int], SectorInfo] = {}
+        self.shattered: dict[tuple[int, int], set[int]] = {}
         if final is not None:
             self.open_final(final)
+
+    def ring_opened_at(self, ring: int) -> float | None:
+        """Unix timestamp when `ring` opened, or None if not recorded."""
+        return self.opened_at[ring - 1] if 1 <= ring <= len(self.opened_at) else None
+
+    def replace_sector(self, sx: int, sy: int, info: SectorInfo) -> None:
+        """Replace a sector's live SectorInfo (e.g. post-supernova remnant)."""
+        key = (sx, sy)
+        self.overrides[key] = info
+        self.sectors[key] = info
+
+    def _apply_shattered(self, key: tuple[int, int], info: SectorInfo) -> SectorInfo:
+        dead = self.shattered.get(key)
+        if not dead:
+            return info
+        bodies = list(info.bodies)
+        changed = False
+        for i in dead:
+            if 0 <= i < len(bodies) and bodies[i].kind == BodyKind.PLANET:
+                b = bodies[i]
+                r = min(max(b.radius * 3.0, 50_000e3), 250_000e3)
+                name = f"Shattered {b.name}"[:BODY_NAME_MAX]
+                bodies[i] = dataclasses.replace(b, kind=BodyKind.ASTEROIDS, radius=r,
+                                                orbit=None, name=name, look="", mass=0.0, lum=0.0)
+                changed = True
+        return dataclasses.replace(info, bodies=tuple(bodies)) if changed else info
+
+    def shatter_body(self, sx: int, sy: int, body_idx: int) -> bool:
+        """Shatter a planet into an asteroid rubble field (fragment impact)."""
+        key = (sx, sy)
+        info = self.sector(sx, sy)
+        if not (0 <= body_idx < len(info.bodies)) or info.bodies[body_idx].kind != BodyKind.PLANET:
+            return False
+        self.shattered.setdefault(key, set()).add(body_idx)
+        self.sectors[key] = self._apply_shattered(key, info)
+        if key in self.overrides:
+            self.overrides[key] = self._apply_shattered(key, self.overrides[key])
+        return True
 
     def open_final(self, seed: int) -> bool:
         """FINAL_RING opens, also under a running game: no sector that was
@@ -1065,18 +1214,26 @@ class Galaxy:
         if info is None:
             if not self.valid(sx, sy):
                 raise KeyError(key)
+            if key in self.overrides:
+                info = self._apply_shattered(key, self.overrides[key])
+                self.sectors[key] = info
+                return info
+            ring = ring_of(sx, sy)
             info = self.sectors[key] = (
                 generate_alpha(self.start) if self.single and key == HOME
                 else generate_outer(self.ring_seed(sx, sy), sx, sy, self.start - ALPHA_EPOCH_UNIX,
-                                    ring_of(sx, sy) >= self.odd_from,
-                                    ring_of(sx, sy) >= self.magnetar_from,
-                                    ring_of(sx, sy) >= self.singular_from,
-                                    ring_of(sx, sy) >= self.systems_from) if self.single
+                                    ring >= self.odd_from,
+                                    ring >= self.magnetar_from,
+                                    ring >= self.singular_from,
+                                    ring >= self.systems_from,
+                                    ring >= max(self.supernova_from, self.odd_from)) if self.single
                 else generate_sector(self.seed, sx, sy, self.start - ALPHA_EPOCH_UNIX))
             if self.hole and self.single and key == HOME and len(info.bodies) < MAX_BODIES:
                 info = self.sectors[key] = dataclasses.replace(info, bodies=(*info.bodies, WHITE_HOLE))
             if self.single and (extra := self._strays(sx, sy)):
                 info = self.sectors[key] = dataclasses.replace(info, bodies=info.bodies + extra)
+            if key in self.shattered:
+                info = self.sectors[key] = self._apply_shattered(key, info)
         return info
 
     def _strays(self, sx: int, sy: int) -> tuple[SBody, ...]:

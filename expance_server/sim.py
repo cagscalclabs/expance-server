@@ -82,6 +82,7 @@ from . import magnetar as MG
 from . import pulsar as PU
 from . import singularity as SG
 from . import stellar as ST
+from . import supernova as SNV
 from . import relic as RE
 from . import repair as RP
 from . import temporal as TM
@@ -620,6 +621,7 @@ class Ship:
     rewinds: bool = False   # a base that turns back time (temporal.py)
     raid: int = 0           # HOSTILE: the station it is out to destroy (endgame.py)
     craft: int = 0          # HOSTILE: which of the Time-shifters' fleet it is (fleet.Craft.id)
+    fragment: int = 0       # HOSTILE: supernova ejecta fragment id (supernova.py)
     flee_at: int = 0        # ... and the tick it broke off, hurt
     pace: float = 1.0       # HOSTILE: x how fast it flies in a fight
     drill: int = 0          # ... only to test it (drill.py)
@@ -653,6 +655,8 @@ class Ship:
 
     @property
     def radius(self) -> float:
+        if self.fragment:
+            return SNV.FRAG_RADIUS
         if self.kind == STARBASE:
             return SN.STATION_RADIUS
         return VW.model_radius(self.model)
@@ -1034,7 +1038,8 @@ class Sim:
                  stock_only: bool = False, pvp: bool | None = None,
                  stations: SN.StationBook | None = None,
                  shared: SharedBook | None = None, news: News | None = None,
-                 endgame: EG.Endgame | None = None) -> None:
+                 endgame: EG.Endgame | None = None,
+                 novae: SNV.Supernovae | None = None) -> None:
         self.galaxy = galaxy
         self.policy = policy             # takedown strikes (policy.py)
         self.stock_only = stock_only     # never show one player's custom art to another
@@ -1102,6 +1107,8 @@ class Sim:
         for st in list(self.book.stations.values()):
             if self.galaxy.valid(st.sx, st.sy):
                 SN.spawn(self, st)
+        self.novae = novae if novae is not None else SNV.Supernovae()
+        self.novae.attach(self)
 
     # ------------------------------------------------------------------ ids
     @property
@@ -2199,6 +2206,8 @@ class Sim:
         resumed = saved is not None and self._restore_ship(ship, saved)
         if resumed:
             info = self.galaxy.sector(ship.sx, ship.sy)
+        elif isinstance(saved, dict):
+            self._restore_prefs(ship, saved, same_ship=False)
         ship.cargo = st.cargo
         self.ships[pid] = ship
         self.treaties.launched(ship, st)
@@ -2235,6 +2244,7 @@ class Sim:
             self.send(pid, P.Msg(Channel.ALERT, text))
         for feat in self.shared.take_owed(st.name):      # a fight that ended without them
             self._feat(pid, feat)
+        self.novae.deliver_pending(pid, st.name)
         self.assign_mission(pid)
         if self.training_drones and not resumed:
             self._spawn_training(ship)
@@ -2364,6 +2374,14 @@ class Sim:
             "capacitor": cap,
             "gas": GA.saved(s),
             "pd": s.point_defense,
+            "combat_mode": s.combat_mode,
+            "multi": s.multi,
+            "shield_face": s.shield_face,
+            "third_person": s.third_person,
+            "weapon_sel": s.weapon_sel,
+            "warp_set": s.warp_set,
+            "levels": list(s.levels),
+            "cloak_on": s.cloak_on,
         }
         if st.jobs:
             state["work"] = {"at": self.book.now(), "jobs": WS.save_jobs(st)}
@@ -2466,7 +2484,35 @@ class Sim:
                     w.mag = max(0, min(w.mag, n))     # never more than a fresh magazine
         s.shield, s.capacitor = shield, cap
         GA.restore(s, saved.get("gas"))
+        self._restore_prefs(s, saved, same_ship=True)
         return True
+
+    def _restore_prefs(self, s: Ship, saved: dict, same_ship: bool) -> None:
+        """Restore pilot flight/HUD control settings from a saved record."""
+        cm = saved.get("combat_mode")
+        if isinstance(cm, int) and not isinstance(cm, bool) and 0 <= cm < len(COMBAT_MODES):
+            s.combat_mode = cm
+        if isinstance(saved.get("third_person"), bool):
+            s.third_person = saved["third_person"]
+        if saved.get("multi") is True and (same_ship or self.lock_max(s) >= 2):
+            s.multi = True
+        if saved.get("pd") is True and (same_ship or PD.able(s)):
+            s.point_defense = True
+        if saved.get("shield_face") is True and s.docked is None and len(s.facet_max()) >= 2:
+            s.shield_face = True
+        ws = saved.get("weapon_sel")
+        if same_ship and s.weapons and isinstance(ws, int) and not isinstance(ws, bool):
+            s.weapon_sel = max(0, min(len(s.weapons) - 1, ws))
+        wset = saved.get("warp_set")
+        if isinstance(wset, (int, float)) and not isinstance(wset, bool) and math.isfinite(wset):
+            s.warp_set = max(WARP_MIN, min(max(WARP_MIN, self.warp_cap(s)), float(wset)))
+        lv = saved.get("levels")
+        if isinstance(lv, list) and len(lv) == NSYS \
+                and all(isinstance(x, int) and not isinstance(x, bool) for x in lv):
+            s.levels = [max(0, min(LEVEL_MAX, x)) for x in lv]
+        if same_ship and saved.get("cloak_on") is True and not CL.problem(s):
+            s.cloak_on = True
+            CL._hide(self, s)
 
     def refit(self, pid: int, design: Design) -> Ship:
         """Rebuild a docked ship to a new design where it sits. Position,
@@ -2494,8 +2540,15 @@ class Sim:
             st.repair_credit.clear()
         ship = self._make_ship(pid, PLAYER, old.name, old.sx, old.sy, old.pos, design)
         ship.frame, ship.docked, ship.cargo = old.frame, old.docked, old.cargo
-        ship.target, ship.third_person, ship.multi = old.target, old.third_person, old.multi
+        ship.target, ship.third_person = old.target, old.third_person
+        ship.multi = old.multi and self.lock_max(ship) >= 2
+        ship.combat_mode = old.combat_mode
         ship.point_defense = old.point_defense and PD.able(ship)
+        ship.shield_face = old.shield_face and ship.docked is None and len(ship.facet_max()) >= 2
+        ship.levels = list(old.levels)
+        ship.warp_set = max(WARP_MIN, min(max(WARP_MIN, self.warp_cap(ship)), old.warp_set))
+        if ship.weapons:
+            ship.weapon_sel = min(old.weapon_sel, len(ship.weapons) - 1)
         self._arm(ship, old.loadout)           # launchers that stay keep their rounds' kind
         for w in ship.weapons:
             w.mag = 0
@@ -3370,8 +3423,9 @@ class Sim:
             s.target, s.extra = 0, []
             return True
         t = self.ships.get(target)
+        reach = max(self.detect_range(s), SNV.FRAG_DETECT_RANGE) if (t is not None and t.fragment) else self.detect_range(s)
         if (t is None or t is s or not t.in_space or not self.near(s, t.sx, t.sy)
-                or not CL.sees(s, t) or self.dist(s, t) > self.detect_range(s)):
+                or not CL.sees(s, t) or self.dist(s, t) > reach):
             self.send(pid, P.Msg(Channel.SYSTEM, "Lock failed: no such contact."))
             return False
         if self.fair.rejects(s, t):
@@ -4071,6 +4125,19 @@ class Sim:
                 others.append((d, o.id, o, r))
         others.sort(key=lambda x: (x[0], x[1]))
         for d, _, o, r in others:
+            if o.fragment:
+                c = cam.to_cam(r)
+                p = VW.project(c)
+                if p is not None:
+                    px = max(3.0, VW.FOCAL * o.radius / max(1.0, c[2]))
+                    with dl.sliding(cam.slide(r)):
+                        if dl.sprites is not None:
+                            dl.sphere(D.rock(o.fragment % D.ROCK_VARIANTS), p[0], p[1], px, cam, None,
+                                      obj=("frag", o.id), fallback=Color.BROWN)
+                        else:
+                            dl.disc(p[0], p[1], px, Color.BROWN)
+                            dl.disc(p[0], p[1], px, Color.ORANGE, ring=True)
+                continue
             if o.kind == STARBASE:           # stock art, like the Waypoints
                 with dl.sliding(cam.slide(r)):
                     VW.draw_station(dl, cam, r, o.radius, self.anim,
@@ -4267,12 +4334,13 @@ class Sim:
         ships = self.detect_range(s)
 
         if not s.destroyed:
-            for o in self._visible_candidates(s, max(ships, TARGET_RANGE)):
+            for o in self._visible_candidates(s, max(ships, TARGET_RANGE, SNV.FRAG_DETECT_RANGE)):
                 if o is s or not o.in_space or not self.near(s, o.sx, o.sy) or not CL.sees(s, o):
                     continue
                 rel = self.rel(s, o)
                 d = V.length(rel)
-                if d <= ships or o.id == s.target and d <= TARGET_RANGE:
+                lim = max(ships, SNV.FRAG_DETECT_RANGE) if o.fragment else ships
+                if d <= lim or o.id == s.target and d <= TARGET_RANGE:
                     cands.append((d, o.id, None, rel, o))
             for r in self.rockets.values():
                 if not self.near(s, r.sx, r.sy):
@@ -4342,6 +4410,9 @@ class Sim:
                 self.errands.fly(s)
             elif s.drill:
                 self.drills.fly(s)
+            elif s.fragment:
+                self.novae.fly(s)
+                continue
             elif s.raid or s.craft:
                 self.endgame.fly(s)          # whether a pilot is there or not
             elif s.ally:
@@ -4387,6 +4458,7 @@ class Sim:
             self.intel.step()
             self.fair.step()
             self.endgame.step()
+            self.novae.step()
             SN.tick(self)                    # stations finished, and where they are
         self._step_vex_respawn(near)
         self._step_training()
@@ -4498,7 +4570,7 @@ class Sim:
             if s.is_player:
                 self._gravity_warning(s, gn)
             cos_in = V.dot(s.frame.fwd, g) / gn if gn > 0.0 else 0.0
-            dive = cos_in ** 2 if powered and vt > 0.0 and cos_in > 0.0 else 0.0
+            dive = cos_in ** 2 if powered and vt > 0.0 and gn > full and cos_in > 0.0 else 0.0
             hold = min(gn, spare) * (1.0 - dive)
             spare -= hold
             if gn > hold:
@@ -4511,7 +4583,7 @@ class Sim:
         if powered and spare > 0.0:
             dv = V.sub(target, base)
             n = V.length(dv)
-            assist = SPEED_K * n * (spare / full)
+            assist = SPEED_K * n * (1.0 if gn < GRAV_MIN_G else spare / full)
             step = (spare + assist) * self.dt
             base = target if n <= step else V.add(base, V.mul(dv, step / n))
         elif powered and not s.warp and gn > full and cos_in <= 0.0:
@@ -5768,6 +5840,13 @@ class Sim:
         shoots back at those who did (stations.py). The Vex leave it be."""
         if a is b:
             return False
+        if b.fragment:
+            if a.kind == STARBASE:
+                st = self.station_ships.get(a.id)
+                return st is not None and not st.faction and st.opened
+            return a.is_player or bool(a.ally)
+        if a.fragment:
+            return False
         if a.spar and a.spar == b.id:
             return True
         if (got := self.treaties.fight(a, b)) is not None:
@@ -6000,6 +6079,14 @@ class Sim:
             SN.defended(self, attacker, target.id)
         if by is not None and by.might != 1.0:
             dmg, jolt = dmg.scaled(by.might), jolt * by.might
+        if target.fragment:
+            target.last_hit = self.ticks
+            if attacker in self.players and attacker != target.id:
+                self.players[attacker].combat["hits"] += 1
+            rep = self.novae.apply_damage(target, dmg, attacker, jolt)
+            if rep is not None:
+                self._after_damage(target, rep, attacker)
+            return rep
         body = target.frame.to_body(from_world)
         sec, aim, spare = self.tempers.aimed(by, target, body, section_hit(body))
         target.last_hit = self.ticks

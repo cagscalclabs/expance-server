@@ -133,6 +133,12 @@ def _sector_lights(sim: Sim, s: Ship) -> list:
     if burst > 0:                                    # a solar flare from an ordinary star
         out = [(min(1.0, max(level, 0.0) + 0.5 * burst), *rest) if rest[-1] == BodyKind.STAR
                else (level, *rest) for level, *rest in out]
+    burst = sim.novae.glow_boost(s.sx, s.sy)
+    if burst > 0:                                    # imminent collapse or supernova flash
+        out = [(min(1.0, max(level, 0.0) + 0.85 * burst),
+                tuple(c + (255.0 - c) * 0.65 * burst for c in rgb), *rest)
+               if rest[-1] in (BodyKind.STAR, BodyKind.NEBULA)
+               else (level, rgb, *rest) for level, rgb, *rest in out]
     return out
 
 
