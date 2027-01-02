@@ -25,6 +25,7 @@ import numpy as np
 from PIL import Image
 
 from . import accel
+from . import blackhole as BH
 from .protocol import ART_BASE, GLOW_COLORS, HUD_COLORS, MAX_SPRITE_DIM, NUM_COLORS, SPRITE_COLORS, VIEW_H, VIEW_W
 
 BACKENDS = ("auto", "gpu", "numba", "numpy")
@@ -136,7 +137,6 @@ class RGBA:
     y0: int
     scale_log2: int
     palette_indices: np.ndarray | None = None
-    luminosity: float = 0.0   # mean brightness (0..1); set by blackhole_rgba
 
 
 @dataclass
@@ -723,96 +723,30 @@ def sphere_rgba(cx: float, cy: float, r: float, tex: np.ndarray, to_world: np.nd
     return RGBA(out, a, gx0, gy0, k)
 
 
-_HOLE_HOT = (1.0, 0.85, 0.5)   # yellow-white photon ring colour
-_B_CRIT   = 3.0 * math.sqrt(3)  # ≈ 5.196, b_crit in M=1 units
-
-
-def blackhole_rgba(cx: float, cy: float, r_outer: float, r_shadow: float, r_isco: float,
-                   disc_col: tuple[float, float, float],
-                   view_w: int, view_h: int, target: int = 128,
-                   bg_col: tuple[float, float, float] = (0.0, 0.0, 0.039)) -> RGBA | None:
-    """A Schwarzschild black hole rendered via geodesic ray tracing.
-
-    r_shadow: apparent shadow radius in pixels (= b_crit in the image plane)
-    r_outer:  disc outer edge in pixels (geometric projection)
-    disc_col: (r, g, b) 0..1 base colour of the accretion gas
-    r_isco:   kept for API compatibility; the ISCO is always r_isco = 6M in
-              Schwarzschild and is derived internally from r_shadow.
-    bg_col:   (r, g, b) 0..1 ambient background colour; outer glow fades toward this.
-    Returns an RGBA centred on (cx, cy), or None if off-screen.
-    img.luminosity is set to the mean weighted brightness (0..1)."""
-    ext = max(r_shadow * 2.5, 4.0)   # glow reaches ~2.5× shadow radius
-    k = pick_scale(2 * ext, target)
+def blackhole_rgba(cx: float, cy: float, r: float, shadow: float, tilt: float, roll: float,
+                   gas: float, rgb, target: int) -> RGBA:
+    """A black hole (blackhole.trace) on (cx, cy): r its disc's radius in pixels,
+    `shadow` its shadow's as a share of that, seen from `tilt` above its disc, whose
+    far side is `roll` clockwise of up (radians). All of it, off the view or not, so
+    that the sprite serves wherever it is on the screen. Opacity is dithered: the
+    calculator has none, and what is behind it must show through its faint parts."""
+    k = pick_scale(2 * r, target)
     s = 1 << k
-    gx0, gy0, gw, gh = visible_window(cx - ext, cy - ext, cx + ext, cy + ext, s, view_w, view_h)
-    if gw <= 0 or gh <= 0:
-        return None
-    # Disc outer radius in M=1 units: r_outer_px / (r_shadow_px / b_crit)
-    rs = max(r_shadow, 1.0)
-    r_outer_M = float(max(r_outer, rs) * _B_CRIT / rs)
-    f = 1
-    gpu = _gpu_ctx()
-    if gpu is not None:
-        out, a = gpu.blackhole(gx0, gy0, s / f, cx, cy, rs, r_outer_M,
-                               disc_col, _HOLE_HOT, bg_col, gw * f, gh * f, f)
-    else:
-        # CPU fallback: mirrors the GLSL geodesic shader (Newton root-finder)
-        X = gx0 + (np.arange(gw * f) + 0.5) * s / f - cx
-        Y = gy0 + (np.arange(gh * f)[:, None] + 0.5) * s / f - cy
-        d = np.sqrt(X * X + Y * Y)
-        ppm = rs / _B_CRIT                          # pixels per M unit
-        b = np.maximum(d / ppm, 1e-8)               # impact parameter in M=1 units
-        shadow = b < _B_CRIT
-
-        # Newton root-finder: solve u²(1−2u) = 1/b² for u ∈ (0, 1/3]
-        inv_b2 = 1.0 / (b * b)
-        u = 1.0 / (b * 1.03)
-        for _ in range(8):
-            f_u  = u * u * (1.0 - 2.0 * u) - inv_b2
-            fp_u = 2.0 * u - 6.0 * u * u
-            u -= f_u / np.maximum(np.abs(fp_u), 1e-9)
-            u = np.clip(u, 1e-7, 0.33332)
-        r_min = np.where(shadow, 0.0, 1.0 / np.maximum(u, 1e-7))
-
-        # Emission radius: floor at RISCO*1.5 so Novikov-Thorne stays nonzero
-        # (NT is identically 0 at the ISCO itself)
-        RISCO, RS, RPHOT = 6.0, 2.0, 3.0
-        r_emit   = np.maximum(r_min, RISCO * 1.5)
-        disc_fac = np.where(r_min > r_outer_M,
-                            np.exp(-((r_min - r_outer_M) / (r_outer_M * 0.5)) ** 2), 1.0)
-
-        gr      = np.sqrt(np.maximum(0.0, 1.0 - RS / np.maximum(r_emit, RS * 1.001)))
-        v       = np.clip(np.sqrt(1.0 / r_emit) / np.maximum(1.0 - RS / r_emit, 0.05), 0.0, 0.25)
-        cos_th  = X / np.maximum(d, 1.0)
-        doppler = np.clip((1.0 + v * cos_th) ** 2.0, 0.05, 20.0)
-        nt      = np.maximum(0.0, 1.0 - np.sqrt(RISCO / np.maximum(r_emit, RISCO)))
-        emit    = nt * gr ** 4 * doppler / r_emit ** 2 * disc_fac
-
-        ring_boost = np.exp(-((r_min - RPHOT) / (RPHOT * 0.18)) ** 2)
-        emit *= (1.0 + ring_boost * 3.0)
-
-        b_norm = b / _B_CRIT
-        glow   = np.exp(-((b_norm - 1.0) / 2.5) ** 2) * 0.40
-        bright = emit * 400.0 + glow
-
-        dc  = np.array(disc_col, np.float32)
-        hc  = np.array(_HOLE_HOT, np.float32)
-        bc  = np.array(bg_col, np.float32)
-        col = dc * np.clip(bright / 2.2, 0.0, 1.0)[..., None]
-        hot = np.clip((bright - 1.3) / 1.7, 0.0, 1.0)[..., None]
-        col = col * (1.0 - hot) + hc * hot
-        bg_blend = np.clip(1.0 - bright / 0.5, 0.0, 1.0)[..., None]
-        col = col * (1.0 - bg_blend) + bc * bg_blend
-        rgb = np.where(shadow[..., None], 0.0, np.clip(col * 255.0, 0.0, 255.0))
-        alpha = np.where(shadow, 1.0, np.clip(bright * 1.5, 0.0, 1.0))
-        cov   = alpha >= 0.5
-        out, a = _downsample(rgb, cov, f)
-
-    # Luminosity: weighted mean brightness of visible pixels (0..1)
-    lum = float(np.sum(a * out.mean(-1)) / max(gw * gh * 255.0, 1.0))
-    img = RGBA(out, a, gx0, gy0, k)
-    img.luminosity = lum
-    return img
+    n = min(MAX_SPRITE_DIM, 2 * math.ceil(r / s))
+    f = 2
+    c = ((np.arange(n * f) + 0.5) / f - n / 2) * s * BH.B_CRIT / (r * shadow)
+    x, y = np.meshgrid(c, -c)
+    si, co = math.sin(roll), math.cos(roll)
+    x, y = x * co - y * si, x * si + y * co
+    near = np.abs(y) < BH.reach(tilt)
+    rgbs, a = np.zeros((*x.shape, 3), np.float32), np.zeros(x.shape, np.float32)
+    rgbs[near], a[near] = BH.trace(x[near], y[near], tilt, gas, rgb)
+    a = a.reshape(n, f, n, f)
+    w = a[..., None] * rgbs.reshape(n, f, n, f, 3)
+    a = a.mean((1, 3))
+    out = w.mean((1, 3)) / np.maximum(a, 1e-3)[..., None]
+    shown = a > np.tile(BH.BAYER, (n // 4 + 1, n // 4 + 1))[:n, :n]
+    return RGBA(out, shown.astype(np.float32), int(cx) - n * s // 2, int(cy) - n * s // 2, k)
 
 
 def billboard_rgba(tex_rgb: np.ndarray, tex_alpha: np.ndarray, cx: float, cy: float,

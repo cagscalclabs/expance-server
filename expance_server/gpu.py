@@ -204,127 +204,6 @@ void main() {
 """
 
 
-_HOLE_FS = """
-#version 330
-// Schwarzschild black hole — geodesic ray tracer.
-// G=c=1, M=1.  r_s=2, r_photon=3, r_isco=6, b_crit=3√3≈5.196.
-//
-// For each fragment we find the closest-approach radius r_min by solving the
-// Schwarzschild orbit equation  u²(1−2u) = 1/b²  for u=1/r_min with
-// Newton iterations (~10 steps, machine-precision convergence), then map
-// r_min to accretion-disc emission via Novikov-Thorne + Doppler + redshift.
-//
-// Three regions (b = impact parameter in M=1 units):
-//   b < b_crit           → shadow (r_min < r_photon, photon captured)
-//   b ≈ b_crit           → photon ring  (r_min just above r_photon = 3M)
-//   b_crit < b < 1.41·b_crit → inner ring region (r_photon < r_min < r_isco)
-//                          photon crossed disc at r_isco on the way in
-//   b > 1.41·b_crit      → direct disc (r_min ≥ r_isco = 6M)
-uniform vec2  offset;       // (gx0, gy0) — window origin in view space
-uniform float step;         // view-space pixels per grid pixel (s / f)
-uniform vec2  centre;       // hole centre in view space
-uniform float r_shadow;     // apparent shadow radius in pixels (b_crit in px)
-uniform float r_outer_M;    // disc outer edge in M=1 units
-uniform vec3  disc_col;     // disc base colour (0..1)
-uniform vec3  hot_col;      // photon ring / hot core colour (0..1)
-uniform vec3  bg_col;       // ambient background colour (0..1); outer glow fades toward this
-out vec4 color;
-
-const float RS    = 2.0;
-const float RPHOT = 3.0;            // photon sphere
-const float RISCO = 6.0;            // innermost stable circular orbit
-const float BCRIT = 5.19615242271;  // 3*sqrt(3): b_crit in M=1 units
-
-// Newton's method: solve u²(1−2u) = 1/b² for u ∈ (0, 1/3].
-// Returns u_max = 1/r_min.
-float u_max_newton(float b) {
-    float inv_b2 = 1.0 / (b * b);
-    float u = 1.0 / (b * 1.03);     // good first guess
-    for (int i = 0; i < 8; i++) {
-        float f  = u*u*(1.0 - 2.0*u) - inv_b2;
-        float fp = 2.0*u - 6.0*u*u;  // df/du
-        float du = f / max(abs(fp), 1e-9);
-        u -= du;
-        u = clamp(u, 1e-7, 0.33332);
-        if (abs(du) < 1e-8 * u) break;
-    }
-    return u;
-}
-
-void main() {
-    vec2  p   = (offset + gl_FragCoord.xy * step) - centre;
-    float d   = length(p);
-    float ppm = r_shadow / BCRIT;   // pixels per M unit
-    float b   = d / ppm;            // impact parameter in M=1 units
-
-    // ── Shadow ─────────────────────────────────────────────────────────
-    if (b < BCRIT) {
-        color = vec4(0.0, 0.0, 0.0, 1.0);
-        return;
-    }
-
-    // ── Closest-approach radius ─────────────────────────────────────────
-    float um    = u_max_newton(b);
-    float r_min = 1.0 / max(um, 1e-7);
-
-    // ── Map r_min to emission radius ────────────────────────────────────
-    //
-    // For a face-on disc the line-of-sight at impact parameter b touches the
-    // disc at r_min.  Three regions:
-    //   r_min >= 1.5·r_isco: direct disc at r_min (Novikov-Thorne varies naturally)
-    //   r_photon < r_min < 1.5·r_isco: inner ring region — photon entered near ISCO,
-    //       collected disc emission from multiple near-ISCO crossings; floor r_emit
-    //       at 1.5·r_isco so NT > 0 (NT is identically 0 at the ISCO itself)
-    //   r_min > r_outer_M: outside the disc — soft exponential cutoff
-    float r_emit  = max(r_min, RISCO * 1.5);  // floor avoids NT=0 at ISCO
-    float disc_fac = (r_min > r_outer_M)
-        ? exp(-pow((r_min - r_outer_M) / (r_outer_M * 0.5), 2.0))
-        : 1.0;
-
-    // ── Gravitational redshift at r_emit ───────────────────────────────
-    float gr = sqrt(max(0.0, 1.0 - RS / max(r_emit, RS * 1.001)));
-
-    // ── Relativistic Doppler beaming ────────────────────────────────────
-    // Keplerian speed at r_emit (Schwarzschild, M=1):  v ≈ √(1/r)/(1−2/r)
-    // Cap at 0.25 and use exponent 2 so the receding side stays visible:
-    // ratio ≈ (1.25)²/(0.75)² ≈ 2.8:1, matching the observed EHT asymmetry.
-    float v = clamp(sqrt(1.0/r_emit) / max(1.0 - RS/r_emit, 0.05), 0.0, 0.25);
-    // Image-plane azimuth approximates disc azimuth at small inclination.
-    // Convention: p.x > 0 is the approaching side of the ring.
-    float cos_th  = p.x / max(d, 1.0);
-    float doppler = pow(max(0.05, 1.0 + v * cos_th), 2.0);
-
-    // ── Novikov-Thorne disc emissivity: ε ∝ (1−√(r_isco/r)) / r² ──────
-    float nt   = max(0.0, 1.0 - sqrt(RISCO / max(r_emit, RISCO)));
-    float emit = nt * pow(gr, 4.0) * doppler / (r_emit * r_emit) * disc_fac;
-
-    // ── Photon ring: r_min → r_photon ──────────────────────────────────
-    // When r_min ≈ r_photon the photon nearly orbited the photon sphere
-    // (multiple disc crossings), creating a sharp bright ring.
-    float ring_boost = exp(-pow((r_min - RPHOT) / (RPHOT * 0.18), 2.0));
-    emit *= (1.0 + ring_boost * 3.0);
-
-    // ── Soft synchrotron / corona glow ──────────────────────────────────
-    // Wider sigma and higher weight so the ring blends smoothly outward.
-    float b_norm = b / BCRIT;  // 1.0 at shadow edge
-    float glow   = exp(-pow((b_norm - 1.0) / 2.5, 2.0)) * 0.40;
-
-    float bright = emit * 400.0 + glow;
-
-    // ── Colour ─────────────────────────────────────────────────────────
-    vec3 col  = disc_col * clamp(bright / 2.2, 0.0, 1.0);
-    float hot = clamp((bright - 1.3) / 1.7, 0.0, 1.0);
-    col = mix(col, hot_col, hot);
-    // Fade toward background colour at low brightness so the edge blends
-    float bg_blend = clamp(1.0 - bright / 0.5, 0.0, 1.0);
-    col = mix(col, bg_col, bg_blend);
-
-    float alpha = clamp(bright * 1.5, 0.0, 1.0);
-    color = vec4(clamp(col * 255.0, 0.0, 255.0), alpha);
-}
-"""
-
-
 class Gpu:
     def __init__(self, ctx) -> None:
         import moderngl
@@ -341,13 +220,10 @@ class Gpu:
         self.mesh_prog = ctx.program(vertex_shader=_MESH_VS, fragment_shader=_MESH_FS)
         self.line_prog = ctx.program(vertex_shader=_LINE_VS, fragment_shader=_LINE_FS)
         self.sphere_prog = ctx.program(vertex_shader=_QUAD_VS, fragment_shader=_SPHERE_FS)
-        self.hole_prog = ctx.program(vertex_shader=_QUAD_VS, fragment_shader=_HOLE_FS)
         self.resolve_prog = ctx.program(vertex_shader=_QUAD_VS, fragment_shader=_RESOLVE_FS)
         quad = ctx.buffer(np.array([-1, -1, 1, -1, -1, 1, 1, 1], np.float32).tobytes())
         self.quad = ctx.vertex_array(self.sphere_prog, [(quad, "2f", "pos")])
         self.resolve_quad = ctx.vertex_array(self.resolve_prog, [(quad, "2f", "pos")])
-        hole_buf = ctx.buffer(np.array([-1, -1, 1, -1, -1, 1, 1, 1], np.float32).tobytes())
-        self.hole_quad = ctx.vertex_array(self.hole_prog, [(hole_buf, "2f", "pos")])
         self.textures: dict[int, tuple[np.ndarray, object]] = {}
         self.no_lumps = ctx.texture((1, 1), 1, np.ones(1, np.float16).tobytes(), dtype="f2")
         self._buffers = {}
@@ -581,31 +457,6 @@ class Gpu:
         self.quad.render(self.mgl.TRIANGLE_STRIP)
         if lump is not None:
             lump.release()
-        return self._resolve(W, H, f)
-
-    def blackhole(self, gx0: int, gy0: int, step: float,
-                  cx: float, cy: float, r_shadow: float, r_outer_M: float,
-                  disc_col: tuple[float, float, float],
-                  hot_col: tuple[float, float, float],
-                  bg_col: tuple[float, float, float],
-                  W: int, H: int, f: int) -> tuple[np.ndarray, np.ndarray]:
-        """Render a Schwarzschild black hole (geodesic ray tracer) on a W×H
-        grid supersampled f×. r_outer_M: disc outer radius in M=1 units.
-        Returns the box-filtered (rgb, alpha)."""
-        ctx = self.ctx
-        pr = self.hole_prog
-        pr["offset"].value = (float(gx0), float(gy0))
-        pr["step"].value = float(step)
-        pr["centre"].value = (float(cx), float(cy))
-        pr["r_shadow"].value = float(r_shadow)
-        pr["r_outer_M"].value = float(r_outer_M)
-        pr["disc_col"].value = tuple(float(c) for c in disc_col)
-        pr["hot_col"].value = tuple(float(c) for c in hot_col)
-        pr["bg_col"].value = tuple(float(c) for c in bg_col)
-        self.fbo.use()
-        ctx.viewport = (0, 0, W, H)
-        self.fbo.clear(0.0, 0.0, 0.0, 0.0, viewport=(0, 0, W, H))
-        self.hole_quad.render(self.mgl.TRIANGLE_STRIP)
         return self._resolve(W, H, f)
 
 

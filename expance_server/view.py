@@ -294,7 +294,6 @@ class DrawList:
         self.lamp: Lamp | None = None        # what lights the ships and stations (None: LIGHT)
         self.slides: list[int] = []          # a primitive each: P.SLIDE_ONE x its share
         self._slide = P.SLIDE_ONE
-        self._hole_lum: dict[tuple, float] = {}   # luminosity cache for black holes
 
     @contextmanager
     def sliding(self, share: float):
@@ -432,46 +431,34 @@ class DrawList:
             return self.disc(x, y, r, fallback)
         return self.sprite(pl)
 
-    def blackhole(self, look, x: float, y: float, r_outer: float,
-                  r_shadow: float, r_isco: float, obj=None,
-                  fallback: int = 0,
-                  bg_col: tuple[float, float, float] = (0.0, 0.0, 0.039)) -> bool:
-        """A GPU/numpy-rendered Schwarzschild black hole with its accretion
-        disc.  look is a HoleKind (from defaults.hole_kind()).  r_outer,
-        r_shadow, r_isco are screen-space pixel radii.
-
-        After this call, self._hole_lum[key] holds the rendered luminosity
-        (mean weighted brightness 0..1) for ambient-effect use by the caller."""
-        r_outer = max(1.0, min(float(P.VIEW_R_MAX), r_outer))
-        if not _on_view(x, y, r_outer):
+    def blackhole(self, look: DF.HoleKind, x: float, y: float, r: float, cam: "Camera",
+                  way: V.Vec, obj=None) -> bool:
+        """A black hole whose disc has screen radius r, on (x, y); `way`: the
+        world direction to it. Its disc lies in the sector's plane. The sprite
+        holds all of it and depends only on size and angle, so a turn of the
+        ship moves it and sends nothing."""
+        r = max(1.0, min(float(P.VIEW_R_MAX), r))
+        if not _on_view(x, y, r):
             return False
         if self.sprites is None:
             if look.gas:
-                self.disc(x, y, r_outer, look.core, ring=True)
-            return self.disc(x, y, max(2.0, r_shadow), Color.SPACE)
-        rq  = quantize_radius(r_outer)
-        rqs = quantize_radius(max(1.0, r_shadow))
-        rqi = quantize_radius(max(1.0, r_isco))
+                self.disc(x, y, r, look.core, ring=True)
+            return self.disc(x, y, max(2.0, r * DF.HOLE_SHADOW), Color.SPACE)
+        rq = quantize_radius(r)
         ax, ay = int(round(x)), int(round(y))
-        key = ("hole", look.rgb, rq, rqs, rqi) + (() if _whole(ax, ay, rq) else (ax, ay))
-        disc_col: tuple[float, float, float] = (look.rgb[0] / 255.0, look.rgb[1] / 255.0, look.rgb[2] / 255.0)
-        rs, ri = r_shadow, r_isco     # capture for lambda
-        lum_box: list[float] = [self._hole_lum.get(key, 0.0)]
-
-        def render_hole():
-            img = R.blackhole_rgba(ax, ay, rq, rs, ri, disc_col, P.VIEW_W, P.VIEW_H,
-                                   bg_col=bg_col)
-            if img is not None:
-                lum_box[0] = img.luminosity
-                self._hole_lum[key] = img.luminosity
-            return img
-
-        pl = self.place(obj if obj is not None else ("hole", look.rgb, ax // 64, ay // 64),
-                        key, (ax, ay), render_hole, cache=True)
+        above = -V.dot(way, (0.0, 0.0, 1.0))
+        far = cam.dir_to_cam((0.0, 0.0, 1.0 if above >= 0 else -1.0))
+        tilt = max(HOLE_TILT_MIN, HOLE_TILT_STEP * round(math.degrees(math.asin(min(1.0, abs(above))))
+                                                         / HOLE_TILT_STEP))
+        roll = HOLE_ROLL_STEP * round(math.degrees(math.atan2(far[0], far[1])) / HOLE_ROLL_STEP) % 360
+        pl = self.place(obj if obj is not None else ("hole", look, ax // 64, ay // 64),
+                        ("hole", look, rq, tilt, roll), (ax, ay),
+                        lambda: R.blackhole_rgba(ax, ay, rq, DF.HOLE_SHADOW, math.radians(tilt),
+                                                 math.radians(roll), look.gas, look.rgb,
+                                                 HOLE_PX if tilt <= 16 else HOLE_PX_OPEN),
+                        cache=True)
         if pl is None:
-            if look.gas:
-                self.disc(x, y, r_outer, look.core, ring=True)
-            return self.disc(x, y, max(2.0, r_shadow), Color.SPACE)
+            return self.disc(x, y, max(2.0, r * DF.HOLE_SHADOW), Color.SPACE)
         return self.sprite(pl)
 
 
@@ -509,6 +496,8 @@ def _quant_basis(cam: "Camera", steps: int = 16) -> tuple[np.ndarray, tuple]:
 
 
 BILLBOARD_PX = 112        # flat pictures: larger ones are drawn at half/quarter res
+HOLE_PX, HOLE_PX_OPEN = 220, 130   # the same for black holes: seen near its edge the disc leaves most of it empty
+HOLE_TILT_MIN, HOLE_TILT_STEP, HOLE_ROLL_STEP = 8, 8, 10   # deg (edge on, the disc would be a line)
 SPHERE_PX = 96            # larger spheres are rendered at half/quarter res (cheaper to send and to blit)
 
 
